@@ -59,6 +59,7 @@ export function GoldStandardStatusCard(props: {
       </View>
     );
   }
+  if (run === null && !badge.unproved) return null;
 
   const title = badge.unproved
     ? m(msg("Gold Standard · Unproved"))
@@ -82,10 +83,11 @@ export function GoldStandardStatusCard(props: {
         ? `${run.violations[0]} (+${run.violations.length - 1})`
         : run.violations[0],
     );
-  } else if (badge.unproved && run === null) {
-    detailParts.push(m(msg("Turn ended without a verified Gold Standard run")));
   } else if (run?.consensusQuestions[0]?.question) {
     detailParts.push(`Q: ${run.consensusQuestions[0].question}`);
+  }
+  if (badge.unproved && detailParts.length === 0) {
+    detailParts.push(m(msg("Turn ended without a verified Gold Standard run")));
   }
 
   return (

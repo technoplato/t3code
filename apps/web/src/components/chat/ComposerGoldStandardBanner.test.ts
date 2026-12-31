@@ -103,5 +103,31 @@ describe("ComposerGoldStandardBanner server switch gating", () => {
       blockedItem!.description ?? "",
       "Commit dropped error handling for offline sessions.",
     );
+
+    // Unproved invisible run with no specific blockingNodeReason/violations still shows a non-empty plain-English fallback
+    const unprovedInvisible = goldStandardBannerItem({
+      interactionMode: "gold-standard",
+      isRunning: false,
+      hasAssistantReply: true,
+      run: {
+        ...VERIFIED_SUMMARY,
+        phase: "executing",
+        verified: false,
+        visibility: "invisible",
+        invisible: true,
+        blockingNodeReason: null,
+        blockedNodeCount: 0,
+        unprovedNodeCount: 0,
+        violations: [],
+        consensusQuestions: [],
+      },
+      runStatus: "on",
+      goldStandardEnabled: true,
+    });
+    assert.isNotNull(unprovedInvisible);
+    assert.strictEqual(unprovedInvisible!.variant, "warning");
+    assert.isString(unprovedInvisible!.description);
+    assert.isAbove(String(unprovedInvisible!.description).length, 10);
+    assert.include(String(unprovedInvisible!.description), "Verification did not finish");
   });
 });

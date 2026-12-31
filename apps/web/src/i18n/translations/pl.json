@@ -14567,6 +14567,7 @@
   "bd3061563335a052": "Szybkie pytania wyjaśniające + ślepa weryfikacja 3-torowa.",
   "2c07ae1f0f793cab": "Przebieg Złotego standardu nie został jeszcze zweryfikowany",
   "19eeb66962eb6ec2": "Ta tura zakończyła się bez przebiegu Złotego standardu. Kontynuuj lub uruchom t3_gold_standard, aby zweryfikować wynik.",
+  "b4a6e271fa4d8381": "Weryfikacja nie została ukończona w tej turze. Kontynuuj lub zweryfikuj ponownie, zanim zaufasz wynikowi.",
   "7582ee17bb9d2ed0": "Złoty standard zweryfikowany",
   "9714aadb61ab37fd": "Weryfikacja Złotego standardu aktywna",
   "16a830be1d70962b": "Przełącz tryb weryfikacji Złoty standard dla tego wątku",

@@ -10,7 +10,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -109,7 +108,6 @@ import { isAliasOfUpstreamHead, isNonRepositoryGitStderr } from "../vcs/GitVcsDr
 import * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
-import * as GoldStandardCommitHook from "../goldStandard/GoldStandardCommitHook.ts";
 import type { WithLocalChanges } from "../workspace/workspaceLease.ts";
 
 export interface GitCommitEvent {
@@ -944,11 +942,7 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const goldStandardCommitHook = yield* Effect.serviceOption(
-    GoldStandardCommitHook.GoldStandardCommitHook,
-  );
   const commitEvents = yield* PubSub.sliding<GitCommitEvent>(64);
-  const commitNodeEvalFibers = yield* FiberSet.make<void>();
 
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
   // A pull request URL on a forge's own public host (a TanStack Source PR in a checkout whose
@@ -5253,28 +5247,6 @@ export const make = Effect.gen(function* () {
             branch: currentBranch,
           };
           yield* PubSub.publish(commitEvents, commitEvent).pipe(Effect.ignore);
-          if (Option.isSome(goldStandardCommitHook)) {
-            yield* goldStandardCommitHook.value
-              .evaluateActiveCommitNode({
-                cwd: commitEvent.cwd,
-                commitSha: commitEvent.commitSha,
-                subject: commitEvent.subject,
-                threadId: commitEvent.threadId,
-                branch: commitEvent.branch,
-              })
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Invisible commit DecisionNode evaluation failed", {
-                    cwd: commitEvent.cwd,
-                    commitSha: commitEvent.commitSha,
-                    threadId: commitEvent.threadId,
-                    cause,
-                  }),
-                ),
-                Effect.asVoid,
-                FiberSet.run(commitNodeEvalFibers),
-              );
-          }
         }
 
         const push = wantsPush

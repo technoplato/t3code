@@ -13472,6 +13472,7 @@
   "bd3061563335a052": "Snabba förtydligande frågor + blind 3-vägsverifiering.",
   "2c07ae1f0f793cab": "Guldstandardkörning ännu inte verifierad",
   "19eeb66962eb6ec2": "Denna tur avslutades utan en Guldstandardkörning. Fortsätt eller kör t3_gold_standard för att verifiera resultatet.",
+  "b4a6e271fa4d8381": "Verifieringen slutfördes inte för denna tur. Fortsätt eller verifiera igen innan du litar på resultatet.",
   "7582ee17bb9d2ed0": "Guldstandard verifierad",
   "9714aadb61ab37fd": "Guldstandardverifiering aktiv",
   "16a830be1d70962b": "Växla Guldstandard-verifieringsläge för den här tråden",

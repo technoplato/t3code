@@ -92,6 +92,95 @@ const AnxietyContractErrorSchema = Schema.Struct({
   message: Schema.optional(Schema.String),
 });
 
+const AnxietyDryRunResponseSchema = Schema.Struct({
+  schemaVersion: Schema.optional(Schema.Number),
+  ok: Schema.Literal(true),
+  status: Schema.Literal("dry_run"),
+});
+
+const SAFE_GIT_REVISION_RE = /^[A-Za-z0-9._/~^+-]+$/;
+
+/** Validates a git commit or revision range to prevent git option/flag injection. */
+export function isSafeGitRevision(value: string): boolean {
+  if (value.length === 0 || value.length > 256) return false;
+  if (value.startsWith("-") || /(?:^|\.\.)-/.test(value)) return false;
+  return SAFE_GIT_REVISION_RE.test(value);
+}
+
+export type WorkspaceRegularFilesResult =
+  | { readonly ok: true; readonly relativeFiles: ReadonlyArray<string> }
+  | { readonly ok: false; readonly rejectedPath: string; readonly reason: string };
+
+/** Resolves and verifies that every file is an existing regular file contained inside workspaceRoot. */
+export const validateWorkspaceRegularFiles = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  workspaceRoot: string,
+  files: ReadonlyArray<string>,
+): Effect.fn.Return<WorkspaceRegularFilesResult> {
+  if (files.length === 0) {
+    return { ok: true, relativeFiles: [] };
+  }
+  const resolvedRoot = path.resolve(workspaceRoot);
+  const realRoot = yield* fs.realPath(resolvedRoot).pipe(Effect.orElseSucceed(() => null));
+  if (realRoot === null) {
+    return {
+      ok: false,
+      rejectedPath: workspaceRoot,
+      reason: "workspace root does not exist",
+    };
+  }
+  const relativeFiles: Array<string> = [];
+  const seen = new Set<string>();
+  for (const rawFile of files) {
+    const trimmed = rawFile.trim();
+    if (trimmed.length === 0 || trimmed.includes("\0")) {
+      return {
+        ok: false,
+        rejectedPath: rawFile,
+        reason: "file path is empty or invalid",
+      };
+    }
+    const candidate = path.resolve(realRoot, trimmed);
+    const realCandidate = yield* fs.realPath(candidate).pipe(Effect.orElseSucceed(() => null));
+    if (realCandidate === null) {
+      return {
+        ok: false,
+        rejectedPath: rawFile,
+        reason: "file does not exist",
+      };
+    }
+    const rel = path.relative(realRoot, realCandidate);
+    if (
+      rel.length === 0 ||
+      rel === "." ||
+      rel === ".." ||
+      rel.startsWith(`..${path.sep}`) ||
+      rel.startsWith("../") ||
+      path.isAbsolute(rel)
+    ) {
+      return {
+        ok: false,
+        rejectedPath: rawFile,
+        reason: "file escapes workspace root",
+      };
+    }
+    const info = yield* fs.stat(realCandidate).pipe(Effect.orElseSucceed(() => null));
+    if (info === null || info.type !== "File") {
+      return {
+        ok: false,
+        rejectedPath: rawFile,
+        reason: "path is not a regular file",
+      };
+    }
+    if (!seen.has(rel)) {
+      seen.add(rel);
+      relativeFiles.push(rel);
+    }
+  }
+  return { ok: true, relativeFiles };
+});
+
 const AnxietyGateInputSchema = Schema.Struct({
   runId: Schema.String,
   threadId: Schema.String,
@@ -149,6 +238,9 @@ const decodeNodeVerdictOption = Schema.decodeUnknownOption(
 );
 const decodeContractErrorOption = Schema.decodeUnknownOption(
   Schema.fromJsonString(AnxietyContractErrorSchema),
+);
+const decodeDryRunOption = Schema.decodeUnknownOption(
+  Schema.fromJsonString(AnxietyDryRunResponseSchema),
 );
 
 function decodeLastJsonLine<A>(
@@ -384,6 +476,53 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
 
   const evaluateNode: AnxietyBridgeShape["evaluateNode"] = Effect.fn("AnxietyBridge.evaluateNode")(
     function* (input) {
+      if (input.commit !== undefined && !isSafeGitRevision(input.commit)) {
+        return {
+          exitCode: 4,
+          outcome: "contract_error" as const,
+          degradedLocal: false,
+          verdict: null,
+          errorMessage: `Invalid git commit reference: ${input.commit}`,
+        };
+      }
+      if (input.range !== undefined && !isSafeGitRevision(input.range)) {
+        return {
+          exitCode: 4,
+          outcome: "contract_error" as const,
+          degradedLocal: false,
+          verdict: null,
+          errorMessage: `Invalid git range reference: ${input.range}`,
+        };
+      }
+      let sanitizedFiles: ReadonlyArray<string> | undefined = input.files;
+      if (input.files !== undefined && input.files.length > 0) {
+        if (!input.workspaceRoot) {
+          return {
+            exitCode: 4,
+            outcome: "contract_error" as const,
+            degradedLocal: false,
+            verdict: null,
+            errorMessage: "workspaceRoot is required when evaluating explicit files.",
+          };
+        }
+        const fileCheck = yield* validateWorkspaceRegularFiles(
+          fs,
+          path,
+          input.workspaceRoot,
+          input.files,
+        );
+        if (!fileCheck.ok) {
+          return {
+            exitCode: 4,
+            outcome: "contract_error" as const,
+            degradedLocal: false,
+            verdict: null,
+            errorMessage: `Invalid file path "${fileCheck.rejectedPath}": ${fileCheck.reason}`,
+          };
+        }
+        sanitizedFiles = fileCheck.relativeFiles;
+      }
+
       const binPath = yield* resolveBinPath();
       if (binPath === null) {
         return null;
@@ -400,6 +539,7 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
       ];
       const payload = encodeNodeInput({
         ...input,
+        ...(sanitizedFiles !== undefined ? { files: sanitizedFiles } : {}),
         visibility,
       });
 
@@ -464,6 +604,19 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
         };
       }
 
+      if (options?.dryRunNode === true && exitCode === 0) {
+        const decodedDryRun = decodeLastJsonLine(trimmedStdout, decodeDryRunOption);
+        if (Option.isSome(decodedDryRun)) {
+          return {
+            exitCode: 0,
+            outcome: "pass" as const,
+            degradedLocal: false,
+            verdict: null,
+            errorMessage: null,
+          };
+        }
+      }
+
       const decodedContractError = decodeLastJsonLine(trimmedStdout, decodeContractErrorOption);
       const errorMessage = Option.isSome(decodedContractError)
         ? [decodedContractError.value.errorCode, decodedContractError.value.message]
@@ -471,18 +624,18 @@ export const makeAnxietyBridge = Effect.fn("AnxietyBridge.make")(function* (
             .join(": ")
         : output.stderr.trim() ||
           trimmedStdout.slice(0, 400) ||
-          `anxiety decide node exited ${exitCode}`;
+          (exitCode === 0
+            ? "anxiety decide node exited 0 without a valid DecisionNodeVerdict JSON payload"
+            : `anxiety decide node exited ${exitCode}`);
 
       const outcome: DecisionNodeEvalResult["outcome"] =
-        exitCode === 0
-          ? "pass"
-          : exitCode === 75
-            ? "offline"
-            : exitCode === 2
-              ? "block"
-              : exitCode === 3
-                ? "unproved"
-                : "contract_error";
+        exitCode === 75
+          ? "offline"
+          : exitCode === 2
+            ? "block"
+            : exitCode === 3
+              ? "unproved"
+              : "contract_error";
 
       return {
         exitCode,

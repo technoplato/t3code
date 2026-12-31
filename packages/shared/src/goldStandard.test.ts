@@ -21,6 +21,7 @@ import {
   evaluateTriRouteDecision,
   FIVE_WHYS_BRANCHING,
   FIVE_WHYS_DEPTH,
+  formatBlockingNodeReason,
   GOLD_STANDARD_TIER_LADDER,
   recomposeGoldStandardCell,
   recordDecisionNodeVerdict,
@@ -813,5 +814,276 @@ describe("Gold Standard Mode — Full Lifecycle, Mitosis, Second Readings & Audi
     const decodedLegacyState = decodeGoldStandardRunState(legacyStateRaw);
     assert.strictEqual(decodedLegacyState.runId, "gs:node-rollup");
     assert.isUndefined(decodedLegacyState.visibility);
+  });
+
+  it("guards calibratedNoisyAnd and rollupDecisionNodeVerdicts against NaN/non-finite probabilities and empty hazard IDs", () => {
+    assert.strictEqual(calibratedNoisyAnd([Number.NaN, 0.9]), 0);
+    assert.strictEqual(calibratedNoisyAnd([Number.POSITIVE_INFINITY, 0.9]), 0);
+    assert.strictEqual(calibratedNoisyAnd([Number.NEGATIVE_INFINITY, 0.9]), 0);
+
+    const nanChild: DecisionNodeVerdict = {
+      schemaVersion: 1,
+      ok: false,
+      verdict: "block",
+      nodeId: "commit:nan",
+      parentNodeId: null,
+      scale: "commit",
+      visibility: "invisible",
+      backendMode: "decisions_api",
+      degradedLocal: false,
+      model: "gemini-decision-2",
+      account: "test@example.com",
+      elapsedMs: 42,
+      estUsd: 0.001,
+      totalInputTokens: 1000,
+      totalOutputTokens: 0,
+      contextMode: "commit:HEAD",
+      filesEvaluated: ["a.ts"],
+      diffChars: 100,
+      truncated: false,
+      questions: {
+        intentMatch: { noul: 0.8, confidence: 0.8, passed: true },
+        planAlignment: {
+          noul: 0.8,
+          confidence: 0.8,
+          score: 3,
+          expectedScore: 3,
+          scoreConfidence: 0.8,
+          minScore: 2,
+          passed: true,
+        },
+        failureModesPresent: {
+          activeHazards: [
+            {
+              id: "",
+              taxonomyId: "F3.1",
+              source: "memory",
+              title: "Blank id",
+              possibleProb: 0.7,
+              happenedProb: 0.2,
+              active: true,
+              manifested: false,
+              blastRadius: 1,
+            },
+            {
+              id: "hz:real",
+              taxonomyId: "F3.1",
+              source: "memory",
+              title: "Real hazard",
+              possibleProb: 0.7,
+              happenedProb: 0.2,
+              active: true,
+              manifested: false,
+              blastRadius: 1,
+            },
+          ],
+          novelRiskPossible: 0.1,
+          primaryRiskAxis: "F3.1",
+          candidateCount: 2,
+        },
+        failureOccurred: {
+          manifestedHazards: [
+            {
+              id: "",
+              taxonomyId: "F3.1",
+              source: "memory",
+              title: "Blank manifested id",
+              possibleProb: 0.7,
+              happenedProb: 0.8,
+              active: true,
+              manifested: true,
+              blastRadius: 2,
+            },
+          ],
+          anyManifested: Number.NaN,
+          novelManifested: 0,
+          maxProb: Number.NaN,
+          occurred: true,
+        },
+      },
+      consistency: {
+        passed: true,
+        laws: {
+          frechet_hoeffding: true,
+          contrapositive: true,
+          three_route_consensus: true,
+          unimodal_spread: true,
+        },
+        pPass: Number.NaN,
+        pC1: 0.8,
+        pC2: 0.8,
+        maxRouteSpread: 0.05,
+        scoreConfidence: 0.8,
+        failingLeg: null,
+      },
+      combined: {
+        planAlignmentProb: Number.NaN,
+        intentMatchProb: 0.8,
+        passProb: Number.NaN,
+        escalatedMitosis: false,
+      },
+      rollup: null,
+      localForest: null,
+      blockingReasons: [],
+      agentRemediation: null,
+      userNotice: null,
+      externalArtifacts: [],
+      sha256: "a".repeat(64),
+      evaluatedAt: NOW,
+    };
+
+    const rollup = rollupDecisionNodeVerdicts([nanChild]);
+    assert.isNotNull(rollup);
+    assert.isTrue(Number.isFinite(rollup!.planAlignmentProb));
+    assert.isTrue(Number.isFinite(rollup!.defectFreeProb));
+    assert.isTrue(Number.isFinite(rollup!.compositeProb));
+    assert.strictEqual(rollup!.planAlignmentProb, 0);
+    assert.strictEqual(rollup!.defectFreeProb, 0);
+    assert.strictEqual(rollup!.compositeProb, 0);
+    assert.deepStrictEqual(rollup!.propagatedActiveHazards, ["hz:real"]);
+    assert.deepStrictEqual(rollup!.propagatedManifestedHazards, []);
+  });
+
+  it("never leaks raw machine codes or probabilities from formatBlockingNodeReason when userNotice is null", () => {
+    const baseVerdict = (
+      verdict: "block" | "unproved",
+      blockingReasons: ReadonlyArray<string>,
+      userNotice: string | null = null,
+    ): DecisionNodeVerdict => ({
+      schemaVersion: 1,
+      ok: false,
+      verdict,
+      nodeId: "commit:deadbeef1234",
+      parentNodeId: null,
+      scale: "commit",
+      visibility: "invisible",
+      backendMode: "decisions_api",
+      degradedLocal: false,
+      model: "gemini-decision-2",
+      account: "test@example.com",
+      elapsedMs: 120,
+      estUsd: 0.001,
+      totalInputTokens: 2000,
+      totalOutputTokens: 0,
+      contextMode: "commit:deadbeef1234",
+      filesEvaluated: ["src/a.ts"],
+      diffChars: 200,
+      truncated: false,
+      questions: {
+        intentMatch: { noul: 0.25, confidence: 0.9, passed: false },
+        planAlignment: {
+          noul: 0.31,
+          confidence: 0.9,
+          score: 1,
+          expectedScore: 1.2,
+          scoreConfidence: 0.8,
+          minScore: 2,
+          passed: false,
+        },
+        failureModesPresent: {
+          activeHazards: [],
+          novelRiskPossible: 0.1,
+          primaryRiskAxis: "F3.2",
+          candidateCount: 1,
+        },
+        failureOccurred: {
+          manifestedHazards: [],
+          anyManifested: 0.85,
+          novelManifested: 0.05,
+          maxProb: 0.85,
+          occurred: verdict === "block",
+        },
+      },
+      consistency: {
+        passed: verdict !== "unproved",
+        laws: {
+          frechet_hoeffding: true,
+          contrapositive: true,
+          three_route_consensus: true,
+          unimodal_spread: verdict !== "unproved",
+        },
+        pPass: 0.3,
+        pC1: 0.31,
+        pC2: 0.25,
+        maxRouteSpread: 0.4,
+        scoreConfidence: 0.7,
+        failingLeg: verdict === "unproved" ? "unimodal_spread" : null,
+      },
+      combined: {
+        planAlignmentProb: 0.31,
+        intentMatchProb: 0.25,
+        passProb: 0.3,
+        escalatedMitosis: verdict === "unproved",
+      },
+      rollup: null,
+      localForest: null,
+      blockingReasons: [...blockingReasons],
+      agentRemediation: "Internal remediation text.",
+      userNotice,
+      externalArtifacts: [],
+      sha256: "b".repeat(64),
+      evaluatedAt: NOW,
+    });
+
+    const rawCases: ReadonlyArray<{
+      readonly verdict: "block" | "unproved";
+      readonly raw: string;
+      readonly forbidden: ReadonlyArray<string>;
+    }> = [
+      {
+        verdict: "block",
+        raw: "intent_match_failed (noul=0.250 < 0.50)",
+        forbidden: ["intent_match_failed", "noul=", "0.250"],
+      },
+      {
+        verdict: "block",
+        raw: "plan_alignment_failed (noul=0.310 < 0.50 or score=1 < 2)",
+        forbidden: ["plan_alignment_failed", "noul=", "score=1"],
+      },
+      {
+        verdict: "block",
+        raw: "hazard_manifested:smell_stub_placeholder (F3.2, prob=0.850)",
+        forbidden: ["hazard_manifested", "smell_stub_placeholder", "F3.2", "prob="],
+      },
+      {
+        verdict: "unproved",
+        raw: "consistency_disagreement:laws=unimodal_spread",
+        forbidden: ["consistency_disagreement", "unimodal_spread", "laws="],
+      },
+      {
+        verdict: "block",
+        raw: "child_nodes_blocked:commit:a1b2c3d4e5f6",
+        forbidden: ["child_nodes_blocked", "commit:", "a1b2c3d4e5f6"],
+      },
+      {
+        verdict: "unproved",
+        raw: "child_nodes_unproved:milestone:m1",
+        forbidden: ["child_nodes_unproved", "milestone:m1"],
+      },
+      {
+        verdict: "block",
+        raw: "unrecognized_internal_code (score=0.001)",
+        forbidden: ["unrecognized_internal_code", "score="],
+      },
+    ];
+
+    for (const tc of rawCases) {
+      const formatted = formatBlockingNodeReason(baseVerdict(tc.verdict, [tc.raw], null));
+      assert.isAbove(formatted.length, 10);
+      for (const token of tc.forbidden) {
+        assert.notInclude(formatted, token);
+      }
+    }
+
+    assert.strictEqual(
+      formatBlockingNodeReason(
+        baseVerdict(
+          "block",
+          ["intent_match_failed (noul=0.250 < 0.50)"],
+          "Paused to double-check a change against your active plan before continuing.",
+        ),
+      ),
+      "Paused to double-check a change against your active plan before continuing.",
+    );
   });
 });

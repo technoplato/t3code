@@ -13738,6 +13738,7 @@
   "bd3061563335a052": "Preguntas aclaratorias rápidas + verificación ciega en 3 rutas.",
   "2c07ae1f0f793cab": "Ejecución Estándar de oro aún no verificada",
   "19eeb66962eb6ec2": "Este turno terminó sin una ejecución Estándar de oro. Continúa o ejecuta t3_gold_standard para verificar antes de confiar en el resultado.",
+  "b4a6e271fa4d8381": "La verificación no terminó para este turno. Continúa o vuelve a verificar antes de confiar en el resultado.",
   "7582ee17bb9d2ed0": "Estándar de oro verificado",
   "9714aadb61ab37fd": "Verificación Estándar de oro activa",
   "16a830be1d70962b": "Alternar el modo de verificación Estándar de oro para este hilo",

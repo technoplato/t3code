@@ -21,13 +21,15 @@ ideas silently.
 2. **Fast understanding (`understand`):** Spawns lightweight models from
    `orchestrator_capabilities` in parallel to surface only the sharpest
    clarifying questions by consensus. Second readings diff against earlier ones.
-3. **Invisible commit & milestone checks (`evaluate_node`):** As commits land
-   and turn checkpoints are captured on an active Gold Standard run, T3 quietly
-   checks whether each step matches its intent, stays aligned with the pinned
-   plan, and avoids real failure modes — rolling child verdicts upward from
-   commit to milestone to plan. Passing checks stay completely invisible; minor
-   issues are handed back to the agent to fix silently, and transient offline
-   conditions degrade without blocking commits.
+3. **Invisible commit & milestone checks (`evaluate_node`):** As commits made
+   through T3 land and turn checkpoints are captured on an active Gold Standard
+   run, T3 quietly checks whether each step matches its intent, stays aligned
+   with the pinned plan, and avoids real failure modes — rolling child verdicts
+   upward from commit to milestone to plan. Commits created directly in a shell
+   are covered at the next turn checkpoint or on demand via `evaluate_node`.
+   Passing checks stay completely invisible; minor issues are handed back to
+   the agent to fix silently, and transient offline conditions degrade without
+   blocking commits.
 4. **3-route blind verification (`evaluate` / `recompose`):** Seals the
    candidate digest, then spawns 3 cross-family judge routes. Pass 1 answers
    composite `P` blind; Pass 2 answers constituents `A` and `B` separately;

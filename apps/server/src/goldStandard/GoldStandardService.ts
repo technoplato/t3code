@@ -46,6 +46,7 @@ import {
   type GoldStandardTierSpec,
 } from "@t3tools/shared/goldStandard";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -305,6 +306,7 @@ export interface GoldStandardServiceShape {
     readonly runId?: string | null | undefined;
     readonly workspaceRoot: string;
     readonly files: ReadonlyArray<string>;
+    readonly deletedFiles?: ReadonlyArray<string> | undefined;
     readonly declaredIntent?: string | undefined;
   }) => Effect.Effect<DecisionNodeVerdict | null>;
   /** Non-blocking commit-scale check fired after commits when an active gold-standard run exists. */
@@ -521,8 +523,27 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     if (scale === "milestone") {
       return verdicts.filter((v) => v.scale === "commit");
     }
-    const milestones = verdicts.filter((v) => v.scale === "milestone");
-    return milestones.length > 0 ? milestones : verdicts.filter((v) => v.scale === "commit");
+    let lastMilestoneIdx = -1;
+    for (let i = verdicts.length - 1; i >= 0; i -= 1) {
+      if (verdicts[i]?.scale === "milestone") {
+        lastMilestoneIdx = i;
+        break;
+      }
+    }
+    const unresolvedBlockingCommitIds = new Set(
+      findUnresolvedBlockingNodeVerdicts(run)
+        .filter((v) => v.scale === "commit")
+        .map((v) => v.nodeId),
+    );
+    return verdicts.filter((v, idx) => {
+      if (v.scale === "milestone") return true;
+      if (v.scale !== "commit") return false;
+      return (
+        lastMilestoneIdx === -1 ||
+        idx > lastMilestoneIdx ||
+        unresolvedBlockingCommitIds.has(v.nodeId)
+      );
+    });
   };
 
   const isNodeEvalBlocking = (res: AnxietyBridge.DecisionNodeEvalResult | null): boolean =>
@@ -628,7 +649,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
 
   const runs = new Map<string, GoldStandardRunState>();
   const runsByThread = new Map<ThreadId, Set<string>>();
-  const threadLocks = new Map<ThreadId, Semaphore.Semaphore>();
+  const threadLock = yield* KeyedLock.make<ThreadId>();
   const inFlightNodeEvaluations = new Set<string>();
   const indexLock = yield* Semaphore.make(1);
   let diskIndexLoaded = false;
@@ -792,17 +813,10 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     }),
   );
 
-  const withThreadLock = Effect.fnUntraced(function* <A, E, R>(
+  const withThreadLock = <A, E, R>(
     threadId: ThreadId,
     effect: Effect.Effect<A, E, R>,
-  ) {
-    let sem = threadLocks.get(threadId);
-    if (sem === undefined) {
-      sem = yield* Semaphore.make(1);
-      threadLocks.set(threadId, sem);
-    }
-    return yield* sem.withPermits(1)(effect);
-  });
+  ): Effect.Effect<A, E, R> => threadLock.withLock(threadId, effect);
 
   const requireRunner = (
     action: string,
@@ -1120,6 +1134,9 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     return run;
   });
 
+  const isRunVerified = (run: GoldStandardRunState): boolean =>
+    run.phase === "verified" && run.metaAudit?.passed === true;
+
   /**
    * Surfaces any unverified run on a thread first (so a failed run can never be hidden
    * behind another runId), otherwise the most recently updated verified run.
@@ -1132,8 +1149,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     for (const id of ids) {
       const candidate = runs.get(id);
       if (candidate === undefined) continue;
-      const isVerified = candidate.phase === "verified" && candidate.metaAudit?.passed === true;
-      if (!isVerified) {
+      if (!isRunVerified(candidate)) {
         if (latestUnverified === null || candidate.updatedAt > latestUnverified.updatedAt) {
           latestUnverified = candidate;
         }
@@ -1144,6 +1160,29 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     return latestUnverified ?? latestVerified;
   };
 
+  /** Returns only an active unverified run on the thread so background hooks never touch verified runs. */
+  const selectUnverifiedRunForThread = (threadId: ThreadId): GoldStandardRunState | null => {
+    const ids = runsByThread.get(threadId);
+    if (ids === undefined || ids.size === 0) return null;
+    let latestUnverified: GoldStandardRunState | null = null;
+    for (const id of ids) {
+      const candidate = runs.get(id);
+      if (candidate === undefined || isRunVerified(candidate)) continue;
+      if (latestUnverified === null || candidate.updatedAt > latestUnverified.updatedAt) {
+        latestUnverified = candidate;
+      }
+    }
+    return latestUnverified;
+  };
+
+  const isThreadActiveGoldStandard = Effect.fnUntraced(function* (threadId: ThreadId) {
+    if (Option.isNone(threadManagementOption)) return true;
+    const shell = yield* threadManagementOption.value
+      .getThreadShell(threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    return shell !== null && shell.deletedAt === null && shell.interactionMode === "gold-standard";
+  });
+
   const canonicalizeWorkspacePath = Effect.fnUntraced(function* (rawPath: string) {
     const resolved = path.resolve(rawPath);
     return yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => resolved));
@@ -1151,11 +1190,17 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
 
   /** Finds an active unverified Gold Standard run matching a workspace directory when threadId is absent. */
   const selectActiveRunForWorkspace = Effect.fnUntraced(function* (cwd: string) {
+    const unverifiedCandidates: Array<GoldStandardRunState> = [];
+    for (const candidate of runs.values()) {
+      if (!isRunVerified(candidate)) {
+        unverifiedCandidates.push(candidate);
+      }
+    }
+    if (unverifiedCandidates.length === 0) return null;
     const targetRealPath = yield* canonicalizeWorkspacePath(cwd);
     let latest: GoldStandardRunState | null = null;
-    for (const candidate of runs.values()) {
-      const isVerified = candidate.phase === "verified" && candidate.metaAudit?.passed === true;
-      if (isVerified) continue;
+    for (const candidate of unverifiedCandidates) {
+      if (!(yield* isThreadActiveGoldStandard(candidate.threadId))) continue;
       const candidateRoot = yield* resolveWorkspaceRoot(candidate.threadId);
       const candidateRealPath = yield* canonicalizeWorkspacePath(candidateRoot);
       if (candidateRealPath !== targetRealPath) continue;
@@ -1684,12 +1729,41 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
 
     evaluateNode: Effect.fn("GoldStandardService.evaluateNode")(function* (scope, input) {
       yield* requireGoldStandardEnabled;
+      if (input.commit !== undefined && !AnxietyBridge.isSafeGitRevision(input.commit)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Invalid git commit reference "${input.commit}": must be a valid non-flag git revision.`,
+        });
+      }
+      if (input.range !== undefined && !AnxietyBridge.isSafeGitRevision(input.range)) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: `Invalid git range reference "${input.range}": must be a valid non-flag git revision range.`,
+        });
+      }
       const initial = yield* loadAuthorizedRun(scope, input.runId);
       return yield* withThreadLock(
         initial.threadId,
         Effect.gen(function* () {
           const stepStartedAt = yield* nowIso;
           const existing = yield* loadAuthorizedRun(scope, input.runId);
+          const workspaceRoot = yield* resolveWorkspaceRoot(existing.threadId);
+          let validatedFiles: ReadonlyArray<string> | undefined;
+          if (input.files !== undefined && input.files.length > 0) {
+            const fileCheck = yield* AnxietyBridge.validateWorkspaceRegularFiles(
+              fs,
+              path,
+              workspaceRoot,
+              input.files,
+            );
+            if (!fileCheck.ok) {
+              return yield* new OrchestratorMcpFailure({
+                code: "invalid_request",
+                message: `Invalid file path "${fileCheck.rejectedPath}": ${fileCheck.reason}.`,
+              });
+            }
+            validatedFiles = fileCheck.relativeFiles;
+          }
           if (anxiety === undefined) {
             const existingVerdicts = existing.nodeVerdicts ?? [];
             return {
@@ -1702,7 +1776,6 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
               agentRemediation: null,
             };
           }
-          const workspaceRoot = yield* resolveWorkspaceRoot(existing.threadId);
           const childVerdicts = selectChildNodeVerdicts(existing, input.scale);
           const visibility = input.visibility ?? existing.visibility ?? "invisible";
           const nodeId =
@@ -1721,7 +1794,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             ...(input.staged !== undefined ? { staged: input.staged } : {}),
             ...(input.commit !== undefined ? { commit: input.commit } : {}),
             ...(input.range !== undefined ? { range: input.range } : {}),
-            ...(input.files !== undefined ? { files: input.files } : {}),
+            ...(validatedFiles !== undefined ? { files: validatedFiles } : {}),
             ...(input.declaredRisks !== undefined ? { declaredRisks: input.declaredRisks } : {}),
             childVerdicts,
             workspaceRoot,
@@ -1804,7 +1877,8 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
       function* (input) {
         if (!(yield* isGoldStandardEnabled) || anxiety === undefined) return null;
         yield* ensureDiskIndexLoaded;
-        const active = selectActiveRunForThread(input.threadId);
+        if (!(yield* isThreadActiveGoldStandard(input.threadId))) return null;
+        const active = selectUnverifiedRunForThread(input.threadId);
         if (active === null) return null;
         const nodeId = `milestone:${input.checkpointId}`;
         const inflightKey = `${active.runId}:${nodeId}`;
@@ -1815,50 +1889,108 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           return null;
         }
         inFlightNodeEvaluations.add(inflightKey);
-        return yield* withThreadLock(
-          active.threadId,
-          Effect.gen(function* () {
-            const current = selectActiveRunForThread(input.threadId);
-            if (current === null || (current.nodeVerdicts ?? []).some((v) => v.nodeId === nodeId)) {
-              return null;
+        return yield* Effect.gen(function* () {
+          const resolvedRoot = path.resolve(input.workspaceRoot);
+          const realRoot = yield* fs.realPath(resolvedRoot).pipe(Effect.orElseSucceed(() => null));
+          const existingFiles: Array<string> = [];
+          const missingOrDeletedFiles: Array<string> = [...(input.deletedFiles ?? [])];
+          const seenExisting = new Set<string>();
+          const seenDeleted = new Set<string>(missingOrDeletedFiles);
+
+          if (realRoot !== null) {
+            for (const rawFile of input.files) {
+              const trimmed = rawFile.trim();
+              if (trimmed.length === 0 || trimmed.includes("\0")) continue;
+              const candidate = path.resolve(realRoot, trimmed);
+              const realCandidate = yield* fs
+                .realPath(candidate)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (realCandidate === null) {
+                if (!seenDeleted.has(trimmed)) {
+                  seenDeleted.add(trimmed);
+                  missingOrDeletedFiles.push(trimmed);
+                }
+                continue;
+              }
+              const rel = path.relative(realRoot, realCandidate);
+              if (
+                rel.length === 0 ||
+                rel === "." ||
+                rel === ".." ||
+                rel.startsWith(`..${path.sep}`) ||
+                rel.startsWith("../") ||
+                path.isAbsolute(rel)
+              ) {
+                continue;
+              }
+              const info = yield* fs.stat(realCandidate).pipe(Effect.orElseSucceed(() => null));
+              if (info !== null && info.type === "File" && !seenExisting.has(rel)) {
+                seenExisting.add(rel);
+                existingFiles.push(rel);
+              }
             }
-            const stepStartedAt = yield* nowIso;
-            const childVerdicts = selectChildNodeVerdicts(current, "milestone");
-            const nodeResult = yield* anxiety.evaluateNode({
-              nodeId,
-              parentNodeId: current.rootCellId,
-              scale: "milestone",
-              parentContract: buildParentContract(current),
-              declaredIntent:
-                input.declaredIntent?.trim() ||
-                current.cells[current.rootCellId]?.claim ||
-                `Checkpoint ${input.checkpointId}`,
-              files: input.files,
-              filesEvaluated: input.files,
-              childVerdicts,
-              workspaceRoot: input.workspaceRoot,
-              runId: current.runId,
-              threadId: current.threadId,
-              visibility: current.visibility ?? "invisible",
-            });
-            if (nodeResult === null || nodeResult.verdict === null) return null;
-            const recorded = yield* recordNodeVerdictOnRun(
-              current,
-              nodeResult.verdict,
-              childVerdicts,
-              stepStartedAt,
-            );
-            const prevSummary = summarizeGoldStandardRun(current);
-            const nextSummary = summarizeGoldStandardRun(recorded.state);
-            const isInvisibleSilent =
-              nextSummary.invisible === true &&
-              prevSummary.blockingNodeReason === null &&
-              nextSummary.blockingNodeReason === null &&
-              !isNodeEvalBlocking(nodeResult);
-            yield* persist(recorded.state, { silent: isInvisibleSilent });
-            return recorded.verdict;
-          }),
-        ).pipe(
+          }
+
+          if (existingFiles.length === 0 && missingOrDeletedFiles.length === 0) {
+            return null;
+          }
+
+          const deletedSummary =
+            missingOrDeletedFiles.length > 0
+              ? `Deleted files in checkpoint:\n${missingOrDeletedFiles.map((f) => `- ${f}`).join("\n")}`
+              : undefined;
+          const stepStartedAt = yield* nowIso;
+          const snapshotChildren = selectChildNodeVerdicts(active, "milestone");
+          const nodeResult = yield* anxiety.evaluateNode({
+            nodeId,
+            parentNodeId: active.rootCellId,
+            scale: "milestone",
+            parentContract: buildParentContract(active),
+            declaredIntent:
+              input.declaredIntent?.trim() ||
+              active.cells[active.rootCellId]?.claim ||
+              `Checkpoint ${input.checkpointId}`,
+            ...(existingFiles.length > 0 ? { files: existingFiles } : {}),
+            ...(deletedSummary !== undefined ? { artifactContext: deletedSummary } : {}),
+            filesEvaluated: [...existingFiles, ...missingOrDeletedFiles],
+            childVerdicts: snapshotChildren,
+            workspaceRoot: input.workspaceRoot,
+            runId: active.runId,
+            threadId: active.threadId,
+            visibility: active.visibility ?? "invisible",
+          });
+          if (nodeResult === null || nodeResult.verdict === null) return null;
+
+          return yield* withThreadLock(
+            active.threadId,
+            Effect.gen(function* () {
+              const current = runs.get(active.runId);
+              if (
+                current === undefined ||
+                isRunVerified(current) ||
+                (current.nodeVerdicts ?? []).some((v) => v.nodeId === nodeId)
+              ) {
+                return null;
+              }
+              const latestChildren = selectChildNodeVerdicts(current, "milestone");
+              const recorded = yield* recordNodeVerdictOnRun(
+                current,
+                nodeResult.verdict!,
+                latestChildren,
+                stepStartedAt,
+              );
+              const prevSummary = summarizeGoldStandardRun(current);
+              const nextSummary = summarizeGoldStandardRun(recorded.state);
+              const isInvisibleSilent =
+                nextSummary.invisible === true &&
+                prevSummary.blockingNodeReason === null &&
+                nextSummary.blockingNodeReason === null &&
+                !isNodeEvalBlocking(nodeResult);
+              yield* persist(recorded.state, { silent: isInvisibleSilent });
+              return recorded.verdict;
+            }),
+          );
+        }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Background milestone DecisionNode evaluation failed", {
               threadId: input.threadId,
@@ -1878,10 +2010,13 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
     evaluateActiveCommitNode: Effect.fn("GoldStandardService.evaluateActiveCommitNode")(
       function* (input) {
         if (!(yield* isGoldStandardEnabled) || anxiety === undefined) return null;
+        if (!AnxietyBridge.isSafeGitRevision(input.commitSha)) return null;
         yield* ensureDiskIndexLoaded;
         const active =
           input.threadId !== undefined
-            ? selectActiveRunForThread(input.threadId)
+            ? (yield* isThreadActiveGoldStandard(input.threadId))
+              ? selectUnverifiedRunForThread(input.threadId)
+              : null
             : yield* selectActiveRunForWorkspace(input.cwd);
         if (active === null) return null;
         const nodeId = `commit:${input.commitSha.slice(0, 12)}`;
@@ -1893,44 +2028,51 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           return null;
         }
         inFlightNodeEvaluations.add(inflightKey);
-        return yield* withThreadLock(
-          active.threadId,
-          Effect.gen(function* () {
-            const current = runs.get(active.runId) ?? active;
-            if ((current.nodeVerdicts ?? []).some((v) => v.nodeId === nodeId)) {
-              return null;
-            }
-            const stepStartedAt = yield* nowIso;
-            const nodeResult = yield* anxiety.evaluateNode({
-              nodeId,
-              parentNodeId: current.rootCellId,
-              scale: "commit",
-              parentContract: buildParentContract(current),
-              declaredIntent: input.subject.trim() || `Commit ${input.commitSha.slice(0, 12)}`,
-              commit: input.commitSha,
-              workspaceRoot: input.cwd,
-              runId: current.runId,
-              threadId: current.threadId,
-              visibility: current.visibility ?? "invisible",
-            });
-            if (nodeResult === null || nodeResult.verdict === null) return null;
-            const recorded = yield* recordNodeVerdictOnRun(
-              current,
-              nodeResult.verdict,
-              [],
-              stepStartedAt,
-            );
-            const prevSummary = summarizeGoldStandardRun(current);
-            const nextSummary = summarizeGoldStandardRun(recorded.state);
-            const isInvisibleSilent =
-              nextSummary.invisible === true &&
-              prevSummary.blockingNodeReason === null &&
-              nextSummary.blockingNodeReason === null &&
-              !isNodeEvalBlocking(nodeResult);
-            yield* persist(recorded.state, { silent: isInvisibleSilent });
-            return recorded.verdict;
-          }),
-        ).pipe(
+        return yield* Effect.gen(function* () {
+          const stepStartedAt = yield* nowIso;
+          const nodeResult = yield* anxiety.evaluateNode({
+            nodeId,
+            parentNodeId: active.rootCellId,
+            scale: "commit",
+            parentContract: buildParentContract(active),
+            declaredIntent: input.subject.trim() || `Commit ${input.commitSha.slice(0, 12)}`,
+            commit: input.commitSha,
+            workspaceRoot: input.cwd,
+            runId: active.runId,
+            threadId: active.threadId,
+            visibility: active.visibility ?? "invisible",
+          });
+          if (nodeResult === null || nodeResult.verdict === null) return null;
+
+          return yield* withThreadLock(
+            active.threadId,
+            Effect.gen(function* () {
+              const current = runs.get(active.runId);
+              if (
+                current === undefined ||
+                isRunVerified(current) ||
+                (current.nodeVerdicts ?? []).some((v) => v.nodeId === nodeId)
+              ) {
+                return null;
+              }
+              const recorded = yield* recordNodeVerdictOnRun(
+                current,
+                nodeResult.verdict!,
+                [],
+                stepStartedAt,
+              );
+              const prevSummary = summarizeGoldStandardRun(current);
+              const nextSummary = summarizeGoldStandardRun(recorded.state);
+              const isInvisibleSilent =
+                nextSummary.invisible === true &&
+                prevSummary.blockingNodeReason === null &&
+                nextSummary.blockingNodeReason === null &&
+                !isNodeEvalBlocking(nodeResult);
+              yield* persist(recorded.state, { silent: isInvisibleSilent });
+              return recorded.verdict;
+            }),
+          );
+        }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Background commit DecisionNode evaluation failed", {
               cwd: input.cwd,
@@ -2392,7 +2534,6 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           let finalReport = outcome.report;
           let finalPhase = outcome.state.phase;
           let finalHistory = outcome.state.metaAuditHistory;
-          let finalFailedDigest = outcome.state.lastFailedAuditTargetDigest;
 
           const extraAuditViolations: Array<string> = [];
           if (isAnxietyAuditFailed(anxietyAudit) && anxietyAudit !== null) {
@@ -2402,16 +2543,19 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
           }
           if (isNodeEvalBlocking(planNodeEval) && planNodeEval !== null) {
             extraAuditViolations.push(
-              ...formatNodeEvalViolations(
-                planNodeEval,
-                "Plan-scale DecisionNode check blocked verification",
-              ),
+              planNodeEval.verdict !== null
+                ? formatBlockingNodeReason(planNodeEval.verdict)
+                : "Plan-scale verification check blocked verification.",
             );
-          } else if (planNodeEval === null || planNodeEval.outcome === "offline") {
+          } else if (
+            planNodeEval === null ||
+            planNodeEval.outcome !== "pass" ||
+            planNodeEval.verdict === null
+          ) {
             const unresolvedNodes = findUnresolvedBlockingNodeVerdicts(prepared);
             for (const unresolved of unresolvedNodes) {
               extraAuditViolations.push(
-                `Unresolved ${unresolved.scale} check (${unresolved.nodeId}): ${formatBlockingNodeReason(unresolved)}`,
+                `Unresolved ${unresolved.scale} check: ${formatBlockingNodeReason(unresolved)}`,
               );
             }
           }
@@ -2424,7 +2568,6 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             };
             finalPhase = "meta_auditing";
             finalHistory = [...outcome.state.metaAuditHistory.slice(0, -1), finalReport];
-            finalFailedDigest = targetDigest;
           }
 
           if (anxiety !== undefined && !finalReport.passed) {
@@ -2471,7 +2614,9 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
             phase: finalPhase,
             metaAudit: finalReport,
             metaAuditHistory: finalHistory,
-            lastFailedAuditTargetDigest: finalFailedDigest,
+            lastFailedAuditTargetDigest: finalReport.passed
+              ? null
+              : computeAuditTargetDigest(withReceipt),
           };
           yield* persist(finalized);
           return {

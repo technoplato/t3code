@@ -13791,6 +13791,7 @@
   "bd3061563335a052": "Questions de clarification rapides + vérification aveugle en 3 voies.",
   "2c07ae1f0f793cab": "Exécution Standard d’or non encore vérifiée",
   "19eeb66962eb6ec2": "Ce tour s’est terminé sans exécution Standard d’or. Continuez ou lancez t3_gold_standard pour vérifier le résultat.",
+  "b4a6e271fa4d8381": "La vérification ne s’est pas terminée pour ce tour. Continuez ou vérifiez à nouveau avant de vous fier au résultat.",
   "7582ee17bb9d2ed0": "Standard d’or vérifié",
   "9714aadb61ab37fd": "Vérification Standard d’or active",
   "16a830be1d70962b": "Basculer le mode de vérification Standard d’or pour ce fil",

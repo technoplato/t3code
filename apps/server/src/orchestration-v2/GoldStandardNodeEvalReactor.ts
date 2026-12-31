@@ -2,7 +2,6 @@ import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestratio
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import type * as Scope from "effect/Scope";
@@ -71,12 +70,20 @@ const make = Effect.gen(function* () {
       const workspaceRoot = scopeCwd ?? shell.worktreePath;
       if (!workspaceRoot) return;
 
+      const existingCandidates = checkpoint.files
+        .filter((file) => file.kind !== "deleted")
+        .map((file) => file.path);
+      const deletedFiles = checkpoint.files
+        .filter((file) => file.kind === "deleted")
+        .map((file) => file.path);
+
       yield* goldStandard.evaluateActiveMilestoneNode({
         threadId: event.threadId,
         checkpointId: checkpoint.id,
         runId: checkpoint.runId,
         workspaceRoot,
-        files: checkpoint.files.map((file) => file.path),
+        files: existingCandidates,
+        deletedFiles,
         declaredIntent: shell.title,
       });
     },
@@ -96,7 +103,13 @@ const make = Effect.gen(function* () {
       if (!(yield* isGoldStandardEnabled)) return;
       if (event.threadId !== undefined) {
         const shell = yield* projections.getThreadShell(event.threadId);
-        if (shell !== null && shell.deletedAt !== null) return;
+        if (
+          shell === null ||
+          shell.deletedAt !== null ||
+          shell.interactionMode !== "gold-standard"
+        ) {
+          return;
+        }
       }
       yield* goldStandard.evaluateActiveCommitNode({
         cwd: event.cwd,
@@ -123,15 +136,12 @@ const make = Effect.gen(function* () {
     "GoldStandardNodeEvalReactor.start",
   )(function* () {
     const keyedLock = yield* KeyedLock.makeRunner<string>();
-    const fibers = yield* FiberSet.make<void>();
 
     yield* forkParked(
       Stream.runForEach(orchestrator.streamReactorEvents("lifecycle"), (event) =>
         event.type !== "checkpoint.captured"
           ? Effect.void
-          : keyedLock
-              .run(`thread:${event.threadId}`, handleEvent(event))
-              .pipe(FiberSet.run(fibers), Effect.asVoid),
+          : keyedLock.run(`thread:${event.threadId}`, handleEvent(event)),
       ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("GoldStandardNodeEvalReactor checkpoint stream failed", { cause }),
@@ -143,12 +153,10 @@ const make = Effect.gen(function* () {
       const commitStream = yield* gitManagerOption.value.subscribeCommitEvents;
       yield* forkParked(
         Stream.runForEach(commitStream, (commitEvent) =>
-          keyedLock
-            .run(
-              commitEvent.threadId ? `thread:${commitEvent.threadId}` : `cwd:${commitEvent.cwd}`,
-              handleCommit(commitEvent),
-            )
-            .pipe(FiberSet.run(fibers), Effect.asVoid),
+          keyedLock.run(
+            commitEvent.threadId ? `thread:${commitEvent.threadId}` : `cwd:${commitEvent.cwd}`,
+            handleCommit(commitEvent),
+          ),
         ).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("GoldStandardNodeEvalReactor commit stream failed", { cause }),

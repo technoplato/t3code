@@ -120,19 +120,26 @@ export function goldStandardBannerItem(
   if (input.run === null && !badge.unproved) return null;
 
   if (badge.unproved) {
+    const details = input.run === null ? "" : formatGoldDetails(badge, input.run);
     return {
       id: "gold-standard-status",
       variant: "warning",
       icon: <AlertTriangleIcon />,
       title: resolve(msg("Gold Standard run not yet verified")),
       description:
-        input.run === null
-          ? resolve(
-              msg(
-                "This turn finished without a Gold Standard run. Continue or run t3_gold_standard to verify before trusting the result.",
+        details.length > 0
+          ? details
+          : input.run === null
+            ? resolve(
+                msg(
+                  "This turn finished without a Gold Standard run. Continue or run t3_gold_standard to verify before trusting the result.",
+                ),
+              )
+            : resolve(
+                msg(
+                  "Verification did not finish for this turn. Continue or re-verify before relying on the result.",
+                ),
               ),
-            )
-          : formatGoldDetails(badge, input.run),
     };
   }
 

@@ -13198,6 +13198,7 @@
   "bd3061563335a052": "Fast clarifying questions + 3-route blind verification.",
   "2c07ae1f0f793cab": "Gold Standard run not yet verified",
   "19eeb66962eb6ec2": "This turn finished without a Gold Standard run. Continue or run t3_gold_standard to verify before trusting the result.",
+  "b4a6e271fa4d8381": "Verification did not finish for this turn. Continue or re-verify before relying on the result.",
   "7582ee17bb9d2ed0": "Gold Standard verified",
   "9714aadb61ab37fd": "Gold Standard verification active",
   "16a830be1d70962b": "Toggle Gold Standard verification mode for this thread",

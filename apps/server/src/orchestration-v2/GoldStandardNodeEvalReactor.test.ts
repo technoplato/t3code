@@ -25,6 +25,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
 import * as GitManager from "../git/GitManager.ts";
@@ -36,6 +37,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GoldStandardNodeEvalReactor from "./GoldStandardNodeEvalReactor.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 
 const NOW = IsoDateTime.make("2026-12-31T18:30:00.000Z");
 const NOW_UTC = DateTime.makeUnsafe(NOW);
@@ -79,7 +81,9 @@ function makeCheckpointEvent(input: {
   readonly runId?: RunId | null;
   readonly conversationOnly?: true;
   readonly status?: OrchestrationV2Checkpoint["status"];
-  readonly files?: ReadonlyArray<string>;
+  readonly files?: ReadonlyArray<
+    string | { readonly path: string; readonly kind: "added" | "modified" | "deleted" }
+  >;
 }): OrchestrationV2DomainEvent {
   const checkpoint: OrchestrationV2Checkpoint = {
     id: CheckpointId.make(input.checkpointId),
@@ -93,12 +97,16 @@ function makeCheckpointEvent(input: {
     ref: CheckpointRef.make("refs/t3/checkpoints/1"),
     ...(input.conversationOnly === true ? { conversationOnly: true as const } : {}),
     status: input.status ?? "ready",
-    files: (input.files ?? ["src/app.ts"]).map((path) => ({
-      path,
-      kind: "modified",
-      additions: 12,
-      deletions: 2,
-    })),
+    files: (input.files ?? ["src/app.ts"]).map((entry) =>
+      typeof entry === "string"
+        ? { path: entry, kind: "modified" as const, additions: 12, deletions: 2 }
+        : {
+            path: entry.path,
+            kind: entry.kind,
+            additions: entry.kind === "deleted" ? 0 : 12,
+            deletions: 2,
+          },
+    ),
     capturedAt: NOW_UTC,
   };
   return {
@@ -196,7 +204,10 @@ describe("GoldStandardNodeEvalReactor (#4936)", () => {
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-reactor-node-eval-" });
+        yield* fs.makeDirectory(path.join(tmpDir, "src"), { recursive: true });
+        yield* fs.writeFileString(path.join(tmpDir, "src", "service.ts"), "export const ok = 1;\n");
         const observedInputs: Array<AnxietyBridge.DecisionNodeInput> = [];
 
         const stubAnxiety: AnxietyBridge.AnxietyBridgeShape = {
@@ -401,5 +412,138 @@ describe("GoldStandardNodeEvalReactor (#4936)", () => {
           }).pipe(Effect.provide(reactorLayer)),
         );
       }),
+  );
+
+  it.live(
+    "skips commits on default-mode threads, never mutates already-verified runs, and filters deleted checkpoint files cleanly",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-reactor-regressions-" });
+        yield* fs.makeDirectory(path.join(tmpDir, "src"), { recursive: true });
+        yield* fs.writeFileString(path.join(tmpDir, "src", "kept.ts"), "export const kept = 1;\n");
+
+        const observedInputs: Array<AnxietyBridge.DecisionNodeInput> = [];
+        const stubAnxiety: AnxietyBridge.AnxietyBridgeShape = {
+          runGate: () => Effect.succeed(null),
+          evaluateNode: (input) => {
+            observedInputs.push(input);
+            return Effect.succeed({
+              exitCode: 0,
+              outcome: "pass",
+              degradedLocal: false,
+              verdict: makeStubVerdict(input.nodeId ?? "node:1", input.scale),
+              errorMessage: null,
+            });
+          },
+          reopenRun: () => Effect.succeed(true),
+          markMitosis: () => Effect.succeed(true),
+          recordFailure: () => Effect.succeed(true),
+        };
+
+        let goldThreadMode: ProviderInteractionMode = "gold-standard";
+        const fakeThreadMgmt = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+          getThreadShell: (threadId: ThreadId) =>
+            Effect.succeed(
+              threadId === GOLD_THREAD
+                ? makeShell(GOLD_THREAD, goldThreadMode, tmpDir)
+                : makeShell(DEFAULT_THREAD, "default", tmpDir),
+            ),
+          getThreadProjection: (threadId: ThreadId) =>
+            Effect.succeed({
+              thread:
+                threadId === GOLD_THREAD
+                  ? makeShell(GOLD_THREAD, goldThreadMode, tmpDir)
+                  : makeShell(DEFAULT_THREAD, "default", tmpDir),
+            }),
+        } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          anxiety: stubAnxiety,
+          workspaceRoot: tmpDir,
+          enabled: true,
+        }).pipe(Effect.provide(fakeThreadMgmt));
+
+        yield* service.init(SCOPE, {
+          runId: "gs:regressions-1",
+          rootClaim: "Keep verified runs immutable and handle deleted checkpoint files.",
+        });
+
+        const fakeProjections = Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+          getThreadShell: (threadId: ThreadId) =>
+            Effect.succeed(
+              threadId === GOLD_THREAD
+                ? makeShell(GOLD_THREAD, goldThreadMode, tmpDir)
+                : makeShell(DEFAULT_THREAD, "default", tmpDir),
+            ),
+          getThreadRecords: () =>
+            Effect.succeed({
+              checkpointScopes: [{ id: CheckpointScopeId.make("scope:main"), cwd: tmpDir }],
+            }),
+        } as unknown as ProjectionStore.ProjectionStoreV2["Service"]);
+
+        const fakeOrchestrator = Layer.succeed(Orchestrator.OrchestratorV2, {
+          streamReactorEvents: () => Stream.empty,
+        } as unknown as Orchestrator.OrchestratorV2["Service"]);
+
+        const reactorLayer = GoldStandardNodeEvalReactor.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              fakeOrchestrator,
+              fakeProjections,
+              Layer.succeed(GoldStandardService.GoldStandardService, service),
+              ServerSettings.layerTest({ goldStandardEnabled: true }),
+            ),
+          ),
+        );
+        const reactor = yield* GoldStandardNodeEvalReactor.GoldStandardNodeEvalReactor.pipe(
+          Effect.provide(reactorLayer),
+        );
+
+        // Blocker 3: mixed existing + deleted checkpoint files -> passes ONLY existing file in `files`
+        yield* reactor.handleEvent(
+          makeCheckpointEvent({
+            threadId: GOLD_THREAD,
+            checkpointId: "cp:mixed-del",
+            files: [
+              { path: "src/kept.ts", kind: "modified" },
+              { path: "src/removed.ts", kind: "deleted" },
+            ],
+          }),
+        );
+        assert.strictEqual(observedInputs.length, 1);
+        assert.deepEqual(observedInputs[0]?.files, ["src/kept.ts"]);
+        assert.include(observedInputs[0]?.artifactContext ?? "", "src/removed.ts");
+
+        // Blocker 3: pure-deletion checkpoint -> omits `files` and passes deleted summary in `artifactContext`
+        yield* reactor.handleEvent(
+          makeCheckpointEvent({
+            threadId: GOLD_THREAD,
+            checkpointId: "cp:pure-del",
+            files: [{ path: "src/gone.ts", kind: "deleted" }],
+          }),
+        );
+        assert.strictEqual(observedInputs.length, 2);
+        assert.isUndefined(observedInputs[1]?.files);
+        assert.include(observedInputs[1]?.artifactContext ?? "", "src/gone.ts");
+
+        // Blocker 1: switching thread back to default mode skips BOTH thread-bound AND cwd-only commits
+        goldThreadMode = "default";
+        yield* reactor.handleCommit({
+          cwd: tmpDir,
+          commitSha: "aaaa11112222",
+          subject: "chore: normal default commit",
+          threadId: GOLD_THREAD,
+          branch: "feat/node-eval",
+        });
+        yield* reactor.handleCommit({
+          cwd: tmpDir,
+          commitSha: "bbbb11112222",
+          subject: "chore: cwd-only commit after mode switch",
+          branch: "feat/node-eval",
+        });
+        assert.strictEqual(observedInputs.length, 2);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -13986,6 +13986,7 @@
   "bd3061563335a052": "Schnelle Klärungsfragen + blinde 3-Wege-Prüfung.",
   "2c07ae1f0f793cab": "Goldstandard-Lauf noch nicht verifiziert",
   "19eeb66962eb6ec2": "Dieser Schritt endete ohne Goldstandard-Lauf. Fahren Sie fort oder führen Sie t3_gold_standard zur Prüfung aus.",
+  "b4a6e271fa4d8381": "Die Prüfung wurde für diesen Schritt nicht abgeschlossen. Fahren Sie fort oder prüfen Sie erneut, bevor Sie sich auf das Ergebnis verlassen.",
   "7582ee17bb9d2ed0": "Goldstandard verifiziert",
   "9714aadb61ab37fd": "Goldstandard-Prüfung aktiv",
   "16a830be1d70962b": "Goldstandard-Prüfmodus für diesen Thread umschalten",

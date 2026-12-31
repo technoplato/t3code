@@ -12,7 +12,10 @@ import type {
 } from "@t3tools/contracts/goldStandard";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -1175,5 +1178,564 @@ describe("AnxietyBridge & GoldStandardService integration", () => {
         );
         assert.strictEqual(blockedEval.summary.blockedNodeCount, 1);
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "rejects git flag injection and out-of-workspace file exfiltration in both GoldStandardService.evaluateNode and AnxietyBridge.evaluateNode",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-node-sec-ws-" });
+        const outsideDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-node-sec-out-" });
+        const secretFile = path.join(outsideDir, "secret.txt");
+        const insideFile = path.join(workspaceDir, "safe.ts");
+        const escapeLink = path.join(workspaceDir, "escape.ts");
+        const fakeBin = path.join(workspaceDir, "anxiety");
+        yield* fs.writeFileString(secretFile, "SECRET_KEY=top-secret\n");
+        yield* fs.writeFileString(insideFile, "export const ok = true;\n");
+        yield* fs.symlink(secretFile, escapeLink);
+        yield* fs.writeFileString(fakeBin, "#!/bin/sh\nexit 0\n");
+
+        let spawnedCount = 0;
+        const mockRunnerLayer = Layer.succeed(
+          ProcessRunner.ProcessRunner,
+          ProcessRunner.ProcessRunner.of({
+            run: () => {
+              spawnedCount += 1;
+              return Effect.succeed({
+                code: 0 as ProcessRunner.ProcessRunOutput["code"],
+                signal: null,
+                stdout: "not valid json at all",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+                timedOut: false,
+              });
+            },
+          }),
+        );
+
+        const bridge = yield* AnxietyBridge.makeAnxietyBridge({
+          binPath: fakeBin,
+        }).pipe(Effect.provide(mockRunnerLayer));
+
+        // Defense-in-depth on AnxietyBridge.evaluateNode: zero subprocesses spawned on invalid inputs
+        const badCommit = yield* bridge.evaluateNode({
+          scale: "commit",
+          commit: "--output=/tmp/pwn",
+          workspaceRoot: workspaceDir,
+        });
+        assert.strictEqual(badCommit?.outcome, "contract_error");
+        assert.strictEqual(badCommit?.exitCode, 4);
+
+        const badRange = yield* bridge.evaluateNode({
+          scale: "milestone",
+          range: "HEAD..--output=/tmp/pwn",
+          workspaceRoot: workspaceDir,
+        });
+        assert.strictEqual(badRange?.outcome, "contract_error");
+
+        const absOutside = yield* bridge.evaluateNode({
+          scale: "milestone",
+          files: [secretFile],
+          workspaceRoot: workspaceDir,
+        });
+        assert.strictEqual(absOutside?.outcome, "contract_error");
+
+        const relEscape = yield* bridge.evaluateNode({
+          scale: "milestone",
+          files: [path.relative(workspaceDir, secretFile)],
+          workspaceRoot: workspaceDir,
+        });
+        assert.strictEqual(relEscape?.outcome, "contract_error");
+
+        const symlinkEscape = yield* bridge.evaluateNode({
+          scale: "milestone",
+          files: ["escape.ts"],
+          workspaceRoot: workspaceDir,
+        });
+        assert.strictEqual(symlinkEscape?.outcome, "contract_error");
+        assert.strictEqual(spawnedCount, 0);
+
+        // Exit 0 with undecodable stdout MUST return contract_error (never pass)
+        const undecodableZero = yield* bridge.evaluateNode({
+          scale: "milestone",
+          files: ["safe.ts"],
+          workspaceRoot: workspaceDir,
+        });
+        assert.strictEqual(spawnedCount, 1);
+        assert.strictEqual(undecodableZero?.outcome, "contract_error");
+        assert.isNull(undecodableZero?.verdict);
+
+        // GoldStandardService.evaluateNode rejects the same payloads with invalid_request before calling bridge
+        const service = yield* GoldStandardService.makeGoldStandardService(workspaceDir, {
+          anxiety: bridge,
+          workspaceRoot: workspaceDir,
+          enabled: true,
+        });
+        yield* service.init(SCOPE, {
+          runId: "gs:sec-1",
+          rootClaim: "Verify security boundaries.",
+        });
+        const spawnedAfterInit = spawnedCount;
+
+        const serviceBadCommit = yield* Effect.exit(
+          service.evaluateNode(SCOPE, {
+            runId: "gs:sec-1",
+            scale: "commit",
+            commit: "--output=/tmp/pwn",
+          }),
+        );
+        assert.isTrue(Exit.isFailure(serviceBadCommit));
+
+        const serviceBadRange = yield* Effect.exit(
+          service.evaluateNode(SCOPE, {
+            runId: "gs:sec-1",
+            scale: "milestone",
+            range: "HEAD..--output=/tmp/pwn",
+          }),
+        );
+        assert.isTrue(Exit.isFailure(serviceBadRange));
+
+        const serviceOutsideFile = yield* Effect.exit(
+          service.evaluateNode(SCOPE, {
+            runId: "gs:sec-1",
+            scale: "milestone",
+            files: [secretFile],
+          }),
+        );
+        assert.isTrue(Exit.isFailure(serviceOutsideFile));
+
+        const serviceSymlinkFile = yield* Effect.exit(
+          service.evaluateNode(SCOPE, {
+            runId: "gs:sec-1",
+            scale: "milestone",
+            files: ["escape.ts"],
+          }),
+        );
+        assert.isTrue(Exit.isFailure(serviceSymlinkFile));
+        assert.strictEqual(spawnedCount, spawnedAfterInit);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "prevents post-milestone blocked commits, contract_error plan evals, and anxiety external artifacts from bypassing audit or T4a re-roll protection",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-node-audit-bypass-" });
+        const side1File = path.join(tmpDir, "side1.md");
+        const side2File = path.join(tmpDir, "side2.md");
+        const evidenceFile = path.join(tmpDir, "evidence.txt");
+        const planArtifact = path.join(tmpDir, "plan-node.json");
+        const extraNodeArtifact = path.join(tmpDir, "extra-node.json");
+        yield* fs.writeFileString(side1File, "side1\n");
+        yield* fs.writeFileString(side2File, "side2\n");
+        yield* fs.writeFileString(evidenceFile, "evidence\n");
+        yield* fs.writeFileString(planArtifact, '{"scale":"plan"}\n');
+        yield* fs.writeFileString(extraNodeArtifact, '{"scale":"commit"}\n');
+
+        let planEvalMode: "contract_error" | "block" = "contract_error";
+        let commitMode: "pass" | "block" = "pass";
+        const observedPlanChildren: Array<ReadonlyArray<string>> = [];
+
+        const stubAnxiety: AnxietyBridge.AnxietyBridgeShape = {
+          runGate: (_hook, input) =>
+            Effect.succeed({
+              exitCode: 0,
+              degradedLocal: false,
+              verdict: makeStubVerdict({ runId: input.runId, hook: _hook, verdict: "pass" }),
+              errorMessage: null,
+            }),
+          evaluateNode: (input) => {
+            if (input.scale === "plan" && input.nodeId?.endsWith(":audit")) {
+              observedPlanChildren.push((input.childVerdicts ?? []).map((v) => v.nodeId));
+              if (planEvalMode === "contract_error") {
+                return Effect.succeed({
+                  exitCode: 4,
+                  outcome: "contract_error",
+                  degradedLocal: false,
+                  verdict: null,
+                  errorMessage: "input_error: simulated exit 4",
+                });
+              }
+              return Effect.succeed({
+                exitCode: 2,
+                outcome: "block",
+                degradedLocal: false,
+                verdict: makeStubNodeVerdict({
+                  nodeId: input.nodeId,
+                  scale: "plan",
+                  verdict: "block",
+                  blockingReasons: ["intent_match_failed (noul=0.250 < 0.50)"],
+                  externalArtifacts: [
+                    { label: `anxiety:node:plan:${input.nodeId}`, pathOrUri: planArtifact },
+                  ],
+                }),
+                errorMessage: "intent_match_failed (noul=0.250 < 0.50)",
+              });
+            }
+            const isCommitBlock = input.scale === "commit" && commitMode === "block";
+            return Effect.succeed({
+              exitCode: isCommitBlock ? 2 : 0,
+              outcome: isCommitBlock ? "block" : "pass",
+              degradedLocal: false,
+              verdict: makeStubNodeVerdict({
+                nodeId: input.nodeId ?? `${input.scale}:1`,
+                scale: input.scale,
+                verdict: isCommitBlock ? "block" : "pass",
+                blockingReasons: isCommitBlock ? ["plan_alignment_failed (noul=0.200 < 0.50)"] : [],
+                externalArtifacts:
+                  input.scale === "commit"
+                    ? [
+                        {
+                          label: `anxiety:node:commit:${input.nodeId ?? "c"}`,
+                          pathOrUri: extraNodeArtifact,
+                        },
+                      ]
+                    : [],
+              }),
+              errorMessage: isCommitBlock ? "plan_alignment_failed (noul=0.200 < 0.50)" : null,
+            });
+          },
+          reopenRun: () => Effect.succeed(true),
+          markMitosis: () => Effect.succeed(true),
+          recordFailure: () => Effect.succeed(true),
+        };
+
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner: makeFakeRunner({ side1Path: side1File, side2Path: side2File }),
+          anxiety: stubAnxiety,
+          workspaceRoot: tmpDir,
+          enabled: true,
+        });
+
+        const runId = "gs:audit-security-1";
+        yield* service.init(SCOPE, {
+          runId,
+          rootClaim: "Wire Anxiety milestone gates cleanly into Gold Standard Mode.",
+          ideas: [
+            {
+              id: "idea:1",
+              quote: "Wire Anxiety milestone gates cleanly into Gold Standard Mode.",
+              cellId: "cell:root",
+              status: "verified",
+            },
+          ],
+        });
+        yield* service.understand(SCOPE, { runId });
+        yield* service.evaluate(SCOPE, {
+          runId,
+          cellId: "cell:root",
+          summary: "Wired Anxiety milestone gates cleanly into Gold Standard Mode.",
+          evidencePaths: [evidenceFile],
+          externalArtifacts: [{ label: "evidence", pathOrUri: evidenceFile }],
+        });
+
+        // Record passing milestone, THEN a post-milestone blocked commit
+        yield* service.evaluateNode(SCOPE, {
+          runId,
+          scale: "milestone",
+          nodeId: "milestone:m1",
+        });
+        commitMode = "block";
+        yield* service.evaluateNode(SCOPE, {
+          runId,
+          scale: "commit",
+          nodeId: "commit:post-m1-bad",
+          commit: "HEAD",
+        });
+
+        // 4a + 4b: plan audit receives BOTH milestone:m1 and commit:post-m1-bad; exit-4 contract_error STILL blocks audit!
+        planEvalMode = "contract_error";
+        const failedAudit1 = yield* service.audit(SCOPE, {
+          runId,
+          side1Inputs: [side1File],
+          side2Inputs: [side2File],
+        });
+        assert.isFalse(failedAudit1.report.passed);
+        assert.include(observedPlanChildren[0] ?? [], "milestone:m1");
+        assert.include(observedPlanChildren[0] ?? [], "commit:post-m1-bad");
+        assert.isTrue(
+          failedAudit1.report.violations.some((v) => v.includes("Unresolved commit check")),
+        );
+        // No raw machine codes leaked into audit violations
+        assert.isFalse(failedAudit1.report.violations.some((v) => v.includes("noul=")));
+
+        // 4c: Immediate retry on same deliverable state MUST be blocked by T4a
+        const rerollExit1 = yield* Effect.exit(
+          service.audit(SCOPE, {
+            runId,
+            side1Inputs: [side1File],
+            side2Inputs: [side2File],
+          }),
+        );
+        assert.isTrue(Exit.isFailure(rerollExit1));
+
+        // 4c: Even after planNodeEval appends anxiety:node:plan:* artifact (and spamming evaluateNode), T4a still blocks re-roll!
+        commitMode = "pass";
+        yield* service.evaluateNode(SCOPE, {
+          runId,
+          scale: "commit",
+          nodeId: "commit:spam-node",
+          commit: "HEAD",
+        });
+        const rerollExit2 = yield* Effect.exit(
+          service.audit(SCOPE, {
+            runId,
+            side1Inputs: [side1File],
+            side2Inputs: [side2File],
+          }),
+        );
+        assert.isTrue(Exit.isFailure(rerollExit2));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "never spawns anxiety or downgrades an already-verified run on post-verification commits or checkpoints",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-node-verified-immut-" });
+        const side1File = path.join(tmpDir, "side1.md");
+        const side2File = path.join(tmpDir, "side2.md");
+        const evidenceFile = path.join(tmpDir, "evidence.txt");
+        yield* fs.writeFileString(side1File, "side1\n");
+        yield* fs.writeFileString(side2File, "side2\n");
+        yield* fs.writeFileString(evidenceFile, "evidence\n");
+
+        let postVerifyNodeCalls = 0;
+        let verifiedYet = false;
+        const stubAnxiety: AnxietyBridge.AnxietyBridgeShape = {
+          runGate: (hook, input) =>
+            Effect.succeed({
+              exitCode: 0,
+              degradedLocal: false,
+              verdict: makeStubVerdict({ runId: input.runId, hook, verdict: "pass" }),
+              errorMessage: null,
+            }),
+          evaluateNode: (input) => {
+            if (verifiedYet) {
+              postVerifyNodeCalls += 1;
+              return Effect.succeed({
+                exitCode: 2,
+                outcome: "block",
+                degradedLocal: false,
+                verdict: makeStubNodeVerdict({
+                  nodeId: input.nodeId ?? "commit:post",
+                  scale: input.scale,
+                  verdict: "block",
+                  blockingReasons: ["plan_alignment_failed (noul=0.100 < 0.50)"],
+                }),
+                errorMessage: "plan_alignment_failed",
+              });
+            }
+            return Effect.succeed({
+              exitCode: 0,
+              outcome: "pass",
+              degradedLocal: false,
+              verdict: makeStubNodeVerdict({
+                nodeId: input.nodeId ?? `${input.scale}:ok`,
+                scale: input.scale,
+                verdict: "pass",
+              }),
+              errorMessage: null,
+            });
+          },
+          reopenRun: () => Effect.succeed(true),
+          markMitosis: () => Effect.succeed(true),
+          recordFailure: () => Effect.succeed(true),
+        };
+
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          runner: makeFakeRunner({ side1Path: side1File, side2Path: side2File }),
+          anxiety: stubAnxiety,
+          workspaceRoot: tmpDir,
+          enabled: true,
+        });
+
+        const runId = "gs:verified-immutable-1";
+        yield* service.init(SCOPE, {
+          runId,
+          rootClaim: "Wire Anxiety milestone gates cleanly into Gold Standard Mode.",
+          ideas: [
+            {
+              id: "idea:1",
+              quote: "Wire Anxiety milestone gates cleanly into Gold Standard Mode.",
+              cellId: "cell:root",
+              status: "verified",
+            },
+          ],
+        });
+        yield* service.understand(SCOPE, { runId });
+        yield* service.evaluate(SCOPE, {
+          runId,
+          cellId: "cell:root",
+          summary: "Wired Anxiety milestone gates cleanly into Gold Standard Mode.",
+          evidencePaths: [evidenceFile],
+          externalArtifacts: [{ label: "evidence", pathOrUri: evidenceFile }],
+        });
+        const audit = yield* service.audit(SCOPE, {
+          runId,
+          side1Inputs: [side1File],
+          side2Inputs: [side2File],
+        });
+        assert.isTrue(audit.report.passed);
+        assert.strictEqual(audit.run.phase, "verified");
+
+        verifiedYet = true;
+
+        // Post-verification commit and milestone hooks MUST be no-ops and NEVER downgrade the verified run!
+        const postCommit = yield* service.evaluateActiveCommitNode({
+          cwd: tmpDir,
+          commitSha: "feedface12345678",
+          subject: "chore: unrelated follow-up commit",
+          threadId: SCOPE.thread!.threadId,
+        });
+        const postCwdCommit = yield* service.evaluateActiveCommitNode({
+          cwd: tmpDir,
+          commitSha: "deadc0de12345678",
+          subject: "chore: cwd-only follow-up commit",
+        });
+        const postMilestone = yield* service.evaluateActiveMilestoneNode({
+          threadId: SCOPE.thread!.threadId,
+          checkpointId: "cp:post-verified",
+          workspaceRoot: tmpDir,
+          files: ["evidence.txt"],
+        });
+
+        assert.isNull(postCommit);
+        assert.isNull(postCwdCommit);
+        assert.isNull(postMilestone);
+        assert.strictEqual(postVerifyNodeCalls, 0);
+
+        const after = yield* service.status(SCOPE, { runId });
+        assert.strictEqual(after.run.phase, "verified");
+        assert.isTrue(after.run.metaAudit?.passed);
+        assert.isTrue(after.summary.verified);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "keeps foreground GoldStandardService calls unblocked while background evaluateActiveCommitNode runs anxiety.evaluateNode",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-node-lock-contention-" });
+        const evalStarted = yield* Deferred.make<void>();
+        const releaseBgEval = yield* Deferred.make<void>();
+
+        const stubAnxiety: AnxietyBridge.AnxietyBridgeShape = {
+          runGate: () => Effect.succeed(null),
+          evaluateNode: (input) => {
+            if (input.nodeId === "commit:1234567890ab") {
+              return Deferred.succeed(evalStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseBgEval)),
+                Effect.as({
+                  exitCode: 0,
+                  outcome: "pass" as const,
+                  degradedLocal: false,
+                  verdict: makeStubNodeVerdict({
+                    nodeId: input.nodeId,
+                    scale: "commit",
+                    verdict: "pass",
+                  }),
+                  errorMessage: null,
+                }),
+              );
+            }
+            return Effect.succeed({
+              exitCode: 0,
+              outcome: "pass" as const,
+              degradedLocal: false,
+              verdict: makeStubNodeVerdict({
+                nodeId: input.nodeId ?? "commit:fg",
+                scale: input.scale,
+                verdict: "pass",
+              }),
+              errorMessage: null,
+            });
+          },
+          reopenRun: () => Effect.succeed(true),
+          markMitosis: () => Effect.succeed(true),
+          recordFailure: () => Effect.succeed(true),
+        };
+
+        const service = yield* GoldStandardService.makeGoldStandardService(tmpDir, {
+          anxiety: stubAnxiety,
+          workspaceRoot: tmpDir,
+          enabled: true,
+        });
+        yield* service.init(SCOPE, {
+          runId: "gs:lock-test",
+          rootClaim: "Keep foreground calls responsive.",
+        });
+
+        const bgFiber = yield* service
+          .evaluateActiveCommitNode({
+            cwd: tmpDir,
+            commitSha: "1234567890abcdef",
+            subject: "feat: slow background commit eval",
+            threadId: SCOPE.thread!.threadId,
+          })
+          .pipe(Effect.forkScoped);
+
+        yield* Deferred.await(evalStarted);
+
+        // Foreground evaluateNode acquires withThreadLock and MUST complete immediately while bg eval is still waiting!
+        const fgResult = yield* service.evaluateNode(SCOPE, {
+          runId: "gs:lock-test",
+          scale: "commit",
+          nodeId: "commit:fg-fast",
+          declaredIntent: "Foreground check",
+        });
+        assert.strictEqual(fgResult.nodeVerdict?.nodeId, "commit:fg-fast");
+
+        yield* Deferred.succeed(releaseBgEval, undefined);
+        const bgVerdict = yield* Fiber.join(bgFiber);
+        assert.strictEqual(bgVerdict?.nodeId, "commit:1234567890ab");
+
+        const status = yield* service.status(SCOPE, { runId: "gs:lock-test" });
+        assert.strictEqual(status.summary.evaluatedNodeCount, 2);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "decodes a real $0 empty-diff DecisionNodeVerdict from ~/.local/bin/anxiety when installed",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const binPath = path.join(NodeOS.homedir(), ".local", "bin", "anxiety");
+        if (!(yield* fs.exists(binPath).pipe(Effect.orElseSucceed(() => false)))) {
+          return;
+        }
+        const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-node-empty-diff-" });
+        const anxietyDataDir = path.join(tmpDir, "anxiety-data");
+        yield* fs.makeDirectory(anxietyDataDir, { recursive: true });
+
+        const bridge = yield* AnxietyBridge.makeAnxietyBridge({
+          binPath,
+          env: { ANXIETY_DATA_DIR: anxietyDataDir },
+        });
+        const res = yield* bridge.evaluateNode({
+          nodeId: "commit:empty-diff-check",
+          scale: "commit",
+          visibility: "invisible",
+          workspaceRoot: tmpDir,
+        });
+        assert.isNotNull(res);
+        assert.strictEqual(res!.exitCode, 0);
+        assert.strictEqual(res!.outcome, "pass");
+        assert.isNotNull(res!.verdict);
+        assert.strictEqual(res!.verdict?.backendMode, "empty_diff");
+        assert.strictEqual(res!.verdict?.totalOutputTokens, 0);
+        assert.isTrue(res!.verdict?.ok);
+      }).pipe(Effect.provide(layerProcessAndNode)),
   );
 });

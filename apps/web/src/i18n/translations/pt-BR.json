@@ -13692,6 +13692,7 @@
   "bd3061563335a052": "Perguntas rápidas de esclarecimento + verificação cega em 3 rotas.",
   "2c07ae1f0f793cab": "Execução Padrão Ouro ainda não verificada",
   "19eeb66962eb6ec2": "Este turno terminou sem uma execução Padrão Ouro. Continue ou execute t3_gold_standard para verificar antes de confiar no resultado.",
+  "b4a6e271fa4d8381": "A verificação não foi concluída neste turno. Continue ou verifique novamente antes de confiar no resultado.",
   "7582ee17bb9d2ed0": "Padrão Ouro verificado",
   "9714aadb61ab37fd": "Verificação Padrão Ouro ativa",
   "16a830be1d70962b": "Alternar o modo de verificação Padrão Ouro para este tópico",

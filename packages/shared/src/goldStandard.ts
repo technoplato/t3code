@@ -242,7 +242,9 @@ const DECISION_NODE_SCALE_RANK: Readonly<Record<DecisionNodeScale, number>> = {
  */
 export function calibratedNoisyAnd(probs: ReadonlyArray<number>): number {
   if (probs.length === 0) return 1.0;
-  const ordered = probs.map((p) => Math.max(0.0, Math.min(1.0, p))).sort((a, b) => b - a);
+  const ordered = probs
+    .map((p) => (Number.isFinite(p) ? Math.max(0.0, Math.min(1.0, p)) : 0.0))
+    .sort((a, b) => b - a);
   let acc = ordered[0]!;
   for (let i = 1; i < ordered.length; i += 1) {
     const nxt = ordered[i]!;
@@ -281,14 +283,17 @@ export function rollupDecisionNodeVerdicts(
 
     planProbs.push(ch.combined.planAlignmentProb);
     intentProbs.push(ch.combined.intentMatchProb);
-    defectFreeProbs.push(Math.max(0.0, Math.min(1.0, 1.0 - ch.questions.failureOccurred.maxProb)));
+    const rawFail = ch.questions.failureOccurred.maxProb;
+    defectFreeProbs.push(
+      Number.isFinite(rawFail) ? Math.max(0.0, Math.min(1.0, 1.0 - rawFail)) : 0.0,
+    );
     compProbs.push(ch.combined.passProb);
 
     for (const h of ch.questions.failureModesPresent.activeHazards) {
-      if (!activeHz.includes(h.id)) activeHz.push(h.id);
+      if (h.id.length > 0 && !activeHz.includes(h.id)) activeHz.push(h.id);
     }
     for (const h of ch.questions.failureOccurred.manifestedHazards) {
-      if (!manifestedHz.includes(h.id)) manifestedHz.push(h.id);
+      if (h.id.length > 0 && !manifestedHz.includes(h.id)) manifestedHz.push(h.id);
     }
   }
 
@@ -340,12 +345,46 @@ export function findUnresolvedBlockingNodeVerdicts(
   return unresolved;
 }
 
+const BLOCKING_REASON_PLAIN_ENGLISH: ReadonlyArray<readonly [string, string]> = [
+  ["intent_match_failed", "A change did not match its stated goal."],
+  ["plan_alignment_failed", "A change drifted from the active plan."],
+  ["hazard_manifested:", "A background check flagged a likely defect in this change."],
+  ["failure_manifested", "A background check flagged a likely defect in this change."],
+  [
+    "novel_failure_manifested",
+    "A background check flagged an unexpected failure risk in this change.",
+  ],
+  ["child_nodes_blocked:", "An earlier step was flagged and still needs to be resolved."],
+  ["rollup_plan_alignment_below_threshold", "Recent steps drifted from the active plan."],
+  ["rollup_intent_match_below_threshold", "Recent steps did not match their stated goals."],
+  [
+    "consistency_disagreement:",
+    "Verification checks disagreed; split into smaller steps and re-check.",
+  ],
+  [
+    "child_nodes_unproved:",
+    "An earlier step could not be verified; split into smaller steps and re-check.",
+  ],
+  ["decisions_api_offline:", "Verification service was temporarily unreachable."],
+];
+
+function translateBlockingReasonCode(reason: string): string | null {
+  const trimmed = reason.trim();
+  if (trimmed.length === 0) return null;
+  for (const [prefix, message] of BLOCKING_REASON_PLAIN_ENGLISH) {
+    if (trimmed.startsWith(prefix)) return message;
+  }
+  return null;
+}
+
 /** Plain-English summary reason for a blocking/unproved DecisionNodeVerdict. */
 export function formatBlockingNodeReason(verdict: DecisionNodeVerdict): string {
   const userNotice = verdict.userNotice?.trim();
   if (userNotice && userNotice.length > 0) return userNotice;
-  const firstReason = verdict.blockingReasons.find((r) => r.trim().length > 0)?.trim();
-  if (firstReason && firstReason.length > 0) return firstReason;
+  for (const reason of verdict.blockingReasons) {
+    const translated = translateBlockingReasonCode(reason);
+    if (translated !== null) return translated;
+  }
   return verdict.verdict === "unproved"
     ? "Verification checks disagreed; split into smaller steps and re-check."
     : "A background check flagged a mismatch or risk in this change.";
@@ -720,7 +759,7 @@ export function computeAuditTargetDigest(state: GoldStandardRunState): string {
   return canonicalSha256({
     sourceDigest: state.source?.sourceDigest ?? null,
     externalReceiptDigests: state.receipts
-      .filter((r) => r.eventKind === "external")
+      .filter((r) => r.eventKind === "external" && !r.label.startsWith("anxiety:"))
       .map((r) => r.digest)
       .sort(),
     ideas: state.ideas,
