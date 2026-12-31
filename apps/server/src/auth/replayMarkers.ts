@@ -17,9 +17,10 @@ const REPLAY_MARKER_PREFIXES = [DPOP_REPLAY_MARKER_PREFIX, ...CLOUD_REPLAY_MARKE
 /**
  * A marker only matters while its proof can pass the time check (about 10 minutes
  * for DPoP, 7 for cloud proofs). After that, the time check rejects a replay by
- * itself.
+ * itself, so 1 hour leaves a wide clock-skew margin without accumulating a day of
+ * single-use marker files in `secrets/`.
  */
-export const REPLAY_MARKER_MAX_AGE = Duration.days(1);
+export const REPLAY_MARKER_MAX_AGE = Duration.hours(1);
 
 /** Prunes only <marker prefix>*.bin, excluding other secrets and temporary files. */
 export const pruneExpiredReplayMarkers = Effect.fn("replayMarkers.pruneExpired")(function* () {
@@ -31,17 +32,21 @@ export const pruneExpiredReplayMarkers = Effect.fn("replayMarkers.pruneExpired")
     (name) =>
       name.endsWith(".bin") && REPLAY_MARKER_PREFIXES.some((prefix) => name.startsWith(prefix)),
   );
-  const [removed, failures] = yield* Effect.partition(markers, (name) => {
-    const markerPath = path.join(secretsDir, name);
-    return fileSystem.stat(markerPath).pipe(
-      Effect.flatMap((info) =>
-        Option.exists(info.mtime, (mtime) => mtime.getTime() < cutoff)
-          ? fileSystem.remove(markerPath).pipe(Effect.as(true))
-          : Effect.succeed(false),
-      ),
-      Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
-    );
-  });
+  const [removed, failures] = yield* Effect.partition(
+    markers,
+    (name) => {
+      const markerPath = path.join(secretsDir, name);
+      return fileSystem.stat(markerPath).pipe(
+        Effect.flatMap((info) =>
+          Option.exists(info.mtime, (mtime) => mtime.getTime() < cutoff)
+            ? fileSystem.remove(markerPath).pipe(Effect.as(true))
+            : Effect.succeed(false),
+        ),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(false)),
+      );
+    },
+    { concurrency: 16 },
+  );
   yield* Effect.annotateCurrentSpan({
     "replay_markers.matched": markers.length,
     "replay_markers.removed": removed.filter(Boolean).length,

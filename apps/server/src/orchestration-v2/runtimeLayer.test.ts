@@ -8,6 +8,7 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectCloneTracker from "../project/ProjectCloneTracker.ts";
 import * as WorktreeSetupTracker from "../project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import { resolveAntigravityInstanceDirectories } from "../provider/antigravityAuthSupport.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as SecretResolver from "../secrets/SecretResolver.ts";
@@ -552,7 +553,7 @@ const layerProjectDeletionTest = Layer.mergeAll(
   Layer.provide(layerGitWorkflowTest),
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
-  Layer.provide(SqlitePersistence.layerMemory),
+  Layer.provideMerge(SqlitePersistence.layerMemory),
   Layer.provide(layerCheckpointStoreTest),
   // Exposed so tests can reach the attachments directory that resource cleanup removes from.
   Layer.provideMerge(layerServerConfig),
@@ -580,6 +581,163 @@ it.layer(layerProjectDeletionTest)("project deletion during thread commands", (i
         yield* fileSystem.writeFileString(`${filePath}.txt`, "orphaned extraction");
         yield* cleanup.cleanupAttachments([attachmentId]);
         assert.isFalse(yield* fileSystem.exists(`${filePath}.txt`));
+      }),
+  );
+
+  it.effect(
+    "cleanupProviderSessionFiles removes deleted Antigravity session files and native children while preserving live and referenced sessions",
+    () =>
+      Effect.gen(function* () {
+        const cleanup = yield* ResourceCleanupService.ResourceCleanupService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sql = yield* SqlClient.SqlClient;
+        const instanceId = ProviderInstanceId.make("antigravity-cleanup-test");
+        const { profile } = yield* resolveAntigravityInstanceDirectories(
+          config.stateDir,
+          instanceId,
+        );
+        const acpDir = path.join(profile, "antigravity-acp");
+
+        const seedNative = Effect.fn("test.seedNativeSession")(function* (
+          sessionId: string,
+          childSessionId?: string,
+        ) {
+          const conversationsDir = path.join(acpDir, "conversations");
+          const annotationsDir = path.join(acpDir, "annotations");
+          const brainDir = path.join(acpDir, "brain", sessionId);
+          yield* fileSystem.makeDirectory(conversationsDir, { recursive: true });
+          yield* fileSystem.makeDirectory(annotationsDir, { recursive: true });
+          yield* fileSystem.makeDirectory(brainDir, { recursive: true });
+          const db = path.join(conversationsDir, `${sessionId}.db`);
+          const wal = path.join(conversationsDir, `${sessionId}.db-wal`);
+          const annotation = path.join(annotationsDir, `${sessionId}.pbtxt`);
+          yield* fileSystem.writeFileString(db, "db");
+          yield* fileSystem.writeFileString(wal, "wal");
+          yield* fileSystem.writeFileString(annotation, "ann");
+          yield* fileSystem.writeFileString(path.join(brainDir, "artifact.md"), "md");
+          if (childSessionId !== undefined) {
+            const subagentsDir = path.join(brainDir, ".system_generated", "subagents");
+            yield* fileSystem.makeDirectory(subagentsDir, { recursive: true });
+            yield* fileSystem.writeFileString(
+              path.join(subagentsDir, `${childSessionId}.json`),
+              JSON.stringify({ conversationId: childSessionId }),
+            );
+          }
+          return { db, wal, annotation, brainDir };
+        });
+
+        const deletedThreadId = ThreadId.make("thread:agy-deleted");
+        const liveThreadId = ThreadId.make("thread:agy-live");
+        const rootSessionId = "b0000000-0000-4000-8000-000000000001";
+        const nativeChildSessionId = "b0000000-0000-4000-8000-000000000002";
+        const priorAttemptSessionId = "b0000000-0000-4000-8000-000000000003";
+        const sharedLiveSessionId = "b0000000-0000-4000-8000-000000000004";
+        const activeInMemorySessionId = "b0000000-0000-4000-8000-000000000005";
+
+        const rootFiles = yield* seedNative(rootSessionId, nativeChildSessionId);
+        const childFiles = yield* seedNative(nativeChildSessionId);
+        const priorFiles = yield* seedNative(priorAttemptSessionId);
+        const sharedFiles = yield* seedNative(sharedLiveSessionId);
+        const activeFiles = yield* seedNative(activeInMemorySessionId);
+
+        const nowIso = "2026-12-31T12:00:00.000Z";
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+          thread_id: deletedThreadId,
+          project_id: "project-agy",
+          title: "Deleted Antigravity thread",
+          default_provider: "antigravity",
+          provider_instance_id: instanceId,
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_at: nowIso,
+          updated_at: nowIso,
+          archived_at: null,
+          deleted_at: nowIso,
+          payload_json: JSON.stringify({ id: deletedThreadId }),
+        })}`;
+        yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+          thread_id: liveThreadId,
+          project_id: "project-agy",
+          title: "Live Antigravity thread",
+          default_provider: "antigravity",
+          provider_instance_id: instanceId,
+          runtime_mode: "full-access",
+          interaction_mode: "default",
+          created_at: nowIso,
+          updated_at: nowIso,
+          archived_at: null,
+          deleted_at: null,
+          payload_json: JSON.stringify({ id: liveThreadId }),
+        })}`;
+
+        const insertProviderThread = (ptId: string, ownerThreadId: ThreadId, nativeId: string) =>
+          sql`INSERT INTO orchestration_v2_projection_provider_threads ${sql.insert({
+            provider_thread_id: ptId,
+            thread_id: ownerThreadId,
+            owner_node_id: null,
+            provider: instanceId,
+            driver: "antigravity",
+            provider_instance_id: instanceId,
+            provider_session_id: null,
+            status: "idle",
+            first_run_ordinal: 1,
+            last_run_ordinal: 1,
+            updated_at: nowIso,
+            payload_json: JSON.stringify({
+              id: ptId,
+              driver: "antigravity",
+              providerInstanceId: instanceId,
+              nativeThreadRef: { driver: "antigravity", kind: "thread", nativeId },
+            }),
+          })}`;
+
+        yield* insertProviderThread("pt:deleted-root", deletedThreadId, rootSessionId);
+        yield* insertProviderThread("pt:deleted-shared", deletedThreadId, sharedLiveSessionId);
+        yield* insertProviderThread("pt:deleted-active", deletedThreadId, activeInMemorySessionId);
+        yield* insertProviderThread("pt:live-shared", liveThreadId, sharedLiveSessionId);
+        yield* sql`INSERT INTO orchestration_v2_projection_run_attempts ${sql.insert({
+          attempt_id: "attempt:deleted-prior",
+          thread_id: deletedThreadId,
+          run_id: "run:deleted-1",
+          attempt_ordinal: 1,
+          root_node_id: "node:deleted-1",
+          provider: instanceId,
+          provider_instance_id: instanceId,
+          provider_thread_id: "pt:deleted-root",
+          provider_turn_id: null,
+          status: "completed",
+          payload_json: JSON.stringify({ nativeThreadId: priorAttemptSessionId }),
+        })}`;
+
+        // Calling cleanup on a non-deleted thread must do nothing.
+        yield* cleanup.cleanupProviderSessionFiles({
+          threadId: liveThreadId,
+          liveNativeSessionIds: new Set(),
+          liveProviderSessionIds: new Set(),
+        });
+        assert.isTrue(yield* fileSystem.exists(sharedFiles.db));
+
+        yield* cleanup.cleanupProviderSessionFiles({
+          threadId: deletedThreadId,
+          liveNativeSessionIds: new Set([activeInMemorySessionId]),
+          liveProviderSessionIds: new Set(),
+        });
+
+        assert.isFalse(yield* fileSystem.exists(rootFiles.db));
+        assert.isFalse(yield* fileSystem.exists(rootFiles.wal));
+        assert.isFalse(yield* fileSystem.exists(rootFiles.annotation));
+        assert.isFalse(yield* fileSystem.exists(rootFiles.brainDir));
+        assert.isFalse(yield* fileSystem.exists(childFiles.db));
+        assert.isFalse(yield* fileSystem.exists(childFiles.brainDir));
+        assert.isFalse(yield* fileSystem.exists(priorFiles.db));
+        assert.isFalse(yield* fileSystem.exists(priorFiles.brainDir));
+        // Sessions referenced by a live thread or active in-memory runtime stay intact.
+        assert.isTrue(yield* fileSystem.exists(sharedFiles.db));
+        assert.isTrue(yield* fileSystem.exists(sharedFiles.brainDir));
+        assert.isTrue(yield* fileSystem.exists(activeFiles.db));
+        assert.isTrue(yield* fileSystem.exists(activeFiles.brainDir));
       }),
   );
 

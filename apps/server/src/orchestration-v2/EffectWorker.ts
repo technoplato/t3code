@@ -1,4 +1,9 @@
-import { CommandId, type RunId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  CommandId,
+  type ProviderSessionId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ProviderThread,
   OrchestrationV2Run,
@@ -740,6 +745,33 @@ export const layerExecutor: Layer.Layer<
               ),
             );
           }
+          case "provider-session-files.cleanup":
+            return Effect.gen(function* () {
+              const liveSessions = yield* providerSessions.listLiveNativeSessions;
+              const liveNativeSessionIds = new Set<string>();
+              const liveProviderSessionIds = new Set<ProviderSessionId>();
+              for (const session of liveSessions) {
+                if (session.driver !== "antigravity") continue;
+                liveProviderSessionIds.add(session.providerSessionId);
+                for (const nativeId of session.nativeThreadIds) {
+                  liveNativeSessionIds.add(nativeId);
+                }
+              }
+              yield* resourceCleanup.cleanupProviderSessionFiles({
+                threadId: effect.threadId,
+                liveNativeSessionIds,
+                liveProviderSessionIds,
+              });
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new OrchestrationEffectExecutionError({
+                    effectId: effect.id,
+                    effectType: effect.request.type,
+                    cause,
+                  }),
+              ),
+            );
           case "thread-content.purge":
             return projectionMaintenance.purgeDeletedThread(effect.threadId).pipe(
               Effect.asVoid,

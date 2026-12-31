@@ -432,6 +432,10 @@ const cleanupFixture = (
       include: ((worktree: string) => boolean) | undefined;
     }> = [];
     let snapshotReads = 0;
+    const snapshotQueries: Array<ReadonlyArray<ThreadId> | undefined> = [];
+    let liveNativeSessions: Effect.Success<
+      ProviderSessionManager.ProviderSessionManagerV2["Service"]["listLiveNativeSessions"]
+    > = [];
     let terminals: TerminalSummary[] = [];
     let taskFolders: Pick<TaskFolders.TaskFolders["Service"], "find" | "remove"> = {
       find: () => Effect.succeed(null),
@@ -473,10 +477,15 @@ const cleanupFixture = (
           ),
       } as unknown as ProjectStore.ProjectStoreV2["Service"]),
       Effect.provideService(ProjectionStore.ProjectionStoreV2, {
-        getShellSnapshot: (input?: { location?: string }) =>
+        getShellSnapshot: (input?: { location?: string; threadIds?: ReadonlyArray<ThreadId> }) =>
           Effect.sync(() => {
             snapshotReads++;
-            const visible = threads.filter((thread) => thread.deletedAt === null);
+            snapshotQueries.push(input?.threadIds);
+            const visible = threads.filter(
+              (thread) =>
+                thread.deletedAt === null &&
+                (input?.threadIds === undefined || input.threadIds.includes(thread.id)),
+            );
             return {
               threads:
                 input?.location === "archive"
@@ -489,15 +498,16 @@ const cleanupFixture = (
             };
           }),
         getThreadWorktreePaths: (input?: { includeArchived?: boolean }) =>
-          Effect.sync(() =>
-            threads.flatMap((thread) =>
+          Effect.sync(() => {
+            snapshotReads++;
+            return threads.flatMap((thread) =>
               thread.deletedAt === null &&
               (input?.includeArchived === true || thread.archivedAt === null) &&
               thread.worktreePath !== null
                 ? [{ threadId: thread.id, worktreePath: thread.worktreePath }]
                 : [],
-            ),
-          ),
+            );
+          }),
         getThreadShell: (threadId: ThreadId) =>
           Effect.sync(() => threads.find((thread) => thread.id === threadId) ?? null),
         findThread: (threadId: ThreadId) =>
@@ -531,6 +541,7 @@ const cleanupFixture = (
       Effect.provideService(ProviderSessionManager.ProviderSessionManagerV2, {
         isLive: () =>
           Effect.sync(() => sessionLive).pipe(Effect.tap(() => Effect.suspend(() => onLiveCheck))),
+        listLiveNativeSessions: Effect.sync(() => liveNativeSessions),
       } as unknown as ProviderSessionManager.ProviderSessionManagerV2["Service"]),
       Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer))),
       Effect.provideService(EventSink.EventSinkV2, {
@@ -728,6 +739,14 @@ const cleanupFixture = (
       worktreeListCalls: () => [...worktreeListCalls],
       statusCommands: () => statusCommands,
       snapshotReads: () => snapshotReads,
+      snapshotQueries: () => [...snapshotQueries],
+      setLiveNativeSessions: (
+        next: Effect.Success<
+          ProviderSessionManager.ProviderSessionManagerV2["Service"]["listLiveNativeSessions"]
+        >,
+      ) => {
+        liveNativeSessions = next;
+      },
       activate: (domainEvents: Stream.Stream<OrchestrationV2DomainEvent>) => {
         events = domainEvents;
         return Deferred.succeed(activated, undefined);
@@ -4382,6 +4401,285 @@ describe("settled worktree rechecks", () => {
           );
           expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
         }),
+      ),
+  );
+});
+
+describe("narrow worktree reads and Antigravity state retention (#4927, #4787)", () => {
+  it.effect(
+    "hydrates only threads whose worktrees exist on disk and their subagent parent chains",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const fixture = yield* cleanupFixture({
+            ...DEFAULT_SERVER_SETTINGS.storageCleanup,
+            worktreeSettledAfterDays: 1,
+          });
+          const parentId = ThreadId.make("parent-no-worktree");
+          const childId = ThreadId.make("child-live-worktree");
+          const nonWorktreeId = ThreadId.make("unrelated-chat");
+          const missingWorktreeId = ThreadId.make("historical-removed-worktree");
+          fixture.setThreads([
+            shell({
+              id: parentId,
+              worktreePath: null,
+              lineage: {
+                rootThreadId: parentId,
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              settledAt: at(-2 * DAY_MS),
+              updatedAt: at(-2 * DAY_MS),
+            }),
+            shell({
+              id: childId,
+              branch: "feature",
+              worktreePath: fixture.worktree,
+              lineage: {
+                rootThreadId: parentId,
+                parentThreadId: parentId,
+                relationshipToParent: "subagent",
+              },
+              settledAt: null,
+              updatedAt: at(-2 * DAY_MS),
+            }),
+            shell({ id: nonWorktreeId, worktreePath: null }),
+            shell({
+              id: missingWorktreeId,
+              branch: "already-gone",
+              worktreePath: `${fixture.config.worktreesDir}/does-not-exist`,
+            }),
+          ]);
+
+          const report = yield* fixture.service.runNow;
+
+          const queries = fixture.snapshotQueries();
+          expect(queries.length).toBeGreaterThan(0);
+          expect(queries.every((ids) => ids !== undefined)).toBe(true);
+          const requestedIds = new Set(queries.flatMap((ids) => ids ?? []));
+          expect(requestedIds.has(childId)).toBe(true);
+          expect(requestedIds.has(parentId)).toBe(true);
+          expect(requestedIds.has(nonWorktreeId)).toBe(false);
+          expect(requestedIds.has(missingWorktreeId)).toBe(false);
+          expect(report.entries).toEqual([
+            expect.objectContaining({
+              path: fixture.worktree,
+              threadId: childId,
+              outcome: "removed",
+            }),
+          ]);
+        }),
+      ),
+  );
+
+  it.effect(
+    "enforces bounded retention across Antigravity brain, conversations, annotations, and logs without touching live or resumable state",
+    () =>
+      runCleanupTest(
+        Effect.gen(function* () {
+          yield* TestClock.setTime(NOW_MS);
+          const sql = yield* SqlClient.SqlClient;
+          const path = yield* Path.Path;
+          const fixture = yield* cleanupFixture(DEFAULT_SERVER_SETTINGS.storageCleanup, sql);
+          const { fs, config } = fixture;
+          const profileDir = path.join(
+            config.stateDir,
+            "providers",
+            "antigravity",
+            "0123456789abcdef",
+          );
+          const acpDir = path.join(profileDir, "antigravity-acp");
+
+          const seedSessionFiles = Effect.fn("test.seedAntigravitySession")(function* (
+            sessionId: string,
+            ageMs: number,
+          ) {
+            const conversationsDir = path.join(acpDir, "conversations");
+            const annotationsDir = path.join(acpDir, "annotations");
+            const brainDir = path.join(acpDir, "brain", sessionId);
+            const scratchDir = path.join(brainDir, "scratch");
+            const sysGenDir = path.join(brainDir, ".system_generated");
+            const stepsDir = path.join(sysGenDir, "steps");
+            yield* fs.makeDirectory(conversationsDir, { recursive: true });
+            yield* fs.makeDirectory(annotationsDir, { recursive: true });
+            yield* fs.makeDirectory(scratchDir, { recursive: true });
+            yield* fs.makeDirectory(stepsDir, { recursive: true });
+
+            const db = path.join(conversationsDir, `${sessionId}.db`);
+            const annotation = path.join(annotationsDir, `${sessionId}.pbtxt`);
+            const artifact = path.join(brainDir, "walkthrough.md");
+            const scratchFile = path.join(scratchDir, "tmp.bin");
+            const stepFile = path.join(stepsDir, "output.txt");
+            yield* fs.writeFileString(db, "db");
+            yield* fs.writeFileString(annotation, "ann");
+            yield* fs.writeFileString(artifact, "# walkthrough\n");
+            yield* fs.writeFileString(scratchFile, "scratch");
+            yield* fs.writeFileString(stepFile, "step");
+
+            const mtime = DateTime.toDateUtc(DateTime.makeUnsafe(NOW_MS - ageMs));
+            for (const target of [
+              db,
+              annotation,
+              artifact,
+              scratchFile,
+              stepFile,
+              scratchDir,
+              stepsDir,
+              sysGenDir,
+              brainDir,
+            ]) {
+              yield* fs.utimes(target, mtime, mtime);
+            }
+            return { db, annotation, artifact, scratchDir, sysGenDir, brainDir };
+          });
+
+          const nowIso = DateTime.formatIso(at(0));
+          const insertThread = Effect.fn("test.insertAntigravityThread")(function* (input: {
+            readonly threadId: string;
+            readonly nativeSessionId: string;
+            readonly deleted?: boolean;
+            readonly settledSubagent?: boolean;
+            readonly captain?: boolean;
+            readonly providerSessionId?: string;
+          }) {
+            yield* sql`INSERT INTO orchestration_v2_projection_threads ${sql.insert({
+              thread_id: input.threadId,
+              project_id: "project-1",
+              title: input.threadId,
+              default_provider: "antigravity",
+              provider_instance_id: "antigravity-1",
+              runtime_mode: "full-access",
+              interaction_mode: "default",
+              created_at: nowIso,
+              updated_at: nowIso,
+              archived_at: null,
+              deleted_at: input.deleted ? nowIso : null,
+              payload_json: JSON.stringify({
+                id: input.threadId,
+                lineage: {
+                  rootThreadId: input.settledSubagent ? "parent-thread" : input.threadId,
+                  parentThreadId: input.settledSubagent ? "parent-thread" : null,
+                  relationshipToParent: input.settledSubagent ? "subagent" : null,
+                },
+                settledAt: input.settledSubagent ? nowIso : null,
+                pinnedAt: null,
+                ...(input.captain ? { captain: { kind: "project" } } : {}),
+              }),
+            })}`;
+            yield* sql`INSERT INTO orchestration_v2_projection_provider_threads ${sql.insert({
+              provider_thread_id: `pt:${input.threadId}`,
+              thread_id: input.threadId,
+              owner_node_id: null,
+              provider: "antigravity-1",
+              driver: "antigravity",
+              provider_instance_id: "antigravity-1",
+              provider_session_id: input.providerSessionId ?? null,
+              status: "idle",
+              first_run_ordinal: 1,
+              last_run_ordinal: 1,
+              updated_at: nowIso,
+              payload_json: JSON.stringify({
+                id: `pt:${input.threadId}`,
+                driver: "antigravity",
+                providerInstanceId: "antigravity-1",
+                nativeThreadRef: {
+                  driver: "antigravity",
+                  kind: "thread",
+                  nativeId: input.nativeSessionId,
+                },
+              }),
+            })}`;
+          });
+
+          const HOUR_MS = 60 * 60 * 1_000;
+          const liveSessionUuid = "a0000000-0000-4000-8000-000000000001";
+          const topLevelOldUuid = "a0000000-0000-4000-8000-000000000002";
+          const settledChildUuid = "a0000000-0000-4000-8000-000000000003";
+          const captainUuid = "a0000000-0000-4000-8000-000000000004";
+          const deletedThreadUuid = "a0000000-0000-4000-8000-000000000005";
+          const orphanOldUuid = "a0000000-0000-4000-8000-000000000006";
+
+          const liveFiles = yield* seedSessionFiles(liveSessionUuid, 10 * DAY_MS);
+          const topLevelOldFiles = yield* seedSessionFiles(topLevelOldUuid, 30 * HOUR_MS);
+          const settledChildFiles = yield* seedSessionFiles(settledChildUuid, 6 * HOUR_MS);
+          const captainFiles = yield* seedSessionFiles(captainUuid, 6 * HOUR_MS);
+          const deletedFiles = yield* seedSessionFiles(deletedThreadUuid, 30 * HOUR_MS);
+          const orphanFiles = yield* seedSessionFiles(orphanOldUuid, 10 * DAY_MS);
+
+          yield* insertThread({
+            threadId: "thread-live-agy",
+            nativeSessionId: liveSessionUuid,
+            providerSessionId: "session-live-agy",
+          });
+          yield* insertThread({
+            threadId: "thread-top-old-agy",
+            nativeSessionId: topLevelOldUuid,
+          });
+          yield* insertThread({
+            threadId: "thread-settled-child-agy",
+            nativeSessionId: settledChildUuid,
+            settledSubagent: true,
+          });
+          yield* insertThread({
+            threadId: "thread-captain-agy",
+            nativeSessionId: captainUuid,
+            captain: true,
+          });
+          yield* insertThread({
+            threadId: "thread-deleted-agy",
+            nativeSessionId: deletedThreadUuid,
+            deleted: true,
+          });
+
+          const logDir = path.join(acpDir, "log");
+          yield* fs.makeDirectory(logDir, { recursive: true });
+          const oldClosedLog = path.join(logDir, "acp-server-t3-old.log");
+          const recentClosedLog = path.join(logDir, "acp-server-t3-recent.log");
+          yield* fs.writeFileString(oldClosedLog, "old-log");
+          yield* fs.writeFileString(recentClosedLog, "recent-log");
+          const oldLogTime = DateTime.toDateUtc(DateTime.makeUnsafe(NOW_MS - 30 * HOUR_MS));
+          const recentLogTime = DateTime.toDateUtc(DateTime.makeUnsafe(NOW_MS - 2 * HOUR_MS));
+          yield* fs.utimes(oldClosedLog, oldLogTime, oldLogTime);
+          yield* fs.utimes(recentClosedLog, recentLogTime, recentLogTime);
+
+          fixture.setLiveNativeSessions([
+            {
+              providerSessionId: ProviderSessionId.make("session-live-agy"),
+              driver: ProviderDriverKind.make("antigravity"),
+              instanceId: ProviderInstanceId.make("antigravity-1"),
+              nativeThreadIds: [liveSessionUuid],
+            },
+          ]);
+
+          yield* fixture.service.runNow;
+
+          // Active in-memory session stays completely untouched.
+          expect(yield* fs.exists(liveFiles.scratchDir)).toBe(true);
+          expect(yield* fs.exists(liveFiles.sysGenDir)).toBe(true);
+          expect(yield* fs.exists(liveFiles.db)).toBe(true);
+          // Inactive >24h top-level thread loses scratch/.system_generated, keeps DB & walkthrough.
+          expect(yield* fs.exists(topLevelOldFiles.scratchDir)).toBe(false);
+          expect(yield* fs.exists(topLevelOldFiles.sysGenDir)).toBe(false);
+          expect(yield* fs.exists(topLevelOldFiles.db)).toBe(true);
+          expect(yield* fs.exists(topLevelOldFiles.annotation)).toBe(true);
+          expect(yield* fs.exists(topLevelOldFiles.artifact)).toBe(true);
+          // Settled delegated child (>4h) loses ephemeral dirs, keeps DB for t3_thread_send resume.
+          expect(yield* fs.exists(settledChildFiles.scratchDir)).toBe(false);
+          expect(yield* fs.exists(settledChildFiles.sysGenDir)).toBe(false);
+          expect(yield* fs.exists(settledChildFiles.db)).toBe(true);
+          // Captain thread (<24h) stays untouched.
+          expect(yield* fs.exists(captainFiles.scratchDir)).toBe(true);
+          expect(yield* fs.exists(captainFiles.sysGenDir)).toBe(true);
+          // Deleted thread (>24h) and unreferenced orphan (>7d) are fully removed.
+          expect(yield* fs.exists(deletedFiles.db)).toBe(false);
+          expect(yield* fs.exists(deletedFiles.brainDir)).toBe(false);
+          expect(yield* fs.exists(orphanFiles.db)).toBe(false);
+          expect(yield* fs.exists(orphanFiles.brainDir)).toBe(false);
+          // Closed old ACP log is pruned while recent closed log remains.
+          expect(yield* fs.exists(oldClosedLog)).toBe(false);
+          expect(yield* fs.exists(recentClosedLog)).toBe(true);
+        }).pipe(Effect.provide(Sqlite.layerMemory)),
       ),
   );
 });

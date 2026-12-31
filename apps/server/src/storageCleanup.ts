@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import {
   CheckpointScopeId,
+  ProviderSessionId,
   trimAsciiWhitespace,
   type ProjectId,
   type ThreadId,
@@ -59,6 +60,10 @@ import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
+import {
+  isAntigravityNativeSessionId,
+  sweepAntigravityProfileState,
+} from "./provider/acp/AntigravitySessionFiles.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import * as ThreadCommandExecutor from "./orchestration-v2/ThreadCommandExecutor.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
@@ -135,6 +140,7 @@ const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
 const WORKTREE_BYTES_ENTRY_LIMIT = 2_000_000;
+const WORKTREE_SHELL_BATCH_SIZE = 100;
 // Below this the space is not worth a reinstall. Packages that pnpm clones or hard links from its
 // store measure near zero, so those installs stay.
 const REBUILDABLE_MIN_BYTES = 50 * 1024 * 1024;
@@ -684,11 +690,23 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  // Large snapshots take seconds; use the reader worker instead of blocking the event loop.
-  const readThreads = Effect.fn("StorageCleanup.readThreads")(function* () {
-    const snapshot = yield* projections.getShellSnapshot().pipe(NodeSqliteClient.readOnly);
-    const projects = yield* projectStore.listShells();
-    return { projects, threads: [...snapshot.threads, ...snapshot.archivedThreads] };
+  // Hydrate only the narrow set of worktree threads and subagent ancestors needed by worktree
+  // cleanup, in bounded batches on the reader worker rather than hydrating every thread shell.
+  const fetchThreadShellsInBatches = Effect.fn("StorageCleanup.readThreads")(function* (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) {
+    const shells: OrchestrationV2ThreadShell[] = [];
+    for (let index = 0; index < threadIds.length; index += WORKTREE_SHELL_BATCH_SIZE) {
+      const batch = threadIds.slice(index, index + WORKTREE_SHELL_BATCH_SIZE);
+      const snapshot = yield* projections
+        .getShellSnapshot({ threadIds: batch })
+        .pipe(NodeSqliteClient.readOnly);
+      shells.push(...snapshot.threads, ...snapshot.archivedThreads);
+      if (index + WORKTREE_SHELL_BATCH_SIZE < threadIds.length) {
+        yield* Effect.yieldNow;
+      }
+    }
+    return shells;
   });
 
   const containsProjectRoot = Effect.fn("StorageCleanup.containsProjectRoot")(function* (
@@ -1893,8 +1911,22 @@ const make = Effect.gen(function* () {
       canonicalPaths.set(resolved, key);
       return key;
     });
-    const deletedRows = yield* sql<{ payload_json: string; workspaceRoot: string }>`
-          SELECT t.payload_json, p.workspace_root AS "workspaceRoot"
+    const worktreeOrTaskFolderExists = Effect.fnUntraced(function* (worktreePath: string) {
+      if (isWslSharePath(worktreePath)) return false;
+      const resolved = path.resolve(worktreePath);
+      yield* canonical(resolved);
+      if (!missingPaths.has(resolved)) return true;
+      const taskFolder = yield* taskFolders.find(resolved).pipe(Effect.orElseSucceed(() => null));
+      if (taskFolder === null) return false;
+      return yield* fs.exists(taskFolder.root).pipe(Effect.orElseSucceed(() => false));
+    });
+    const deletedRows = yield* sql<{
+      payload_json: string;
+      workspaceRoot: string;
+      worktreePath?: string | null;
+    }>`
+          SELECT t.payload_json, p.workspace_root AS "workspaceRoot",
+            json_extract(t.payload_json, '$.worktreePath') AS "worktreePath"
           FROM orchestration_v2_projection_threads t
             INDEXED BY orchestration_v2_projection_threads_deleted_worktree_idx
           JOIN projection_projects p ON p.project_id = t.project_id
@@ -1902,9 +1934,17 @@ const make = Effect.gen(function* () {
             AND CASE WHEN json_valid(t.payload_json)
               THEN json_extract(t.payload_json, '$.worktreePath') END IS NOT NULL
         `.pipe(NodeSqliteClient.readOnly);
+    const presentDeletedRows = yield* Effect.filter(
+      deletedRows,
+      (row) =>
+        typeof row.worktreePath === "string"
+          ? worktreeOrTaskFolderExists(row.worktreePath)
+          : Effect.succeed(true),
+      { concurrency: 8 },
+    );
     // A deleted thread without a branch owns only a scratch folder; any other path is not its own.
     const deletedThreads = yield* Effect.filter(
-      yield* Effect.forEach(deletedRows, (row) =>
+      yield* Effect.forEach(presentDeletedRows, (row) =>
         decodeCleanupThread(row.payload_json).pipe(
           Effect.map((thread) => ({ ...thread, workspaceRoot: row.workspaceRoot })),
         ),
@@ -1921,9 +1961,47 @@ const make = Effect.gen(function* () {
                 ),
               ),
     );
-    const snapshot = yield* readThreads();
-    const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
-    const projectsById = new Map(snapshot.projects.map((entry) => [entry.id, entry]));
+    const projects = yield* projectStore.listShells();
+    const worktreeBindings = yield* projections
+      .getThreadWorktreePaths({ includeArchived: true })
+      .pipe(NodeSqliteClient.readOnly);
+    const allLiveWorktreeKeys = yield* Effect.forEach(
+      worktreeBindings,
+      (binding) => canonical(binding.worktreePath),
+      { concurrency: 8 },
+    );
+    const presentWorktreeBindings = yield* Effect.filter(
+      worktreeBindings,
+      (binding) => worktreeOrTaskFolderExists(binding.worktreePath),
+      { concurrency: 8 },
+    );
+    const liveThreads =
+      presentWorktreeBindings.length === 0
+        ? []
+        : (yield* fetchThreadShellsInBatches(
+            Array.from(new Set(presentWorktreeBindings.map((binding) => binding.threadId))),
+          )).filter((thread) => thread.worktreePath !== null);
+    const threadsById = new Map(liveThreads.map((thread) => [thread.id, thread]));
+    const seenAncestorIds = new Set<ThreadId>(threadsById.keys());
+    const collectMissingParentIds = (shells: Iterable<OrchestrationV2ThreadShell>) => {
+      const missing: ThreadId[] = [];
+      for (const shell of shells) {
+        if (shell.lineage.relationshipToParent !== "subagent") continue;
+        const parentId = shell.lineage.parentThreadId;
+        if (parentId !== null && !seenAncestorIds.has(parentId)) {
+          seenAncestorIds.add(parentId);
+          missing.push(parentId);
+        }
+      }
+      return missing;
+    };
+    let pendingParentIds = collectMissingParentIds(liveThreads);
+    while (pendingParentIds.length > 0) {
+      const parents = yield* fetchThreadShellsInBatches(pendingParentIds);
+      for (const parent of parents) threadsById.set(parent.id, parent);
+      pendingParentIds = collectMissingParentIds(parents);
+    }
+    const projectsById = new Map(projects.map((entry) => [entry.id, entry]));
     // Failures are cached too, so one broken repository costs one fetch per sweep.
     const refreshedDefaultRefs = new Map<string, Map<string, Exit.Exit<void, GitCommandError>>>();
     const defaultBranches = new Map<string, string | null>();
@@ -2004,7 +2082,6 @@ const make = Effect.gen(function* () {
       return yield* Effect.forEach(sessionRows, (row) => decodeCleanupSession(row.payload_json));
     });
     let sweepSessions: Effect.Success<ReturnType<typeof readActiveSessions>> | undefined;
-    const liveThreads = snapshot.threads.filter((thread) => thread.worktreePath !== null);
     const liveKeys = yield* Effect.forEach(
       liveThreads,
       (thread) => canonical(thread.worktreePath!),
@@ -2108,7 +2185,7 @@ const make = Effect.gen(function* () {
         });
         if (!exists) return;
         if (deleted && !settings.worktreeOnDelete) return keep("no rules apply");
-        const elsewhere = yield* threadsElsewhereInFolder(liveKeys);
+        const elsewhere = yield* threadsElsewhereInFolder(allLiveWorktreeKeys);
         if (elsewhere > 0 || (members.length > 1 && worktreeOwner(members) === undefined))
           return keep(`shared by ${members.length + elsewhere} threads`);
         if (project === undefined) return keep("project is unavailable");
@@ -2177,7 +2254,7 @@ const make = Effect.gen(function* () {
         // Re-read this path's threads and sessions so new activity cancels removal. Screening before
         // the lease reuses the sweep's snapshot; the check under the lease reads everything again.
         const blockedSinceCheck = Effect.fnUntraced(function* (fresh: boolean) {
-          const latestProjects = fresh ? yield* projectStore.listShells() : snapshot.projects;
+          const latestProjects = fresh ? yield* projectStore.listShells() : projects;
           if (
             yield* containsProjectRoot(
               guardedPaths,
@@ -2542,13 +2619,7 @@ const make = Effect.gen(function* () {
         if (dirtyReason !== undefined) return keep(dirtyReason);
         const pathReason = yield* worktreePathReason(worktreePath);
         if (pathReason !== null) return keep(pathReason);
-        if (
-          yield* containsProjectRoot(
-            worktreePaths,
-            [project, ...snapshot.projects],
-            projectRealPaths,
-          )
-        )
+        if (yield* containsProjectRoot(worktreePaths, [project, ...projects], projectRealPaths))
           return keep("contains a project checkout");
         // Moving a project breaks its worktrees' Git link, which would read as a changed branch.
         if (!eligible && !(yield* fs.exists(path.resolve(project.workspaceRoot))))
@@ -3294,6 +3365,217 @@ const make = Effect.gen(function* () {
       yield* Effect.yieldNow;
     }
   });
+  const readAntigravitySessionReferences = Effect.fn(
+    "StorageCleanup.readAntigravitySessionReferences",
+  )(function* () {
+    const providerThreadRows = yield* sql<{
+      readonly nativeSessionId: string;
+      readonly isLiveThread: number;
+      readonly providerSessionId: string | null;
+      readonly isSettledDelegatedChild: number;
+    }>`
+      SELECT DISTINCT
+        CASE
+          WHEN json_valid(pt.payload_json)
+          THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
+        END AS "nativeSessionId",
+        CASE WHEN t.thread_id IS NULL OR t.deleted_at IS NULL THEN 1 ELSE 0 END AS "isLiveThread",
+        pt.provider_session_id AS "providerSessionId",
+        CASE
+          WHEN t.thread_id IS NOT NULL
+            AND t.deleted_at IS NULL
+            AND json_valid(t.payload_json)
+            AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL
+            AND json_extract(t.payload_json, '$.captain') IS NULL
+            AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
+          THEN 1 ELSE 0
+        END AS "isSettledDelegatedChild"
+      FROM orchestration_v2_projection_provider_threads pt
+        INDEXED BY orchestration_v2_projection_provider_threads_native_id_idx
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+      WHERE pt.driver = 'antigravity'
+        AND (
+          CASE
+            WHEN json_valid(pt.payload_json)
+            THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
+          END
+        ) IS NOT NULL
+    `.pipe(NodeSqliteClient.readOnly);
+
+    const attemptRows = yield* sql<{
+      readonly nativeSessionId: string;
+      readonly isSettledDelegatedChild: number;
+    }>`
+      SELECT DISTINCT
+        json_extract(a.payload_json, '$.nativeThreadId') AS "nativeSessionId",
+        CASE
+          WHEN t.thread_id IS NOT NULL
+            AND t.deleted_at IS NULL
+            AND json_valid(t.payload_json)
+            AND json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'
+            AND json_extract(t.payload_json, '$.settledAt') IS NOT NULL
+            AND json_extract(t.payload_json, '$.captain') IS NULL
+            AND json_extract(t.payload_json, '$.pinnedAt') IS NULL
+          THEN 1 ELSE 0
+        END AS "isSettledDelegatedChild"
+      FROM orchestration_v2_projection_provider_threads pt
+        INDEXED BY orchestration_v2_projection_provider_threads_native_id_idx
+      JOIN orchestration_v2_projection_run_attempts a
+        ON a.thread_id = pt.thread_id AND a.provider_thread_id = pt.provider_thread_id
+      LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id = pt.thread_id
+      WHERE pt.driver = 'antigravity'
+        AND (
+          CASE
+            WHEN json_valid(pt.payload_json)
+            THEN json_extract(pt.payload_json, '$.nativeThreadRef.nativeId')
+          END
+        ) IS NOT NULL
+        AND (t.thread_id IS NULL OR t.deleted_at IS NULL)
+        AND json_valid(a.payload_json)
+        AND json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL
+    `.pipe(NodeSqliteClient.readOnly);
+
+    return { providerThreadRows, attemptRows };
+  });
+
+  const cleanAntigravityState = Effect.fn("StorageCleanup.cleanAntigravityState")(function* (
+    now: number,
+  ) {
+    const antigravityRoot = path.join(config.stateDir, "providers", "antigravity");
+    if (!(yield* fs.exists(antigravityRoot).pipe(Effect.orElseSucceed(() => false)))) return;
+    const rootStat = yield* fs.lstat(antigravityRoot).pipe(Effect.orElseSucceed(() => undefined));
+    if (rootStat === undefined || rootStat.type !== "Directory") return;
+    const realRoot = yield* fs
+      .realPath(antigravityRoot)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (realRoot === undefined) return;
+
+    const entries = yield* fs
+      .readDirectoryEntries(realRoot)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<FileSystem.DirectoryEntry>));
+    const profileDirs: Array<string> = [];
+    for (const entry of entries) {
+      if (entry.type !== "Directory" && entry.type !== "Unknown") continue;
+      const candidate = path.join(realRoot, entry.name);
+      if (!inside(realRoot, candidate)) continue;
+      const stat = yield* fs.lstat(candidate).pipe(Effect.orElseSucceed(() => undefined));
+      if (stat === undefined || stat.type !== "Directory") continue;
+      const resolved = yield* fs.realPath(candidate).pipe(Effect.orElseSucceed(() => undefined));
+      if (resolved !== candidate) continue;
+      if (
+        yield* fs
+          .exists(path.join(candidate, "antigravity-acp"))
+          .pipe(Effect.orElseSucceed(() => false))
+      ) {
+        profileDirs.push(candidate);
+      }
+    }
+    if (profileDirs.length === 0) return;
+
+    const liveSessions = yield* providerSessions.listLiveNativeSessions;
+    const liveSessionIds = new Set<string>();
+    const liveProviderSessionIds = new Set<ProviderSessionId>();
+    for (const session of liveSessions) {
+      if (session.driver !== "antigravity") continue;
+      liveProviderSessionIds.add(session.providerSessionId);
+      for (const nativeId of session.nativeThreadIds) {
+        if (isAntigravityNativeSessionId(nativeId)) liveSessionIds.add(nativeId);
+      }
+    }
+
+    const referencedSessionIds = new Set<string>();
+    const deletedSessionIds = new Set<string>();
+    const settledDelegatedChildSessionIds = new Set<string>();
+    const nonSettledLiveSessionIds = new Set<string>();
+    let canPruneOrphanedConversations = false;
+
+    const sqlRefs = yield* readAntigravitySessionReferences().pipe(
+      Effect.asSome,
+      Effect.catch((cause) =>
+        Effect.logWarning(
+          "Could not read Antigravity session references; keeping conversations intact during sweep.",
+          { cause },
+        ).pipe(Effect.as(Option.none())),
+      ),
+    );
+    if (Option.isSome(sqlRefs)) {
+      canPruneOrphanedConversations = true;
+      for (const row of sqlRefs.value.providerThreadRows) {
+        if (!isAntigravityNativeSessionId(row.nativeSessionId)) continue;
+        if (
+          row.providerSessionId !== null &&
+          liveProviderSessionIds.has(ProviderSessionId.make(row.providerSessionId))
+        ) {
+          liveSessionIds.add(row.nativeSessionId);
+        }
+        if (row.isLiveThread === 1) {
+          referencedSessionIds.add(row.nativeSessionId);
+          if (row.isSettledDelegatedChild === 1) {
+            settledDelegatedChildSessionIds.add(row.nativeSessionId);
+          } else {
+            nonSettledLiveSessionIds.add(row.nativeSessionId);
+          }
+        } else {
+          deletedSessionIds.add(row.nativeSessionId);
+        }
+      }
+      for (const row of sqlRefs.value.attemptRows) {
+        if (!isAntigravityNativeSessionId(row.nativeSessionId)) continue;
+        referencedSessionIds.add(row.nativeSessionId);
+        if (row.isSettledDelegatedChild === 1) {
+          settledDelegatedChildSessionIds.add(row.nativeSessionId);
+        } else {
+          nonSettledLiveSessionIds.add(row.nativeSessionId);
+        }
+      }
+      for (const referencedId of referencedSessionIds) {
+        deletedSessionIds.delete(referencedId);
+      }
+      for (const nonSettledId of nonSettledLiveSessionIds) {
+        settledDelegatedChildSessionIds.delete(nonSettledId);
+      }
+    }
+
+    let ephemeralDirsRemoved = 0;
+    let sessionsRemoved = 0;
+    let logsRemoved = 0;
+    let bytesFreed = 0;
+    for (const profileDirectory of profileDirs) {
+      const summary = yield* sweepAntigravityProfileState({
+        profileDirectory,
+        nowMs: now,
+        liveSessionIds,
+        referencedSessionIds,
+        deletedSessionIds,
+        settledDelegatedChildSessionIds,
+        canPruneOrphanedConversations,
+      });
+      ephemeralDirsRemoved += summary.ephemeralDirsRemoved;
+      sessionsRemoved += summary.sessionsRemoved;
+      logsRemoved += summary.logsRemoved;
+      bytesFreed += summary.bytesFreed;
+      yield* Effect.yieldNow;
+    }
+
+    yield* Effect.annotateCurrentSpan({
+      "storage_cleanup.antigravity_profiles": profileDirs.length,
+      "storage_cleanup.antigravity_ephemeral_dirs_removed": ephemeralDirsRemoved,
+      "storage_cleanup.antigravity_sessions_removed": sessionsRemoved,
+      "storage_cleanup.antigravity_logs_removed": logsRemoved,
+      "storage_cleanup.antigravity_bytes_freed": bytesFreed,
+    });
+    if (ephemeralDirsRemoved > 0 || sessionsRemoved > 0 || logsRemoved > 0) {
+      yield* Effect.logInfo("storage cleanup pruned Antigravity state", {
+        profiles: profileDirs.length,
+        ephemeralDirsRemoved,
+        sessionsRemoved,
+        logsRemoved,
+        bytesFreed,
+      });
+    }
+  });
+
   // Only deleted threads' worktrees wait on session stops: any stop while one waits, or a stop inside one kept for another reason.
   // A deletion stays pending until a sweep that started after it finishes.
   let deletedWorktreeWaits = true;
@@ -3311,6 +3593,7 @@ const make = Effect.gen(function* () {
     yield* cleanCheckpointRefs().pipe(
       Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
     );
+    yield* cleanAntigravityState(now);
     yield* retryLeftovers(entries).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {

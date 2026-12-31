@@ -285,6 +285,19 @@ export const planThreadDeletion = Effect.fn("ThreadDeletion.planThreadDeletion")
       request: { type: "attachment.cleanup", attachmentIds },
     });
   }
+  const hasAntigravitySessionFiles =
+    projection.providerThreads.some(
+      (providerThread) =>
+        providerThread.appThreadId === command.threadId && providerThread.driver === "antigravity",
+    ) || projection.providerSessions.some((session) => session.driver === "antigravity");
+  if (hasAntigravitySessionFiles) {
+    effects.push({
+      id: `effect:${command.commandId}:provider-session-files.cleanup`,
+      commandId: command.commandId,
+      threadId: command.threadId,
+      request: { type: "provider-session-files.cleanup" },
+    });
+  }
   effects.push({
     id: `effect:${command.commandId}:thread-content.purge`,
     commandId: command.commandId,

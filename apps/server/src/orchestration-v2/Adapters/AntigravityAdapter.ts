@@ -45,7 +45,10 @@ import {
   readAntigravitySubagentTranscript,
 } from "../../provider/acp/AntigravityChildWork.ts";
 import { readAntigravityClientTextFile } from "../../provider/acp/AntigravityClientFiles.ts";
-import { antigravitySessionBelongsToOtherWorkspace } from "../../provider/acp/AntigravitySessionFiles.ts";
+import {
+  antigravitySessionBelongsToOtherWorkspace,
+  registerActiveAntigravityLogFile,
+} from "../../provider/acp/AntigravitySessionFiles.ts";
 import { watchAntigravityPromptOutcome } from "../../provider/acp/AntigravityTurnOutcome.ts";
 import {
   antigravityApprovalOptions,
@@ -210,6 +213,12 @@ export function makeAntigravityAcpAdapterFlavor(
               "log",
               `acp-server-t3-${yield* options.random.uuidV4()}.log`,
             );
+      if (profileMcpLogFile !== undefined) {
+        yield* registerActiveAntigravityLogFile(profileMcpLogFile).pipe(
+          Effect.provideService(Path.Path, options.path),
+          Effect.provideService(Scope.Scope, scope),
+        );
+      }
       let profileMcpChecked = false;
       let stopProfileMcpWait: Deferred.Deferred<void> | undefined;
       const runtime = yield* options

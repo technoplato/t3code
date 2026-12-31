@@ -329,6 +329,15 @@ export interface ProviderSessionManagerV2Shape {
     ProviderSessionManagerV2Error
   >;
   readonly isLive: (providerSessionId: ProviderSessionId) => Effect.Effect<boolean>;
+  /** Snapshot of live in-memory sessions and their loaded native thread IDs for cleanup guards. */
+  readonly listLiveNativeSessions: Effect.Effect<
+    ReadonlyArray<{
+      readonly providerSessionId: ProviderSessionId;
+      readonly driver: ProviderDriverKind;
+      readonly instanceId: ProviderInstanceId;
+      readonly nativeThreadIds: ReadonlyArray<string>;
+    }>
+  >;
   readonly close: (
     providerSessionId: ProviderSessionId,
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
@@ -4939,6 +4948,35 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
+        listLiveNativeSessions: Ref.get(sessions).pipe(
+          Effect.map((current) =>
+            [...current.values()].map((entry) => {
+              const prefix = `${entry.runtime.driver}:`;
+              const nativeThreadIds = new Set<string>();
+              for (const loadKey of entry.loadedProviderThreadKeyByThread.values()) {
+                try {
+                  const providerThread = (JSON.parse(loadKey) as { providerThread?: unknown })
+                    .providerThread;
+                  if (typeof providerThread === "string" && providerThread.startsWith(prefix)) {
+                    nativeThreadIds.add(providerThread.slice(prefix.length));
+                  }
+                } catch {
+                  // Ignore malformed load key; providerSessionId still protects the session.
+                }
+              }
+              for (const pending of entry.idleThreadUnloads.values()) {
+                const nativeId = pending.providerThread.nativeThreadRef?.nativeId;
+                if (nativeId) nativeThreadIds.add(nativeId);
+              }
+              return {
+                providerSessionId: entry.runtime.providerSessionId,
+                driver: entry.runtime.driver,
+                instanceId: entry.runtime.instanceId,
+                nativeThreadIds: [...nativeThreadIds],
+              };
+            }),
+          ),
+        ),
         get: Effect.fn("ProviderSessionManager.get")(
           function* (providerSessionId, options) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));

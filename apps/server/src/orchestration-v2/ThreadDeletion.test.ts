@@ -363,3 +363,56 @@ it.effect("ends the running provider turn and thread of a run it cancels", () =>
     assert.equal(deleted.providerThreads[0]?.status, "idle");
   }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
 );
+
+it.effect(
+  "queues provider-session-files.cleanup before purge for deleted Antigravity threads",
+  () =>
+    Effect.gen(function* () {
+      const base = makeProjection();
+      const agyDriver = ProviderDriverKind.make("antigravity");
+      const agyInstance = ProviderInstanceId.make("antigravity-1");
+      const projection: OrchestrationV2ThreadProjection = {
+        ...base,
+        providerThreads: [
+          {
+            id: ProviderThreadId.make("provider-thread:agy-delete"),
+            driver: agyDriver,
+            providerInstanceId: agyInstance,
+            providerSessionId: null,
+            appThreadId: threadId,
+            ownerNodeId: null,
+            nativeThreadRef: {
+              driver: agyDriver,
+              nativeId: "99999999-9999-4999-8999-999999999999",
+              strength: "strong",
+            },
+            nativeConversationHeadRef: null,
+            status: "idle",
+            firstRunOrdinal: 1,
+            lastRunOrdinal: 1,
+            handoffIds: [],
+            forkedFrom: null,
+            createdAt,
+            updatedAt: createdAt,
+          },
+        ],
+      };
+      const plan = yield* planThreadDeletion({
+        command,
+        projection,
+        attachmentIds: [],
+        now: deletedAt,
+        idAllocator: yield* IdAllocator.IdAllocatorV2,
+      });
+      assert.deepEqual(
+        plan.effects.map((effect) => effect.request.type),
+        [
+          "scheduled-tasks.cleanup",
+          "terminal.cleanup",
+          "preview.cleanup",
+          "provider-session-files.cleanup",
+          "thread-content.purge",
+        ],
+      );
+    }).pipe(Effect.provide(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)))),
+);
