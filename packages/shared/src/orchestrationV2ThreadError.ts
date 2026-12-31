@@ -150,8 +150,9 @@ function laterUsageLimitReset(
 
 /**
  * When usage-limit recovery may resume `run`: the provider's reset when it is after the run
- * ended. A continuation refused with no later reset retries after a backoff, giving up after
- * the last step; any other limited run without a later reset has nothing to wait for.
+ * ended. A continuation refused with no later reset retries after a backoff, and after the last
+ * step waits for the reset it started ahead of; any other limited run without a later reset has
+ * nothing to wait for.
  */
 export function usageLimitRecoveryResetAt(
   run: OrchestrationV2Run | null,
@@ -162,24 +163,37 @@ export function usageLimitRecoveryResetAt(
   if (run === null || limit === null) return null;
   if (limit.resetAt !== null) return limit.resetAt;
   let refusals = 0;
+  let sourceResetAt: string | null = null;
   for (const current of usageLimitContinuationChain(run, runs)) {
-    if (current.usageLimitContinuationOfRunId === undefined) break;
     const refused = laterUsageLimitReset(current, turnItems);
-    if (refused === null || refused.resetAt !== null) break;
+    if (current.usageLimitContinuationOfRunId === undefined || refused?.resetAt !== null) {
+      sourceResetAt = refused?.resetAt ?? null;
+      break;
+    }
     refusals += 1;
   }
-  return refusedContinuationRetryAt(run.completedAt ?? run.requestedAt, refusals);
-}
-
-/** When recovery retries a continuation refused `refusals` times in a row; null once it gives up. */
-export function refusedContinuationRetryAt(endedAt: DateTime.Utc, refusals: number): string | null {
-  const minutes = REFUSED_CONTINUATION_BACKOFF_MINUTES[refusals - 1];
-  return minutes === undefined ? null : DateTime.formatIso(DateTime.add(endedAt, { minutes }));
+  return refusedContinuationRetryAt(run.completedAt ?? run.requestedAt, refusals, sourceResetAt);
 }
 
 /**
- * `run` and the runs its continuation chain retries, as far as the backoff can count, so a
- * long or cyclic chain costs at most one more step than the backoff has.
+ * When recovery retries a continuation refused `refusals` times in a row. After the last step only
+ * `sourceResetAt`, the reset of the limit it first continued, is left; null once that has passed.
+ */
+export function refusedContinuationRetryAt(
+  endedAt: DateTime.Utc,
+  refusals: number,
+  sourceResetAt: string | null,
+): string | null {
+  const minutes = REFUSED_CONTINUATION_BACKOFF_MINUTES[refusals - 1];
+  if (minutes !== undefined) return DateTime.formatIso(DateTime.add(endedAt, { minutes }));
+  return sourceResetAt !== null && Date.parse(sourceResetAt) > DateTime.toEpochMillis(endedAt)
+    ? sourceResetAt
+    : null;
+}
+
+/**
+ * `run` and the runs its continuation chain retries, as far as the backoff can count and the run
+ * those retries started from, so a long or cyclic chain costs at most two more than it has steps.
  */
 export function usageLimitContinuationChain(
   run: OrchestrationV2Run,
@@ -188,7 +202,7 @@ export function usageLimitContinuationChain(
   const chain = [run];
   let current: OrchestrationV2Run | undefined = run;
   while (
-    chain.length <= REFUSED_CONTINUATION_BACKOFF_MINUTES.length &&
+    chain.length <= REFUSED_CONTINUATION_BACKOFF_MINUTES.length + 1 &&
     current.usageLimitContinuationOfRunId !== undefined
   ) {
     const sourceRunId: string = current.usageLimitContinuationOfRunId;

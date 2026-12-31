@@ -402,7 +402,7 @@ const activeRun = Effect.fn("activeRun")(function* (threadId: ThreadId) {
 });
 
 /** The login refuses the turn the thread is running, as its provider would report it. */
-const refuseTurn = Effect.fn("refuseTurn")(function* (threadId: ThreadId, resetAt: string) {
+const refuseTurn = Effect.fn("refuseTurn")(function* (threadId: ThreadId, resetAt: string | null) {
   const run = (yield* activeRun(threadId))!;
   const at = yield* DateTime.now;
   yield* (yield* EventSink.EventSinkV2).write({
@@ -609,6 +609,51 @@ it.effect("a chat whose early restart was rejected still resumes at its own rese
       assert.deepEqual(yield* startedOn(threadId), [`${spentLogin} ${pausedSelection.model}`]);
     }).pipe(Effect.provide(pool.layer));
   }),
+);
+
+it.effect(
+  "a chat refused without a date after an early restart still resumes at its own reset",
+  () =>
+    Effect.gen(function* () {
+      const pool = yield* pausedPool;
+      yield* Effect.gen(function* () {
+        const routing = yield* ProviderRouting.ProviderRoutingService;
+        const threadId = yield* seedPausedThread("undated", pool);
+        yield* pool.openOther;
+        let refusals = 0;
+        const refuseEveryStart = Effect.fnUntraced(function* (minutes: number) {
+          for (let minute = 0; minute < minutes; minute += 1) {
+            yield* pool.sweep;
+            if ((yield* activeRun(threadId)) !== undefined) {
+              refusals += 1;
+              const run = yield* refuseTurn(threadId, null);
+              yield* routing.recordLimitHit({
+                instanceId: run.providerInstanceId,
+                model: run.modelSelection.model,
+                resetAt: null,
+                reason: "usage_limit",
+              });
+            }
+            yield* TestClock.adjust("1 minute");
+          }
+        });
+        yield* refuseEveryStart(60);
+        assert.equal(refusals, 4);
+        yield* pool.sweep;
+        const { limitRecovery } = (yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(
+          threadId,
+        )).thread;
+        assert.equal(limitRecovery?.resetAt, pool.ownReset);
+
+        yield* TestClock.adjust("22 hours");
+        yield* pool.sweep;
+        assert.isUndefined(yield* activeRun(threadId));
+        yield* TestClock.adjust("1 hour");
+        // Refused at the reset too, there is nothing left to wait for.
+        yield* refuseEveryStart(60);
+        assert.equal(refusals, 5);
+      }).pipe(Effect.provide(pool.layer));
+    }),
 );
 
 it.effect("quota that opened before the server listened still resumes a chat", () =>

@@ -40,7 +40,11 @@ export function refusalHeldUntilMs(
   nowMs: number,
 ): number | null {
   const dated = refusal.blockedUntilMs !== undefined;
-  const quietUntilMs = refusal.atMs + backoffMs(refusal.count - (dated ? 2 : 1));
+  // The wait ends with the quota window. The provider's date can be wrong, so it only stands in.
+  const quietUntilMs = Math.min(
+    refusal.atMs + backoffMs(refusal.count - (dated ? 2 : 1)),
+    refusal.windowResetsAtMs ?? refusal.blockedUntilMs ?? Number.POSITIVE_INFINITY,
+  );
   const current = tightestQuotaWindow(provider, model, nowMs)?.remainingPercent;
   const meterCounts = refusal.count <= MAX_REFUSALS_LIFTED_BY_READING;
   const refilled =

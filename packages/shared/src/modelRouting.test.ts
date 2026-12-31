@@ -914,6 +914,11 @@ describe("modelRouting", () => {
     expect(heldUntil(second, 0, 11)).toBe(12);
     const fourth = { ...second, count: 4 };
     expect(heldUntil(fourth, 0, 130)).toBe(300);
+    // The wait its refusals earned never outlasts the window, whatever date the provider gave.
+    const sixth = { ...second, count: 6, blockedUntilMs: minutes(20) };
+    expect(heldUntil({ ...sixth, windowResetsAtMs: minutes(20) }, 0, 11)).toBe(20);
+    expect(heldUntil({ ...sixth, windowResetsAtMs: minutes(20) }, 0, 20)).toBeNull();
+    expect(heldUntil(sixth, 0, 20)).toBe(120);
     // A turn that finished on it opens it again, after the wait its refusals earned.
     expect(heldUntil(refusalAfterServing(fourth, minutes(11))!, 0, 12)).toBe(25);
     expect(refusalAfterServing(fourth, minutes(300))).toBeUndefined();

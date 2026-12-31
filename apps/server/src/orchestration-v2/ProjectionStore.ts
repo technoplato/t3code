@@ -7749,6 +7749,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ), 0)`;
     };
 
+    // The reset the first of four refused continuations started ahead of, all that is left to wait for.
+    const sourceResetAt = sql`(
+      SELECT json_extract(error.payload_json, '$.failure.resetAt')
+      FROM orchestration_v2_projection_runs source
+      INNER JOIN orchestration_v2_projection_turn_items error
+        ON error.thread_id = source.thread_id AND error.run_id = source.run_id
+        AND error.type = 'error' AND error.status = 'failed'
+        AND error.node_id IS json_extract(source.payload_json, '$.rootNodeId')
+      WHERE source.run_id = json_extract(c3.payload_json, '$.usageLimitContinuationOfRunId')
+        AND source.thread_id = t.thread_id AND source.status = 'failed'
+        AND json_extract(error.payload_json, '$.failure.class') = 'usage_limit'
+      ORDER BY error.updated_at DESC, error.ordinal DESC, error.turn_item_id DESC
+      LIMIT 1
+    )`;
+
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
         const rows = yield* sql<{
@@ -7761,6 +7776,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly failure_payload_json: string;
           readonly continuation_of_run_id: string | null;
           readonly refusals: number;
+          readonly source_reset_at: string | null;
           readonly run_model: string;
           readonly last_error: string | null;
         }>`
@@ -7769,9 +7785,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             item.payload_json AS failure_payload_json,
             json_extract(r.payload_json, '$.usageLimitContinuationOfRunId') AS continuation_of_run_id,
             CASE WHEN ${refusedContinuation}
-              THEN 1 + (c1.run_id IS NOT NULL) + (c2.run_id IS NOT NULL)
+              THEN 1 + (c1.run_id IS NOT NULL) + (c2.run_id IS NOT NULL) + (c3.run_id IS NOT NULL)
               ELSE 0
             END AS refusals,
+            ${sourceResetAt} AS source_reset_at,
             (
               SELECT json_extract(session.payload_json, '$.lastError')
               -- Keep bindings outermost: one provider instance can hold every session.
@@ -7830,7 +7847,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ? sql`(julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)})
                   OR (json_extract(item.payload_json, '$.failure.resetAt') IS NULL
                       AND julianday(r.completed_at) > julianday(${DateTime.formatIso(options.now)}, '-7 days')))`
-                : sql`(${laterReset} OR (${refusedContinuation} AND c3.run_id IS NULL))
+                : sql`(${laterReset} OR (${refusedContinuation} AND (
+                    c3.run_id IS NULL
+                    OR julianday(${sourceResetAt}) > julianday(COALESCE(r.completed_at, r.requested_at))
+                  )))
             AND t.archived_at IS NULL
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND json_extract(t.payload_json, '$.handoff.state') IS NOT 'departed'
@@ -7933,6 +7953,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ? refusedContinuationRetryAt(
                     DateTime.makeUnsafe(row.completed_at ?? row.requested_at),
                     row.refusals,
+                    row.source_reset_at,
                   )
                 : summary.usageLimitResetAt,
             ...(refusedSource === null
