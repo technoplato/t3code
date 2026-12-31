@@ -5,7 +5,10 @@ const MAX_KEYBINDING_VALUE_LENGTH = 64;
 const MAX_KEYBINDING_WHEN_LENGTH = 256;
 export const MAX_WHEN_EXPRESSION_DEPTH = 64;
 export const MAX_SCRIPT_ID_LENGTH = 24;
+export const MAX_CAPTAIN_THREAD_ID_LENGTH = 128;
 export const MAX_KEYBINDINGS_COUNT = 256;
+
+export const CAPTAIN_OPEN_COMMAND_PREFIX = "captain.open." as const;
 
 export const THREAD_JUMP_KEYBINDING_COMMANDS = [
   "thread.jump.1",
@@ -145,9 +148,19 @@ export const SCRIPT_RUN_COMMAND_PATTERN = Schema.TemplateLiteral([
   Schema.Literal(".run"),
 ]);
 
+export const CAPTAIN_OPEN_COMMAND_PATTERN = Schema.TemplateLiteral([
+  Schema.Literal(CAPTAIN_OPEN_COMMAND_PREFIX),
+  Schema.NonEmptyString.check(
+    Schema.isMaxLength(MAX_CAPTAIN_THREAD_ID_LENGTH),
+    Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9:_-]*$/),
+  ),
+]);
+export type CaptainOpenKeybindingCommand = typeof CAPTAIN_OPEN_COMMAND_PATTERN.Type;
+
 export const KeybindingCommand = Schema.Union([
   Schema.Literals(STATIC_KEYBINDING_COMMANDS),
   SCRIPT_RUN_COMMAND_PATTERN,
+  CAPTAIN_OPEN_COMMAND_PATTERN,
 ]);
 export type KeybindingCommand = typeof KeybindingCommand.Type;
 

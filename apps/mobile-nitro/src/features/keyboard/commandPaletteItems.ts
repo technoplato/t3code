@@ -1,5 +1,8 @@
+import { compareCaptainsForPalette } from "@t3tools/client-runtime/keybinding-rebind";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { insertLead } from "@t3tools/client-runtime/state/thread-search";
+import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
+import type { CaptainKind } from "@t3tools/contracts/orchestrationV2";
 import {
   foldSearchQuery,
   isMessagePhraseMatch,
@@ -29,6 +32,8 @@ export interface CommandPaletteItem {
   readonly searchTerms: ReadonlyArray<string>;
   /** Thread rows rank by match quality and use instead of by `searchTerms`. */
   readonly threadSearch?: ThreadSearchSubject;
+  readonly captainKind?: CaptainKind;
+  readonly shortcutCommand?: KeybindingCommand;
   /** Listed last in its group, as the thread already open. */
   readonly secondary?: boolean;
   readonly checked?: boolean;
@@ -111,18 +116,41 @@ export function filterCommandPaletteItems(
   const isActionLike = (item: CommandPaletteItem) =>
     item.kind === "action" || item.kind === "submenu";
   const candidates = actionsOnly ? items.filter(isActionLike) : items;
-  if (!normalizedQuery) return candidates.filter((item) => item.kind !== "project");
+  if (!normalizedQuery) {
+    const visible = candidates.filter((item) => item.kind !== "project");
+    if (actionsOnly) return visible;
+    const captains = visible
+      .filter((item) => item.captainKind !== undefined)
+      .sort((left, right) => compareCaptainsForPalette(left, right));
+    const others = visible.filter((item) => item.captainKind === undefined);
+    return [...captains, ...others];
+  }
 
   const nestedItems = buildNestedSearchItems(candidates, normalizedQuery);
+  const captainCandidates: CommandPaletteItem[] = [];
+  const regularThreadCandidates: CommandPaletteItem[] = [];
+  if (!actionsOnly) {
+    for (const item of candidates) {
+      if (item.kind !== "thread") continue;
+      if (item.captainKind !== undefined) {
+        captainCandidates.push(item);
+      } else {
+        regularThreadCandidates.push(item);
+      }
+    }
+  }
   const groupDefs: Array<{
-    readonly group: "action" | "nested" | "thread" | "project";
+    readonly group: "captain" | "action" | "nested" | "thread" | "project";
     readonly items: ReadonlyArray<CommandPaletteItem>;
   }> = [
+    ...(captainCandidates.length > 0
+      ? [{ group: "captain" as const, items: captainCandidates }]
+      : []),
     { group: "action", items: candidates.filter(isActionLike) },
     ...(nestedItems.length > 0 ? [{ group: "nested" as const, items: nestedItems }] : []),
     ...(!actionsOnly
       ? [
-          { group: "thread" as const, items: candidates.filter((item) => item.kind === "thread") },
+          { group: "thread" as const, items: regularThreadCandidates },
           {
             group: "project" as const,
             items: candidates.filter((item) => item.kind === "project"),
@@ -145,10 +173,12 @@ export function filterCommandPaletteItems(
       const match = item.threadSearch
         ? scoreThreadSearch(normalizedQuery, item.threadSearch, now, options)
         : scoreSearchTerms(normalizedQuery, [item.title, ...item.searchTerms], options);
-      return match && item.secondary ? { ...match, groupQuality: 0 } : match;
+      return match && item.secondary && item.captainKind === undefined
+        ? { ...match, groupQuality: 0 }
+        : match;
     },
   );
-  const threadsMatch = groups.some(({ group }) => group === "thread");
+  const threadsMatch = groups.some(({ group }) => group === "thread" || group === "captain");
   const phraseKeys = new Set(
     currentMessageMatches
       ? messageMatchKeys.filter((key) =>
@@ -156,9 +186,24 @@ export function filterCommandPaletteItems(
         )
       : [],
   );
+  const captainRanked: CommandPaletteResult[] = [];
   const namePhrases: CommandPaletteResult[] = [];
   const ranked: CommandPaletteResult[] = [];
   for (const { group, ranked: entries } of groups) {
+    if (group === "captain") {
+      let remaining = PALETTE_THREAD_LIMIT;
+      for (const { item, match } of entries) {
+        if (remaining === 0) break;
+        const matchHint = match.explain?.();
+        captainRanked.push({
+          ...item,
+          titleRanges: match.ranges,
+          ...(matchHint ? { matchHint } : {}),
+        });
+        remaining -= 1;
+      }
+      continue;
+    }
     const limit =
       group === "thread"
         ? PALETTE_THREAD_LIMIT
@@ -183,9 +228,9 @@ export function filterCommandPaletteItems(
       remaining -= 1;
     }
   }
-  if (actionsOnly || messageMatchKeys.length === 0) return ranked;
+  if (actionsOnly || messageMatchKeys.length === 0) return [...captainRanked, ...ranked];
 
-  const listed = new Set([...namePhrases, ...ranked].map((item) => item.key));
+  const listed = new Set([...captainRanked, ...namePhrases, ...ranked].map((item) => item.key));
   const threadByKey = new Map(
     items.filter((item) => item.kind === "thread").map((item) => [item.key, item]),
   );
@@ -200,8 +245,11 @@ export function filterCommandPaletteItems(
   const lead = ranked.some((item) => item.contextOnly)
     ? fromMessages.find((item) => item.key === leadKey)
     : undefined;
-  if (lead === undefined) return [...namePhrases, ...phrases, ...ranked, ...fromMessages];
+  if (lead === undefined) {
+    return [...captainRanked, ...namePhrases, ...phrases, ...ranked, ...fromMessages];
+  }
   return [
+    ...captainRanked,
     ...namePhrases,
     ...phrases,
     ...insertLead(ranked, { ...lead, leads: true }, (item) => item.contextOnly === true),

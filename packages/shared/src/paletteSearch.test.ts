@@ -988,4 +988,38 @@ describe("scoreMessageMatch", () => {
     expect(scoreMessageMatch("Upgrade pnpm 123 today", "pnpm 12")?.quality).toBe(1);
     expect(scoreMessageMatch("Rename the file to index.ts", ".ts")?.quality).toBe(1);
   });
+
+  it("matches captains by role keywords and breaks equal-quality ties for chief", () => {
+    const now = Date.UTC(2026, 11, 31);
+    const projectCaptain = {
+      title: "Release Train",
+      activityAt: now,
+      captainKind: "project" as const,
+    };
+    const chiefCaptain = {
+      title: "Oversight",
+      activityAt: now - 10_000,
+      captainKind: "chief" as const,
+    };
+    const regularThread = {
+      title: "Release notes",
+      activityAt: now,
+    };
+
+    expect(scoreThreadSearch("captain", regularThread, now)).toBeNull();
+    const projectMatch = scoreThreadSearch("captain", projectCaptain, now);
+    const chiefMatch = scoreThreadSearch("captain", chiefCaptain, now);
+    expect(projectMatch).not.toBeNull();
+    expect(chiefMatch).not.toBeNull();
+    expect(projectMatch?.explain?.()).toMatchObject({ field: "role", text: "Captain" });
+    expect(chiefMatch?.explain?.()).toMatchObject({ field: "role", text: "Chief of captains" });
+    expect(scoreThreadSearch("chief of captains", chiefCaptain, now)).not.toBeNull();
+    expect(scoreThreadSearch("chief", projectCaptain, now)).toBeNull();
+
+    const ranked = rankSearchGroups(
+      [{ group: "captains", items: [projectCaptain, chiefCaptain] }],
+      (thread, options) => scoreThreadSearch("captain", thread, now, options),
+    );
+    expect(ranked[0]?.ranked.map(({ item }) => item.title)).toEqual(["Oversight", "Release Train"]);
+  });
 });

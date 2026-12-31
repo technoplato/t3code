@@ -19,10 +19,14 @@ import {
   IDLE_KEYBINDING_REBIND_STATE,
   buildMobileCustomShortcutOverrides,
   cancelKeybindingRebind,
+  captainOpenCommandForThreadId,
+  captainThreadIdFromCommand,
   defaultRulesForCommand,
   formatShortcutForDisplay,
+  isCaptainOpenKeybindingCommand,
   isCommandCustomized,
   isTombstoneKeybindingRule,
+  keybindingOpsIncludeCaptainCommand,
   mobilePaletteKeyToKeybindingCommand,
   mobileShortcutLabelForPaletteItem,
   receiveCapturedShortcut,
@@ -53,7 +57,7 @@ import {
 import { searchMatchHintLabel } from "@t3tools/shared/paletteSearchCopy";
 import { POP_DIRECTIONAL_ISOLATE, textDirectionIsolate } from "@t3tools/shared/textDirection";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
-import { T, useGT, useMessages } from "gt-react-native";
+import { msg, T, useGT, useMessages } from "gt-react-native";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   KeyboardAvoidingView,
@@ -1007,6 +1011,9 @@ export function CommandPalette(props: {
       const project = projectByKey.get(scopedProjectKey(thread.environmentId, thread.projectId));
       const environment =
         savedConnectionsById[thread.environmentId]?.environmentLabel ?? thread.environmentId;
+      const captainKind = thread.captain != null ? (thread.captain.kind ?? "project") : undefined;
+      const captainShortcutCommand =
+        captainKind !== undefined ? captainOpenCommandForThreadId(thread.id) : null;
       return {
         key: scopedThreadKey(thread.environmentId, thread.id),
         kind: "thread",
@@ -1022,6 +1029,8 @@ export function CommandPalette(props: {
           project?.isScratch ? null : project?.title,
           environments.length > 1 ? environment : null,
         ),
+        ...(captainKind !== undefined ? { captainKind, icon: "square.stack.3d.up" as const } : {}),
+        ...(captainShortcutCommand !== null ? { shortcutCommand: captainShortcutCommand } : {}),
         // Last among threads: picking the thread already open does nothing.
         ...(thread.environmentId === activeThread?.environmentId && thread.id === activeThread.id
           ? { secondary: true }
@@ -1148,11 +1157,14 @@ export function CommandPalette(props: {
       search.query === query.trim() ? contentMatchByKey : undefined,
       leadKey,
     );
-    // Recent threads leave out the open one, which would always lead them.
+    // Recent threads leave out the open one, which would always lead them;
+    // keep the active captain visible so Cmd+K -> Cmd+K can map its shortcut.
     const activeKey = activeThread
       ? scopedThreadKey(activeThread.environmentId, activeThread.id)
       : null;
-    return query.trim() ? ranked : ranked.filter((item) => item.key !== activeKey);
+    return query.trim()
+      ? ranked
+      : ranked.filter((item) => item.captainKind !== undefined || item.key !== activeKey);
   }, [
     activeSubmenuItem,
     activeThread,
@@ -1268,11 +1280,22 @@ export function CommandPalette(props: {
       showRebindNotice(gt`This connection can view keybindings but cannot change them.`);
       return false;
     }
+    const includesCaptain = keybindingOpsIncludeCaptainCommand(ops);
+    const captainEnvironmentIds = writableKeybindingEnvironmentIds.filter(
+      (environmentId) => serverConfigs.get(environmentId)?.captainKeybindings === true,
+    );
+    if (includesCaptain && captainEnvironmentIds.length === 0) {
+      showRebindNotice(gt`Update server to map captain shortcuts.`);
+      return false;
+    }
     setIsSavingRebind(true);
     let failed = false;
     for (const op of ops) {
+      const targetIds = isCaptainOpenKeybindingCommand(op.input.command)
+        ? captainEnvironmentIds
+        : writableKeybindingEnvironmentIds;
       const results = await Promise.all(
-        writableKeybindingEnvironmentIds.map((environmentId) =>
+        targetIds.map((environmentId) =>
           op.kind === "upsert"
             ? upsertKeybinding({ environmentId, input: op.input })
             : removeKeybinding({ environmentId, input: op.input }),
@@ -1291,7 +1314,26 @@ export function CommandPalette(props: {
     return true;
   };
 
+  const rebindCommandForItem = (item: CommandPaletteResult | undefined) =>
+    item
+      ? (item.shortcutCommand ??
+        (item.kind === "action" ? mobilePaletteKeyToKeybindingCommand(item.key) : null))
+      : null;
+
   const titleForCommand = (command: string): string => {
+    const captainThreadId = captainThreadIdFromCommand(command);
+    if (captainThreadId !== null) {
+      const thread = threads.find((candidate) => candidate.id === captainThreadId);
+      if (thread?.captain != null) {
+        return m(msg`Open captain: ${{ captain: thread.title }}`);
+      }
+      if (thread) {
+        return m(msg`Open captain: ${{ captain: thread.title }} (no longer a captain)`);
+      }
+      const truncatedId =
+        captainThreadId.length > 16 ? `${captainThreadId.slice(0, 12)}…` : captainThreadId;
+      return m(msg`Open captain: ${{ id: truncatedId }} (unavailable)`);
+    }
     const match = items.find((entry) => mobilePaletteKeyToKeybindingCommand(entry.key) === command);
     return match?.title ?? command;
   };
@@ -1299,10 +1341,9 @@ export function CommandPalette(props: {
   const startRebindSelectedItem = () => {
     if (rebindState.phase !== "idle") return;
     const item = results[selectedIndex];
-    const canonical =
-      item && item.kind === "action" ? mobilePaletteKeyToKeybindingCommand(item.key) : null;
+    const canonical = rebindCommandForItem(item);
     if (!canonical || !item) {
-      showRebindNotice(gt`Select a command to change its shortcut.`);
+      showRebindNotice(gt`Select a command or captain to change its shortcut.`);
       return;
     }
     if (!canWriteKeybindings) {
@@ -1314,7 +1355,9 @@ export function CommandPalette(props: {
     setRebindState(
       startKeybindingCapture(mergedKeybindings, {
         command: canonical,
-        title: item.title,
+        title: isCaptainOpenKeybindingCommand(canonical)
+          ? m(msg`Open captain: ${{ captain: item.title }}`)
+          : item.title,
       }),
     );
   };
@@ -1417,10 +1460,7 @@ export function CommandPalette(props: {
   }
 
   const selectedItem = results[selectedIndex];
-  const canRebindSelectedItem =
-    canWriteKeybindings &&
-    selectedItem?.kind === "action" &&
-    mobilePaletteKeyToKeybindingCommand(selectedItem.key) !== null;
+  const canRebindSelectedItem = canWriteKeybindings && rebindCommandForItem(selectedItem) !== null;
 
   return (
     <Modal
@@ -1720,37 +1760,49 @@ export function CommandPalette(props: {
                         </Text>
                       ) : undefined
                     }
-                    renderItem={({ item, index }) => (
-                      <>
-                        {item.fromMessages && !item.leads && !results[index - 1]?.fromMessages ? (
-                          <Text
-                            className="px-5 pt-2 text-xs text-foreground-muted"
-                            style={{ minHeight: 26 }}
-                          >
-                            <T>In messages</T>
-                          </Text>
-                        ) : null}
-                        <PaletteRow
-                          item={item}
-                          index={index}
-                          selected={item.key === selectedKey}
-                          shortcutLabel={
-                            item.kind === "action"
-                              ? mobileShortcutLabelForPaletteItem(
-                                  item.key,
-                                  mergedKeybindings,
-                                  isApplePlatform,
-                                )
-                              : null
-                          }
-                          searchMatch={
-                            item.fromMessages ? contentMatchByKey.get(item.key) : undefined
-                          }
-                          searchQuery={search.query}
-                          onSelect={() => activateResult(item)}
-                        />
-                      </>
-                    )}
+                    renderItem={({ item, index }) => {
+                      const shortcutKey =
+                        item.shortcutCommand ?? (item.kind === "action" ? item.key : null);
+                      return (
+                        <>
+                          {item.captainKind !== undefined && !item.fromMessages && index === 0 ? (
+                            <Text
+                              className="px-5 pt-2 text-xs text-foreground-muted"
+                              style={{ minHeight: 26 }}
+                            >
+                              <T>Captains</T>
+                            </Text>
+                          ) : null}
+                          {item.fromMessages && !item.leads && !results[index - 1]?.fromMessages ? (
+                            <Text
+                              className="px-5 pt-2 text-xs text-foreground-muted"
+                              style={{ minHeight: 26 }}
+                            >
+                              <T>In messages</T>
+                            </Text>
+                          ) : null}
+                          <PaletteRow
+                            item={item}
+                            index={index}
+                            selected={item.key === selectedKey}
+                            shortcutLabel={
+                              shortcutKey
+                                ? mobileShortcutLabelForPaletteItem(
+                                    shortcutKey,
+                                    mergedKeybindings,
+                                    isApplePlatform,
+                                  )
+                                : null
+                            }
+                            searchMatch={
+                              item.fromMessages ? contentMatchByKey.get(item.key) : undefined
+                            }
+                            searchQuery={search.query}
+                            onSelect={() => activateResult(item)}
+                          />
+                        </>
+                      );
+                    }}
                   />
                   {rebindNotice || canRebindSelectedItem ? (
                     <View className="flex-row items-center justify-between border-t border-border px-4 py-2">

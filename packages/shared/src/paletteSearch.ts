@@ -2048,6 +2048,8 @@ export interface ThreadSearchSubject {
   /** Active and pinned threads break ties ahead of settled ones. */
   readonly settled?: boolean;
   readonly pinned?: boolean;
+  /** Captains match role queries ("captain", "chief") and rank ahead of regular threads. */
+  readonly captainKind?: "project" | "chief";
 }
 
 // Use reorders matches of about the same quality but never turns a mid-word
@@ -2320,6 +2322,8 @@ export interface ThreadSearchMatch {
   readonly contextOnly?: boolean;
   /** Settled threads yield equal-score ties to active ones; see `rankSearchGroups`. */
   readonly settled?: boolean;
+  /** Chief captains break equal-quality ties ahead of project captains. */
+  readonly captainChief?: boolean;
   /** Latest real thread activity timestamp (ms); breaks equal-score ties before uncapped use. */
   readonly recentActivityAt?: number;
   /** Use past the cap; breaks ties between equal scores. */
@@ -2330,6 +2334,7 @@ export type SearchMatchHintField =
   | "pull-request"
   | "issue"
   | "branch"
+  | "role"
   | "project"
   | "environment"
   | "reference";
@@ -2382,6 +2387,15 @@ function matchHint(
       text: `#${pullRequest.number}${pullRequest.title ? ` ${pullRequest.title}` : ""}`,
     })),
     { field: "branch", label: "Branch", text: searchableBranch(thread.branch) },
+    ...(thread.captainKind !== undefined
+      ? [
+          {
+            field: "role" as const,
+            label: "Role",
+            text: thread.captainKind === "chief" ? "Chief of captains" : "Captain",
+          },
+        ]
+      : []),
     { field: "project", label: "Project", text: thread.projectTitle },
     { field: "environment", label: "Environment", text: thread.environmentLabel },
   ];
@@ -2435,6 +2449,12 @@ function threadSearchFields(thread: ThreadSearchSubject): PreparedThreadFields {
   }
   const branch = searchableBranch(thread.branch);
   if (branch) fields.push({ value: branch, weight: 0.6 });
+  if (thread.captainKind !== undefined) {
+    fields.push({ value: "Captain", weight: 0.7 });
+    if (thread.captainKind === "chief") {
+      fields.push({ value: "Chief of captains", weight: 0.7 });
+    }
+  }
   if (thread.projectTitle) {
     fields.push({ value: thread.projectTitle, weight: 0.25, context: true });
   }
@@ -2643,6 +2663,7 @@ export function scoreThreadSearch(
     linked?: boolean;
     contextOnly?: boolean;
     settled?: boolean;
+    captainChief?: boolean;
     recentActivityAt?: number;
   } = {
     score: match.quality * Math.min(USE_BOOST_LIMIT, use),
@@ -2669,6 +2690,7 @@ export function scoreThreadSearch(
   if (linkedHint !== undefined) result.linked = true;
   else if (fieldMatch?.contextOnly && pick === undefined) result.contextOnly = true;
   if (thread.settled) result.settled = true;
+  if (thread.captainKind === "chief") result.captainChief = true;
   if (thread.activityAt !== null && Number.isFinite(thread.activityAt)) {
     result.recentActivityAt = thread.activityAt;
   }
@@ -2775,6 +2797,7 @@ type SearchGroupMatch = {
   readonly groupQuality?: number;
   readonly wholeWords?: boolean;
   readonly settled?: boolean;
+  readonly captainChief?: boolean;
   readonly recentActivityAt?: number;
   readonly use?: number;
   readonly linked?: boolean;
@@ -2801,6 +2824,10 @@ function compareSearchGroupMatches(left: SearchGroupMatch, right: SearchGroupMat
     ((right.wholeWords ?? right.quality >= WHOLE_WORD) ? 1 : 0) -
     ((left.wholeWords ?? left.quality >= WHOLE_WORD) ? 1 : 0);
   if (delta) return delta;
+  if (Math.abs(right.quality - left.quality) < 1e-9) {
+    delta = (right.captainChief ? 1 : 0) - (left.captainChief ? 1 : 0);
+    if (delta) return delta;
+  }
   delta = right.score - left.score;
   if (delta) return delta;
   delta = (left.settled ? 1 : 0) - (right.settled ? 1 : 0);

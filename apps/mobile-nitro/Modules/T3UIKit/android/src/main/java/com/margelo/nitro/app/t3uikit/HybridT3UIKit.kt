@@ -1943,6 +1943,17 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           if ((command == "previousMessage" || command == "nextMessage") && activeEditTextHasNonEmptyText()) {
             return null
           }
+          if (
+            command.startsWith("captain.open.") &&
+            !binding.mod &&
+            !binding.meta &&
+            !binding.ctrl &&
+            !binding.alt
+          ) {
+            val focused =
+              activeSheet?.currentFocus ?: runCatching { AndroidHost.activity }.getOrNull()?.currentFocus
+            if (focused is EditText) return null
+          }
           return command
         }
       }

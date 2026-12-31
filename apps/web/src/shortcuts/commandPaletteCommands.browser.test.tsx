@@ -1,3 +1,4 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -9,13 +10,19 @@ import {
   useCommandPaletteStore,
 } from "../commandPaletteStore";
 import { useThemeEditorStore } from "../components/settings/themeEditorStore";
+import { makeThreadFixture } from "../test-fixtures";
 import { installCommandPaletteCommands } from "./commandPaletteCommands";
+
+const MCP_CAPTAIN_ID = ThreadId.make(
+  "mcp:launch:86d111ff589903f4107f4877f2d96eec6c43a3544d57d29834fad3c2fff35529",
+);
 
 const keybindings = compileResolvedKeybindingsConfig([
   { key: "mod+k", command: "commandPalette.toggle" },
   { key: "mod+shift+n", command: "window.new" },
   { key: "mod+alt+shift+t", command: "themeEditor.toggle" },
   { key: "mod+u", command: "usage.open" },
+  { key: "mod+shift+1", command: `captain.open.${MCP_CAPTAIN_ID}`, when: "!terminalFocus" },
 ]);
 
 function MountedPalette() {
@@ -79,5 +86,31 @@ describe("command palette shortcuts", () => {
 
     await userEvent.keyboard("{Control>}{Shift>}n{/Shift}{/Control}");
     expect(openSpy).toHaveBeenCalledOnce();
+  });
+
+  it("jumps directly to a mapped captain thread on its captain.open.* shortcut", async () => {
+    setup();
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const captainThread = makeThreadFixture({
+      environmentId: EnvironmentId.make("local"),
+      id: MCP_CAPTAIN_ID,
+      title: "Captain T3",
+      captain: { promotedAt: "2026-12-30T00:00:00.000Z", kind: "project" },
+    });
+    await using screen = await render(<MountedPalette />, { router: "/" });
+    using commands = new DisposableStack();
+    commands.defer(
+      installCommandPaletteCommands(screen.router!, {
+        keybindings: () => keybindings,
+        readThreads: () => [captainThread as never],
+      }),
+    );
+
+    await userEvent.keyboard("{Control>}{Shift>}1{/Shift}{/Control}");
+    await vi.waitFor(() =>
+      expect(screen.router?.state.location.pathname).toBe(
+        `/local/${encodeURIComponent(MCP_CAPTAIN_ID)}`,
+      ),
+    );
   });
 });

@@ -1,4 +1,13 @@
 import {
+  captainOpenCommandForThreadId,
+  captainThreadIdFromCommand,
+  DEFAULT_CAPTAIN_KEYBINDING_WHEN,
+  isCaptainOpenKeybindingCommand,
+} from "@t3tools/client-runtime/keybinding-rebind";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
   STATIC_KEYBINDING_COMMANDS,
   type KeybindingCommand,
   type KeybindingShortcut,
@@ -6,6 +15,7 @@ import {
   type ResolvedKeybindingRule,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts/keybindings";
+import type { CaptainKind } from "@t3tools/contracts/orchestrationV2";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
@@ -237,11 +247,58 @@ function conflictsWithWhen(leftWhen: string, rightWhen: string): boolean {
   return always(leftWhen) || always(rightWhen) || leftWhen === rightWhen;
 }
 
+export interface CaptainKeybindingEntry {
+  readonly id: ThreadId;
+  readonly title: string;
+  readonly captainKind?: CaptainKind | undefined;
+  readonly isCaptain: boolean;
+  readonly settled?: boolean | undefined;
+}
+
+export type CaptainKeybindingLookup = ReadonlyMap<string, CaptainKeybindingEntry>;
+
+type CaptainLookupThread = Pick<
+  EnvironmentThreadShell,
+  "environmentId" | "id" | "title" | "archivedAt" | "lineage"
+> &
+  Partial<
+    Pick<
+      EnvironmentThreadShell,
+      "captain" | "delegatedFrom" | "handoff" | "movedFrom" | "settledOverride"
+    >
+  >;
+
+export function buildCaptainKeybindingLookup(
+  threads: ReadonlyArray<CaptainLookupThread>,
+): CaptainKeybindingLookup {
+  const lookup = new Map<string, CaptainKeybindingEntry>();
+  for (const thread of filterSearchableThreads(threads)) {
+    const isCaptain = thread.captain != null;
+    if (isCaptain) {
+      lookup.set(thread.id, {
+        id: thread.id,
+        title: thread.title,
+        captainKind: thread.captain?.kind ?? "project",
+        isCaptain: true,
+        settled: thread.settledOverride === "settled",
+      });
+    } else if (!lookup.has(thread.id)) {
+      lookup.set(thread.id, {
+        id: thread.id,
+        title: thread.title,
+        isCaptain: false,
+      });
+    }
+  }
+  return lookup;
+}
+
 export function keybindingConflictLabels(
   rows: ReadonlyArray<KeybindingRow>,
   input: { readonly rowId: string; readonly key: string; readonly when: string },
   platform = navigator.platform,
   resolve: MessageResolver = mSource,
+  captainLookup?: CaptainKeybindingLookup,
 ): ReadonlyArray<string> {
   if (input.key.trim().length === 0) return [];
   const shortcut = parseKeybindingShortcut(input.key);
@@ -256,7 +313,7 @@ export function keybindingConflictLabels(
       shortcutConflictKey(candidate.binding.shortcut, platform) === conflictKey &&
       conflictsWithWhen(candidate.when, input.when)
     ) {
-      conflicts.push(commandLabel(candidate.command, resolve));
+      conflicts.push(commandLabel(candidate.command, resolve, captainLookup));
     }
   }
   return [...new Set(conflicts)].toSorted();
@@ -283,6 +340,7 @@ const KEYBINDING_GROUPS = [
       "window",
     ],
   },
+  { id: "captains", title: msg("Captains"), prefixes: ["captain"] },
   { id: "threads", title: msg("Threads"), prefixes: ["thread", "chat", "pullRequest"] },
   { id: "composer", title: msg("Composer"), prefixes: ["composer", "modelPicker"] },
   { id: "terminal", title: msg("Terminal"), prefixes: ["terminal"] },
@@ -328,6 +386,7 @@ export function buildKeybindingRows(
   platform = navigator.platform,
   sendShortcut: ClientSettings["sendShortcut"] = "enter",
   resolve: MessageResolver = mSource,
+  captainLookup?: CaptainKeybindingLookup,
 ): ReadonlyArray<KeybindingRow> {
   // Multiline sending can use either shortcut; settings have no active composer prompt.
   const modifierModes =
@@ -366,7 +425,11 @@ export function buildKeybindingRows(
         defaultBinding !== undefined &&
         key === shortcutToKeybindingInput(defaultBinding.shortcut),
       defaultKey: defaultBinding ? shortcutToKeybindingInput(defaultBinding.shortcut) : null,
-      defaultWhen: whenAstToExpression(defaultBinding?.whenAst),
+      defaultWhen: defaultBinding
+        ? whenAstToExpression(defaultBinding.whenAst)
+        : isCaptainOpenKeybindingCommand(binding.command)
+          ? DEFAULT_CAPTAIN_KEYBINDING_WHEN
+          : "",
       binding,
       conflicts: [],
       previewLabels: [...previewLabels[index]!],
@@ -391,6 +454,27 @@ export function buildKeybindingRows(
       previewLabels: [],
     });
   }
+  if (captainLookup) {
+    for (const entry of captainLookup.values()) {
+      if (!entry.isCaptain) continue;
+      const command = captainOpenCommandForThreadId(entry.id);
+      if (!command || boundCommands.has(command)) continue;
+      const id = keybindingRowId(command, "", "");
+      rowsById.set(id, {
+        id,
+        command,
+        key: "",
+        when: "",
+        source: "Default",
+        isUnassigned: true,
+        defaultKey: null,
+        defaultWhen: DEFAULT_CAPTAIN_KEYBINDING_WHEN,
+        binding: null,
+        conflicts: [],
+        previewLabels: [],
+      });
+    }
+  }
   const rows = [...rowsById.values()];
 
   const rowsWithConflicts = rows.map((row) => {
@@ -403,6 +487,7 @@ export function buildKeybindingRows(
       },
       platform,
       resolve,
+      captainLookup,
     );
     return conflicts.length > 0
       ? Object.assign({}, row, { conflicts: [...new Set(conflicts)].toSorted() })
@@ -410,6 +495,25 @@ export function buildKeybindingRows(
   });
 
   rowsWithConflicts.sort((left, right) => {
+    const leftCaptainId = captainThreadIdFromCommand(left.command);
+    const rightCaptainId = captainThreadIdFromCommand(right.command);
+    if (leftCaptainId !== null && rightCaptainId !== null) {
+      const leftEntry = captainLookup?.get(leftCaptainId);
+      const rightEntry = captainLookup?.get(rightCaptainId);
+      const activeDelta =
+        Number(rightEntry?.isCaptain === true) - Number(leftEntry?.isCaptain === true);
+      if (activeDelta !== 0) return activeDelta;
+      const chiefDelta =
+        Number(rightEntry?.captainKind === "chief") - Number(leftEntry?.captainKind === "chief");
+      if (chiefDelta !== 0) return chiefDelta;
+      const settledDelta =
+        Number(leftEntry?.settled === true) - Number(rightEntry?.settled === true);
+      if (settledDelta !== 0) return settledDelta;
+      const labelDelta = commandLabel(left.command, resolve, captainLookup).localeCompare(
+        commandLabel(right.command, resolve, captainLookup),
+      );
+      if (labelDelta !== 0) return labelDelta;
+    }
     const commandCompare = compareCommands(left.command, right.command, (command) => command);
     if (commandCompare !== 0) return commandCompare;
     return left.key.localeCompare(right.key);
@@ -427,8 +531,9 @@ export function commandMatchesQuery(
   command: KeybindingCommand,
   query: string,
   resolve: MessageResolver = mSource,
+  captainLookup?: CaptainKeybindingLookup,
 ): boolean {
-  return matchesSearchQuery(`${command} ${commandLabel(command, resolve)}`, query);
+  return matchesSearchQuery(`${command} ${commandLabel(command, resolve, captainLookup)}`, query);
 }
 
 const shortcutSearchAliases = new Map([
@@ -466,6 +571,7 @@ export function filterKeybindingRows(
   query: string,
   resolve: MessageResolver = mSource,
   platform = navigator.platform,
+  captainLookup?: CaptainKeybindingLookup,
 ): ReadonlyArray<KeybindingRow> {
   const textQuery = foldSearchText(query.trim());
   if (textQuery.length === 0) return rows;
@@ -487,7 +593,7 @@ export function filterKeybindingRows(
   return rows.filter((row) => {
     return (
       matches(row.command) ||
-      matches(commandLabel(row.command, resolve)) ||
+      matches(commandLabel(row.command, resolve, captainLookup)) ||
       // An unassigned row hides its old shortcut and condition, so neither may match.
       (row.isUnassigned
         ? matchesUnassigned
@@ -552,16 +658,24 @@ export function buildWhenVariableOptions(): ReadonlyArray<WhenVariableOption> {
 export function buildKeybindingCommandOptions(
   keybindings: ResolvedKeybindingsConfig,
   resolve: MessageResolver = mSource,
+  captainLookup?: CaptainKeybindingLookup,
 ): ReadonlyArray<KeybindingCommandOption> {
   const commands = new Set<KeybindingCommand>(STATIC_KEYBINDING_COMMANDS);
   for (const binding of keybindings) {
     commands.add(binding.command);
   }
+  if (captainLookup) {
+    for (const entry of captainLookup.values()) {
+      if (!entry.isCaptain) continue;
+      const command = captainOpenCommandForThreadId(entry.id);
+      if (command) commands.add(command);
+    }
+  }
   const labels = new Map<KeybindingCommand, string>();
   const label = (command: KeybindingCommand) => {
     const cached = labels.get(command);
     if (cached !== undefined) return cached;
-    const text = commandLabel(command, resolve);
+    const text = commandLabel(command, resolve, captainLookup);
     labels.set(command, text);
     return text;
   };
@@ -672,6 +786,7 @@ const LATE_COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
 export function commandLabel(
   command: KeybindingCommand,
   resolve: MessageResolver = mSource,
+  captainLookup?: CaptainKeybindingLookup,
 ): string {
   const label = COMMAND_LABELS[command];
   if (label) return resolve(label);
@@ -680,6 +795,19 @@ export function commandLabel(
   const lateLabel = LATE_COMMAND_LABELS[command];
   if (lateLabel) return resolve(lateLabel);
   const raw = String(command);
+  const captainThreadId = captainThreadIdFromCommand(raw);
+  if (captainThreadId !== null) {
+    const entry = captainLookup?.get(captainThreadId);
+    if (entry?.isCaptain) {
+      return resolve(msg`Open captain: ${{ captain: entry.title }}`);
+    }
+    if (entry) {
+      return resolve(msg`Open captain: ${{ captain: entry.title }} (no longer a captain)`);
+    }
+    const truncatedId =
+      captainThreadId.length > 16 ? `${captainThreadId.slice(0, 12)}…` : captainThreadId;
+    return resolve(msg`Open captain: ${{ id: truncatedId }} (unavailable)`);
+  }
   if (raw.startsWith("thread.jump.")) {
     return resolve(msg`Thread: Jump: ${{ n: raw.slice("thread.jump.".length) }}`);
   }

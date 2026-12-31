@@ -11,6 +11,7 @@ private struct T3CustomShortcutBinding: Decodable {
   let alt: Bool
   let shift: Bool
   let mod: Bool
+  let title: String?
 }
 
 /// Global hardware keyboard command manager for T3 Nitro.
@@ -147,6 +148,23 @@ public final class T3HardwareKeyboardManager {
     for index in 1...9 {
       add("thread.jump.\(index)", String(index), .command, "Go to Thread \(index)")
     }
+    let dynamicCaptainEntries = customBindings.values
+      .filter { $0.command.hasPrefix("captain.open.") && enabledCommands.contains($0.command) }
+      .sorted { $0.command < $1.command }
+    for entry in dynamicCaptainEntries {
+      guard let mappedInput = Self.uiKeyInput(for: entry.key) else { continue }
+      let title = entry.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Open Captain"
+      let command = UIKeyCommand(
+        title: title,
+        image: nil,
+        action: Self.commandSelector,
+        input: mappedInput,
+        modifierFlags: Self.uiKeyModifiers(for: entry),
+        propertyList: entry.command)
+      command.discoverabilityTitle = title
+      command.wantsPriorityOverSystemBehavior = true
+      commands.append(command)
+    }
 
     cachedCommands = commands
     return commands
@@ -190,6 +208,11 @@ public final class T3HardwareKeyboardManager {
       activeFirstResponder() is UITextInput {
       return false
     }
+    if id.hasPrefix("captain.open."),
+      command.modifierFlags.isEmpty,
+      activeFirstResponder() is UITextInput {
+      return false
+    }
     if id == "previousMessage" || id == "nextMessage",
       activeTextInputHasNonEmptyText() {
       return false
@@ -204,7 +227,7 @@ public final class T3HardwareKeyboardManager {
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
       || id == "paletteSubmit" || id == "paletteDismiss" || id == "toggleFullscreenComposer"
       || id == "exitFullscreenComposer" || id == "jumpToLastRead"
-      || id == "returnToOrigin" || id == "scrollToEnd",
+      || id == "returnToOrigin" || id == "scrollToEnd" || id.hasPrefix("captain.open."),
       let input = activeFirstResponder() as? UITextInput,
       input.markedTextRange != nil {
       return false

@@ -1,7 +1,13 @@
 import { APP_DISPLAY_NAME } from "~/branding";
 import { useBroadcastMode } from "~/hooks/useBroadcastMode";
 import { useAtomValue } from "@effect/atom-react";
+import {
+  captainThreadIdFromCommand,
+  isCaptainOpenKeybindingCommand,
+  resolveCaptainShortcutTarget,
+} from "@t3tools/client-runtime/keybinding-rebind";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { KeybindingCommand } from "@t3tools/contracts/keybindings";
 import { type NavigateOptions, RouterContextProvider, useRouter } from "@tanstack/react-router";
@@ -25,7 +31,7 @@ import {
   registerCommands,
   runMainWindowCommand,
 } from "../shortcuts/dispatcher";
-import { useQuietThreadShell } from "../state/entities";
+import { readVisibleThreadShells, useQuietThreadShell } from "../state/entities";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, useEnvironmentThread } from "../state/threads";
 import {
@@ -116,7 +122,33 @@ function startPopoutWindow(view: Window): () => void {
   };
   const stops = [
     startWorkspaceFocusIn(view.document),
-    registerCommands(commands, { view }),
+    registerCommands(commands, {
+      view,
+      dynamicCommand: {
+        match: isCaptainOpenKeybindingCommand,
+        handle: (command, event) => {
+          const threadId = captainThreadIdFromCommand(command);
+          if (threadId === null) return false;
+          const poppedOut = useThreadPopoutStore
+            .getState()
+            .popouts.find((popout) => popout.threadRef.threadId === threadId);
+          if (poppedOut) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) revealThreadPopout(poppedOut.threadRef);
+            return;
+          }
+          const resolved = resolveCaptainShortcutTarget(
+            filterSearchableThreads(readVisibleThreadShells()),
+            threadId,
+          );
+          if (!runMainWindowCommand(command, event)) return false;
+          if (resolved.kind === "captain") {
+            void window.desktopBridge?.revealWindow();
+          }
+        },
+      },
+    }),
     // Capture phase, so the key also leaves widgets that swallow keys, such as the terminal.
     registerCommands(
       { "workspace.focusNext": moveFocus(1), "workspace.focusPrevious": moveFocus(-1) },

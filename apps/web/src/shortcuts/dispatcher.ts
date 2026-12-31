@@ -27,6 +27,11 @@ export interface CommandScopeOptions {
   readonly keybindings?: () => ResolvedKeybindingsConfig;
   /** For shortcuts that are not keybinding commands (Escape, "/"); runs before command lookup. */
   readonly onKeyDown?: CommandHandler;
+  /** Matches dynamic keybinding families (e.g. `captain.open.*`) without enumerating every ID. */
+  readonly dynamicCommand?: {
+    readonly match: (command: KeybindingCommand) => boolean;
+    readonly handle: (command: KeybindingCommand, event: KeyboardEvent) => boolean | void;
+  };
   /**
    * Run in the capture phase, ahead of focused widgets that consume the key
    * themselves (the terminal encodes Ctrl+Shift+T and stops propagation).
@@ -82,11 +87,16 @@ function scopeCommandHandler(scope: CommandScope, event: KeyboardEvent) {
     event,
     options.keybindings?.() ?? appAtomRegistry.get(primaryServerKeybindingsAtom),
     {
-      matchCommand: (candidate) => commands[candidate] !== undefined,
+      matchCommand: (candidate) =>
+        commands[candidate] !== undefined || options.dynamicCommand?.match(candidate) === true,
       readContext: () => ({ ...readFocusContext(event), ...options.context?.() }),
     },
   );
-  return command === null ? undefined : commands[command];
+  if (command === null) return undefined;
+  const direct = commands[command];
+  if (direct !== undefined) return direct;
+  const dynamic = options.dynamicCommand;
+  return dynamic?.match(command) ? (ev: KeyboardEvent) => dynamic.handle(command, ev) : undefined;
 }
 
 function runScope(scope: CommandScope, event: KeyboardEvent): boolean {
@@ -130,6 +140,7 @@ function dispatchCaptureKeyDown(event: KeyboardEvent, view: Window): void {
 }
 
 function dispatchKeyDown(event: KeyboardEvent, view: Window): void {
+  if (isInsideKeybindingCapture(event.target)) return;
   const consumed = runScopes(globalScopes, event, view) || event.defaultPrevented;
   for (const scope of observerScopes.slice()) {
     if (hears(scope, view)) scope.options.observe?.(event, consumed);
@@ -171,8 +182,13 @@ export function registerCommands(
 export function runMainWindowCommand(command: KeybindingCommand, event: KeyboardEvent): boolean {
   for (let index = globalScopes.length - 1; index >= 0; index -= 1) {
     const scope = globalScopes[index];
-    const handler = scope?.options.view === undefined ? scope?.commands[command] : undefined;
-    if (!handler || (scope?.options.when && !scope.options.when(event))) continue;
+    if (!scope || scope.options.view !== undefined) continue;
+    const handler =
+      scope.commands[command] ??
+      (scope.options.dynamicCommand?.match(command)
+        ? (ev: KeyboardEvent) => scope.options.dynamicCommand!.handle(command, ev)
+        : undefined);
+    if (!handler || (scope.options.when && !scope.options.when(event))) continue;
     if (handler(event) !== false) return true;
   }
   return false;

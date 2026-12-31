@@ -28,6 +28,38 @@ describe("commandPaletteItems & hardwareKeyboardCommands & triageTarget", () => 
     expect(filterCommandPaletteItems(items, "t3code", []).map((item) => item.key)).toEqual([
       "project:1",
     ]);
+
+    const now = Date.UTC(2026, 11, 31);
+    const withCaptains: CommandPaletteItem[] = [
+      ...items,
+      {
+        key: "captain:t3",
+        kind: "thread",
+        title: "Captain t3code",
+        captainKind: "project",
+        searchTerms: [],
+        threadSearch: { title: "Captain t3code", activityAt: now, captainKind: "project" },
+        run: noop,
+      },
+      {
+        key: "captain:chief",
+        kind: "thread",
+        title: "Chief t3code",
+        captainKind: "chief",
+        searchTerms: [],
+        threadSearch: { title: "Chief t3code", activityAt: now - 5_000, captainKind: "chief" },
+        run: noop,
+      },
+    ];
+    expect(filterCommandPaletteItems(withCaptains, "", [], now).map((item) => item.key)).toEqual([
+      "captain:chief",
+      "captain:t3",
+      "settings",
+      "thread:1",
+    ]);
+    const searched = filterCommandPaletteItems(withCaptains, "t3code", ["captain:t3"], now);
+    expect(searched.map((item) => item.key)).toEqual(["captain:chief", "captain:t3", "project:1"]);
+    expect(filterCommandPaletteItems(withCaptains, ">t3code", [], now)).toEqual([]);
   });
 
   it("cycles hosts and picks triage environments", () => {

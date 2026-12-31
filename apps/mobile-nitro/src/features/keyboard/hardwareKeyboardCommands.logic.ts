@@ -1,11 +1,13 @@
 import { createThreadJumpHints } from "@t3tools/client-runtime/thread-jump-hints";
 import {
   THREAD_JUMP_KEYBINDING_COMMANDS,
+  type CaptainOpenKeybindingCommand,
   type ThreadJumpKeybindingCommand,
 } from "@t3tools/contracts/keybindings";
 
 export type HardwareKeyboardCommand =
   | ThreadJumpKeybindingCommand
+  | CaptainOpenKeybindingCommand
   | "commandPalette"
   | "paletteNext"
   | "palettePrevious"

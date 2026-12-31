@@ -4,7 +4,11 @@ import {
   isTombstoneKeybindingRule,
   type KeybindingRebindState,
 } from "@t3tools/client-runtime/keybinding-rebind";
-import type { KeybindingShortcut, ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+import type {
+  KeybindingCommand,
+  KeybindingShortcut,
+  ResolvedKeybindingsConfig,
+} from "@t3tools/contracts/keybindings";
 import { Plural, T, useGT, useMessages, Var } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, KeyboardIcon, TriangleAlertIcon } from "lucide-react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
@@ -91,6 +95,7 @@ export function CommandPaletteKeybindingRebindPanel(props: {
   readonly state: Exclude<KeybindingRebindState, { phase: "idle" }>;
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly isSaving: boolean;
+  readonly resolveCommandLabel?: (command: KeybindingCommand) => string;
   readonly onCaptureKey: (key: string) => void;
   readonly onRemoveShortcut: () => void;
   readonly onResetToDefault: () => void;
@@ -268,7 +273,11 @@ export function CommandPaletteKeybindingRebindPanel(props: {
   }
 
   const { target, proposedShortcut, conflicts } = props.state;
-  const conflictNames = conflicts.map((conflict) => commandLabel(conflict.command, messages));
+  const conflictNames = conflicts.map((conflict) =>
+    props.resolveCommandLabel
+      ? props.resolveCommandLabel(conflict.command)
+      : commandLabel(conflict.command, messages),
+  );
   const conflictCount = conflicts.length;
 
   const options = [

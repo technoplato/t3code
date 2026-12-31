@@ -36,10 +36,12 @@ import {
   type KeybindingCommand,
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts/keybindings";
+import type { CaptainKind } from "@t3tools/contracts/orchestrationV2";
 import type {
   SourceControlDiscoveryResult,
   SourceControlRepositoryInfo,
 } from "@t3tools/contracts/sourceControl";
+import { captainOpenCommandForThreadId } from "@t3tools/client-runtime/keybinding-rebind";
 import { filterFilesystemBrowseEntries } from "@t3tools/client-runtime/state/filesystem";
 import { type ReactNode } from "react";
 import { mSource, msg } from "gt-react";
@@ -265,6 +267,7 @@ export interface CommandPaletteItem {
   /** Thread rows rank by this, with use history, instead of by `searchTerms`. */
   readonly threadSearch?: ThreadSearchSubject;
   readonly threadRef?: ScopedThreadRef;
+  readonly captainKind?: CaptainKind;
   /** Shown in place of the description when the match is not in the title. */
   readonly matchHint?: SearchMatchHint;
   readonly icon: ReactNode;
@@ -539,6 +542,7 @@ export type BuildThreadActionItemsThread = Pick<
       | "movedFrom"
       | "settledOverride"
       | "pinnedAt"
+      | "captain"
     >
   > & {
     updatedAt: string;
@@ -550,6 +554,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     activeThread?: Pick<Thread, "environmentId" | "id">;
     projectByKey: ReadonlyMap<string, Pick<Project, "title"> & { readonly isScratch?: boolean }>;
     icon: ReactNode;
+    iconForThread?: (thread: TThread) => ReactNode;
     renderLeadingContent?: (thread: TThread) => ReactNode;
     renderTrailingContent?: (thread: TThread) => ReactNode;
     renderDescription?: (thread: TThread, meta: { projectTitle: string | undefined }) => ReactNode;
@@ -589,6 +594,10 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     const description = input.renderDescription
       ? input.renderDescription(thread, { projectTitle })
       : descriptionParts.join(` · `);
+    const captainKind: CaptainKind | undefined =
+      thread.captain != null ? (thread.captain.kind ?? "project") : undefined;
+    const captainShortcutCommand =
+      captainKind !== undefined ? captainOpenCommandForThreadId(thread.id) : null;
 
     return Object.assign(
       {
@@ -609,8 +618,10 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
           resolveThreadActivityTimestamp(thread) ?? thread.createdAt,
           resolve,
         ),
-        icon: input.icon,
+        icon: input.iconForThread ? input.iconForThread(thread) : input.icon,
       },
+      captainKind !== undefined ? { captainKind } : {},
+      captainShortcutCommand !== null ? { shortcutCommand: captainShortcutCommand } : {},
       leadingContent ? { titleLeadingContent: leadingContent } : {},
       trailingContent ? { titleTrailingContent: trailingContent } : {},
       // Last in its group: picking the thread already open does nothing.
@@ -647,8 +658,10 @@ function rankPaletteItem(
 } | null {
   const match = scorePaletteItem(item, normalizedQuery, now, options);
   // A row listed last in its group (a keybinding setting, the open thread)
-  // does not decide where the group sits.
-  return match && item.secondary ? { ...match, groupQuality: 0 } : match;
+  // does not decide where the group sits. Captains keep their natural match rank.
+  return match && item.secondary && item.captainKind === undefined
+    ? { ...match, groupQuality: 0 }
+    : match;
 }
 
 function scorePaletteItem(
@@ -724,14 +737,32 @@ export function filterCommandPaletteGroups(
   if (isActionsFilter) {
     baseGroups = baseGroups.filter((group) => group.value === "actions");
   } else if (!input.isInSubmenu) {
-    baseGroups = baseGroups.filter((group) => group.value !== "recent-threads");
+    baseGroups = baseGroups.filter(
+      (group) => group.value !== "captains" && group.value !== "recent-threads",
+    );
   }
 
   const searchableGroups = [...baseGroups];
   const searchesEverything = !input.isInSubmenu && !isActionsFilter;
-  // On equal match classes, groups keep this order: threads, what people search
-  // for most, right after commands.
+  // On equal match classes, groups keep this order: captains always lead at the top,
+  // then commands, then threads, projects, and settings.
   if (searchesEverything) {
+    const captainSearchItems: CommandPaletteActionItem[] = [];
+    const regularThreadSearchItems: CommandPaletteActionItem[] = [];
+    for (const item of input.threadSearchItems) {
+      if (item.captainKind !== undefined) {
+        captainSearchItems.push(item);
+      } else {
+        regularThreadSearchItems.push(item);
+      }
+    }
+    if (captainSearchItems.length > 0) {
+      searchableGroups.push({
+        value: "captains-search",
+        label: resolve(msg("Captains")),
+        items: captainSearchItems,
+      });
+    }
     if (input.allOptions && input.allOptions.nestedItems.length > 0) {
       searchableGroups.push({
         value: "nested-search",
@@ -739,11 +770,11 @@ export function filterCommandPaletteGroups(
         items: input.allOptions.nestedItems,
       });
     }
-    if (input.threadSearchItems.length > 0) {
+    if (regularThreadSearchItems.length > 0) {
       searchableGroups.push({
         value: "threads-search",
         label: resolve(msg("Threads")),
-        items: input.threadSearchItems,
+        items: regularThreadSearchItems,
       });
     }
     if (input.projectSearchItems.length > 0) {
@@ -773,6 +804,13 @@ export function filterCommandPaletteGroups(
   const now = input.now ?? Date.now();
   const ranked = rankSearchGroups(
     searchableGroups.map((group) => {
+      if (group.value === "captains-search") {
+        return {
+          group,
+          items: group.items,
+          limit: PALETTE_THREAD_LIMIT,
+        };
+      }
       if (group.value !== "threads-search") return { group, items: group.items };
       let secondaryCount = 0;
       for (const item of group.items) {
@@ -786,11 +824,26 @@ export function filterCommandPaletteGroups(
     }),
     (item, options) => rankPaletteItem(item, normalizedQuery, now, options),
   );
-  const threadsMatch = ranked.some(({ group }) => group.value === "threads-search");
+  const threadsMatch = ranked.some(
+    ({ group }) => group.value === "threads-search" || group.value === "captains-search",
+  );
+  const captainGroups: CommandPaletteGroup[] = [];
   const namePhrases: CommandPaletteGroup[] = [];
   const groups: CommandPaletteGroup[] = [];
   const contextOnly = new Set<string>();
   for (const { group, ranked: entries } of ranked) {
+    if (group.value === "captains-search") {
+      const items: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+      for (const { item, match } of entries) {
+        if (items.length >= PALETTE_THREAD_LIMIT) break;
+        const matchHint = match.ranges.length === 0 ? match.explain?.() : undefined;
+        items.push(matchHint ? { ...item, matchHint } : item);
+      }
+      if (items.length > 0) {
+        captainGroups.push({ ...group, items });
+      }
+      continue;
+    }
     // Secondary items stay below the rest; the sort is stable, so score order holds.
     const limit =
       group.value === "threads-search"
@@ -819,9 +872,11 @@ export function filterCommandPaletteGroups(
     if (items.length > 0) groups.push({ ...group, items });
   }
 
-  if (messageItems.length === 0) return groups;
+  if (messageItems.length === 0) return [...captainGroups, ...groups];
   const listed = new Set(
-    [...namePhrases, ...groups].flatMap((group) => group.items.map((item) => item.value)),
+    [...captainGroups, ...namePhrases, ...groups].flatMap((group) =>
+      group.items.map((item) => item.value),
+    ),
   );
   const phrases = phraseItems.filter((item) => !listed.has(item.value));
   const unlistedMessages = messageItems.filter(
@@ -834,6 +889,7 @@ export function filterCommandPaletteGroups(
   const otherMessages = unlistedMessages.filter((item) => item !== lead);
   const label = resolve(msg("In messages"));
   return [
+    ...captainGroups,
     ...namePhrases,
     ...(phrases.length > 0 ? [{ value: "threads-message-phrases", label, items: phrases }] : []),
     ...groups.map((group) =>
@@ -974,12 +1030,20 @@ export function getCommandPaletteMode(input: {
 
 export function buildRootGroups(
   input: {
+    captainItems?: ReadonlyArray<CommandPaletteActionItem>;
     actionItems: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
     recentThreadItems: ReadonlyArray<CommandPaletteActionItem>;
   },
   resolve: MessageResolver = mSource,
 ): CommandPaletteGroup[] {
   const groups: CommandPaletteGroup[] = [];
+  if (input.captainItems && input.captainItems.length > 0) {
+    groups.push({
+      value: "captains",
+      label: resolve(msg("Captains")),
+      items: input.captainItems,
+    });
+  }
   if (input.actionItems.length > 0) {
     groups.push({ value: "actions", label: resolve(msg("Actions")), items: input.actionItems });
   }

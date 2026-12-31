@@ -26,6 +26,7 @@ const entities = vi.hoisted(() => ({
   activeThread: undefined as Thread | undefined,
   activeThreadProjection: null as unknown,
   canOperate: false,
+  writableKeybindings: false,
   remoteOpenDevices: [] as ReadonlyArray<CurrentThreadPaletteRemoteDevice>,
   openThreadOnDevice: vi.fn<(...args: ReadonlyArray<unknown>) => Promise<unknown>>(async () =>
     AsyncResult.success({
@@ -59,6 +60,35 @@ vi.mock("./chat/rightPanelSurfacePreload", async (original) => ({
   ...(await original<typeof import("./chat/rightPanelSurfacePreload")>()),
   preloadThreadPullRequestsPanel: entities.preloadThreadPullRequestsPanel,
 }));
+vi.mock("../state/environments", async (original) => {
+  const actual = await original<typeof import("../state/environments")>();
+  return {
+    ...actual,
+    useEnvironments: () => {
+      const real = actual.useEnvironments();
+      return entities.writableKeybindings
+        ? {
+            ...real,
+            environments: [
+              {
+                environmentId: EnvironmentId.make("local"),
+                label: "Local",
+                pinned: false,
+                entry: { target: { _tag: "PrimaryConnectionTarget" } },
+                connection: { phase: "connected" },
+                serverConfig: {
+                  captainKeybindings: true,
+                  keybindings: [],
+                  environment: { capabilities: {}, platform: { machine: "laptop" } },
+                  settings: {},
+                },
+              } as never,
+            ],
+          }
+        : real;
+    },
+  };
+});
 vi.mock("../state/session", async (original) => {
   const actual = await original<typeof import("../state/session")>();
   return {
@@ -66,7 +96,17 @@ vi.mock("../state/session", async (original) => {
     useEnvironmentScope: (
       environmentId: Parameters<typeof actual.useEnvironmentScope>[0],
       scope: Parameters<typeof actual.useEnvironmentScope>[1],
-    ) => entities.canOperate || actual.useEnvironmentScope(environmentId, scope),
+    ) =>
+      entities.canOperate ||
+      entities.writableKeybindings ||
+      actual.useEnvironmentScope(environmentId, scope),
+    readEnvironmentScope: (
+      environmentId: Parameters<typeof actual.readEnvironmentScope>[0],
+      scope: Parameters<typeof actual.readEnvironmentScope>[1],
+    ) =>
+      entities.canOperate ||
+      entities.writableKeybindings ||
+      actual.readEnvironmentScope(environmentId, scope),
   };
 });
 vi.mock("../state/server", async (original) => {
@@ -75,12 +115,13 @@ vi.mock("../state/server", async (original) => {
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
   const { THREAD_JUMP_KEYBINDING_COMMANDS } = await import("@t3tools/contracts/keybindings");
   // The default jump bindings are desktop-only; these hold in the browser too.
-  const jumpBindings = compileResolvedKeybindingsConfig(
-    THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
+  const jumpBindings = compileResolvedKeybindingsConfig([
+    { key: "mod+k", command: "commandPalette.toggle" },
+    ...THREAD_JUMP_KEYBINDING_COMMANDS.map((command, index) => ({
       key: `mod+${index + 1}`,
       command,
     })),
-  );
+  ]);
   return { ...actual, primaryServerKeybindingsAtom: Atom.make(jumpBindings) };
 });
 vi.mock("../hooks/useHandleNewThread", async (original) => {
@@ -166,6 +207,7 @@ function setup(state: Partial<typeof entities> = {}) {
   entities.activeThread = state.activeThread;
   entities.activeThreadProjection = state.activeThreadProjection ?? null;
   entities.canOperate = state.canOperate ?? false;
+  entities.writableKeybindings = state.writableKeybindings ?? false;
   entities.remoteOpenDevices = state.remoteOpenDevices ?? [];
   entities.openThreadOnDevice.mockReset().mockImplementation(async (call) => {
     const deviceId = (call as { input: { deviceId: string } }).input.deviceId;
@@ -852,5 +894,65 @@ describe("CommandPalette open intents", () => {
     await expect.element(oldRow).not.toBeInTheDocument();
     expect(entities.handleNewThread).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(opens));
+  });
+
+  it("ranks Captains at the top of empty and search views and opens Cmd+K inline shortcut capture on a highlighted captain", async () => {
+    const envId = EnvironmentId.make("local");
+    const captainId = ThreadId.make(
+      "mcp:launch:86d111ff589903f4107f4877f2d96eec6c43a3544d57d29834fad3c2fff35529",
+    );
+    const chiefId = ThreadId.make("d9805f8b-3d92-469b-9e84-44ebf89b8cb4");
+    const regularId = ThreadId.make("regular-thread");
+    const captain = makeThreadFixture({
+      environmentId: envId,
+      id: captainId,
+      title: "Captain T3",
+      captain: { promotedAt: "2026-12-30T00:00:00.000Z", kind: "project" },
+    });
+    const chief = makeThreadFixture({
+      environmentId: envId,
+      id: chiefId,
+      title: "Chief T3",
+      captain: { promotedAt: "2026-12-29T00:00:00.000Z", kind: "chief" },
+    });
+    const regular = makeThreadFixture({
+      environmentId: envId,
+      id: regularId,
+      title: "t3 regular",
+    });
+
+    setup({
+      threads: [regular, captain, chief],
+      activeThread: captain,
+      writableKeybindings: true,
+    });
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+
+    // 1. Empty query renders Captains at the top above Actions & Recent Threads, with zero duplicate captain rows.
+    openCommandPalette();
+    await expect.element(page.getByText("Captains", { exact: true })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /Chief T3/ })).toBeVisible();
+    await expect.element(page.getByRole("option", { name: /Captain T3/ })).toBeVisible();
+    const emptyOptions = page.getByRole("option").elements();
+    expect(emptyOptions[0]?.textContent).toContain("Chief T3");
+    expect(emptyOptions[1]?.textContent).toContain("Captain T3");
+    expect(emptyOptions.filter((el) => el.textContent?.includes("Captain T3"))).toHaveLength(1);
+
+    // 2. Pressing Ctrl+K while a captain row is highlighted enters inline keybinding capture for that captain.
+    await userEvent.keyboard("{Control>}k{/Control}");
+    const capturePanel = page.getByTestId("command-palette-keybinding-capture");
+    await expect.element(capturePanel).toBeVisible();
+    await expect.element(capturePanel.getByText("Open captain: Chief T3")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(capturePanel).not.toBeInTheDocument();
+
+    // 3. Searching ranks matching captains strictly at the top above regular threads.
+    await userEvent.type(page.getByRole("combobox"), "t3");
+    await vi.waitFor(() => {
+      const searchedOptions = page.getByRole("option").elements();
+      expect(searchedOptions[0]?.textContent).toContain("Chief T3");
+      expect(searchedOptions[1]?.textContent).toContain("Captain T3");
+    });
   });
 });

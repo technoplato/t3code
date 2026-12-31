@@ -408,6 +408,7 @@ export type ThreadSearchShell = Pick<
       | "latestRun"
       | "settledOverride"
       | "pinnedAt"
+      | "captain"
       | "pullRequests"
       | "linkedPullRequest"
       | "branchPullRequest"
@@ -474,6 +475,7 @@ function buildThreadSearchSubject(
     ...(untouchedAutomated ? { untouchedAutomated: true } : {}),
     ...(thread.settledOverride === "settled" ? { settled: true } : {}),
     ...(thread.pinnedAt != null ? { pinned: true } : {}),
+    ...(thread.captain != null ? { captainKind: thread.captain.kind ?? "project" } : {}),
   };
 }
 

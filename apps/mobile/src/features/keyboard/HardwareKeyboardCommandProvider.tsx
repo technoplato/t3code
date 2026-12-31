@@ -1,6 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
-import { buildMobileCustomShortcutOverrides } from "@t3tools/client-runtime/keybinding-rebind";
+import {
+  buildMobileCustomShortcutOverrides,
+  captainThreadIdFromCommand,
+  extractMobileCaptainShortcutCommands,
+  resolveCaptainShortcutTarget,
+} from "@t3tools/client-runtime/keybinding-rebind";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
 import { msg, useMessages } from "gt-react-native";
@@ -25,7 +31,7 @@ import {
   workspaceHasColumns,
 } from "../layout/workspace/workspace-selection-store";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
-import { useQuietThreadShell } from "../../state/entities";
+import { readVisibleThreadShells, useQuietThreadShell } from "../../state/entities";
 import { environmentPresentations } from "../../state/presentation";
 import { openNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -121,6 +127,26 @@ export function HardwareKeyboardCommandProvider({
     getRegisteredHardwareKeyboardCommands,
     getRegisteredHardwareKeyboardCommands,
   );
+  const serverConfigs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  const customOverrides = useMemo(() => {
+    const primaryConfig = serverConfigs.values().next().value;
+    const merged = mergeWithDefaultKeybindings(primaryConfig?.keybindings ?? []);
+    const visibleThreads = filterSearchableThreads(readVisibleThreadShells());
+    return buildMobileCustomShortcutOverrides(merged, {
+      resolveCaptainTitle: (threadId) => {
+        const resolved = resolveCaptainShortcutTarget(visibleThreads, threadId);
+        return resolved.kind === "captain"
+          ? messages(msg`Open captain: ${{ captain: resolved.thread.title }}`)
+          : undefined;
+      },
+    });
+  }, [messages, serverConfigs]);
+  const captainCommands = useMemo(
+    () => extractMobileCaptainShortcutCommands(customOverrides),
+    [customOverrides],
+  );
+  const customBindingsJson = useMemo(() => JSON.stringify(customOverrides), [customOverrides]);
+
   const enabledCommands = useMemo(() => {
     const commands = new Set<HardwareKeyboardCommand>(registeredCommands);
     if (paletteOpen || customSnoozeThread !== null || commands.has("paletteDismiss")) {
@@ -129,6 +155,11 @@ export function HardwareKeyboardCommandProvider({
     commands.add("newTask");
     if (supportsMultipleWindows()) commands.add("newWindow");
     commands.add("commandPalette");
+    if (!paletteOpen) {
+      for (const captainCommand of captainCommands) {
+        commands.add(captainCommand);
+      }
+    }
     if (pathname !== "/" && !pathname.startsWith("/threads/")) {
       for (const command of commands) {
         if (command.startsWith("thread.jump.")) commands.delete(command);
@@ -143,7 +174,15 @@ export function HardwareKeyboardCommandProvider({
       if (pathname.split("/")[4] !== "terminal") commands.add("copyThreadReference");
     }
     return [...commands];
-  }, [activeThreadRef, customSnoozeThread, paletteOpen, pathname, registeredCommands, navigation]);
+  }, [
+    activeThreadRef,
+    captainCommands,
+    customSnoozeThread,
+    paletteOpen,
+    pathname,
+    registeredCommands,
+    navigation,
+  ]);
 
   const onCommand = useCallback(
     (command: HardwareKeyboardCommand) => {
@@ -156,6 +195,41 @@ export function HardwareKeyboardCommandProvider({
         return;
       }
       if (dispatchHardwareKeyboardCommand(command)) return;
+
+      const captainThreadId = captainThreadIdFromCommand(command);
+      if (captainThreadId !== null) {
+        const visibleThreads = filterSearchableThreads(readVisibleThreadShells());
+        const resolved = resolveCaptainShortcutTarget(visibleThreads, captainThreadId);
+        if (resolved.kind !== "captain") {
+          showCopyFeedback({
+            phase: "error",
+            label: messages(msg("Captain not found")),
+            description:
+              resolved.kind === "unpromoted"
+                ? messages(msg`“${{ captain: resolved.thread.title }}” is no longer a captain.`)
+                : messages(msg("This captain is archived, deleted, or on a disconnected machine.")),
+          });
+          return;
+        }
+        const target = resolved.thread;
+        if (
+          activeThreadRef !== null &&
+          activeThreadRef.environmentId === target.environmentId &&
+          activeThreadRef.threadId === target.id
+        ) {
+          return;
+        }
+        navigation.dispatch(
+          selectWorkspaceDetail({
+            name: "Thread",
+            params: {
+              environmentId: String(target.environmentId),
+              threadId: String(target.id),
+            },
+          }),
+        );
+        return;
+      }
 
       if (command === "copyThreadReference") {
         if (copyTarget === null) return;
@@ -217,7 +291,7 @@ export function HardwareKeyboardCommandProvider({
         navigation.navigate("ThreadReview", thread);
       }
     },
-    [messages, copyTarget, navigation, pathname, showCopyFeedback],
+    [activeThreadRef, messages, copyTarget, navigation, pathname, showCopyFeedback],
   );
 
   const palette = useMemo(
@@ -245,13 +319,6 @@ export function HardwareKeyboardCommandProvider({
     ),
     [closePalette, customSnoozeThread, onCommand, paletteOpen, pathname, snoozeThread],
   );
-
-  const serverConfigs = useAtomValue(environmentPresentations.serverConfigsAtom);
-  const customBindingsJson = useMemo(() => {
-    const primaryConfig = serverConfigs.values().next().value;
-    const merged = mergeWithDefaultKeybindings(primaryConfig?.keybindings ?? []);
-    return JSON.stringify(buildMobileCustomShortcutOverrides(merged));
-  }, [serverConfigs]);
 
   return (
     <CommandPaletteContext value={palette}>

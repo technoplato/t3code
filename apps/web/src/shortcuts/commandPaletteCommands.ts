@@ -1,3 +1,11 @@
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  captainThreadIdFromCommand,
+  isCaptainOpenKeybindingCommand,
+  resolveCaptainShortcutTarget,
+} from "@t3tools/client-runtime/keybinding-rebind";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg, mSource, select, type M } from "gt-react";
 
@@ -15,11 +23,15 @@ import { toastManager } from "../components/ui/toast";
 import { getThemeSnapshot, setAppearanceMode } from "../hooks/useTheme";
 import { openNewAppWindow } from "../lib/openThreadInNewWindow";
 import { closeOpenModelPickers } from "../modelPickerVisibility";
+import { markThreadSwitchIntent } from "../observability/perfTelemetry";
 import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { readVisibleThreadShells } from "../state/entities";
 import { readPagePanelRef } from "../state/pagePanel";
 import { type CommandHandler, type CommandScopeOptions, registerCommands } from "./dispatcher";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
-import { resolveThreadRouteTarget } from "../threadRoutes";
+import { recordThreadVisit } from "../threadNavigationHistory";
+import { isThreadPoppedOut, revealThreadPopout } from "../threadPopoutStore";
+import { buildThreadRouteParams, resolveThreadRouteTarget } from "../threadRoutes";
 
 function consume(event: KeyboardEvent): void {
   event.preventDefault();
@@ -32,6 +44,49 @@ function isImeComposing(event: KeyboardEvent): boolean {
 
 function isCommandPaletteShortcutEvent(event: KeyboardEvent): boolean {
   return isCommandPaletteMounted() && !isImeComposing(event);
+}
+
+export function openCaptainByThreadId(
+  router: AnyRouter,
+  threadId: ThreadId,
+  messages: M = mSource,
+  readThreads: typeof readVisibleThreadShells = readVisibleThreadShells,
+): boolean {
+  const searchable = filterSearchableThreads(readThreads());
+  const resolved = resolveCaptainShortcutTarget(searchable, threadId);
+  if (resolved.kind !== "captain") {
+    toastManager.add({
+      id: `captain-shortcut-unavailable:${threadId}`,
+      title: messages(msg("Captain not found")),
+      description:
+        resolved.kind === "unpromoted"
+          ? messages(msg`“${{ captain: resolved.thread.title }}” is no longer a captain.`)
+          : messages(msg("This captain is archived, deleted, or on a disconnected machine.")),
+      timeout: 3000,
+    });
+    return false;
+  }
+  const thread = resolved.thread;
+  const threadRef = scopeThreadRef(thread.environmentId, thread.id);
+  if (isThreadPoppedOut(threadRef)) {
+    revealThreadPopout(threadRef);
+    return true;
+  }
+  markThreadSwitchIntent("shortcut", scopedThreadKey(threadRef));
+  recordThreadVisit(
+    {
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+      projectId: thread.projectId,
+      title: thread.title,
+    },
+    { refreshTimestamp: true },
+  );
+  void router.navigate({
+    to: "/$environmentId/$threadId",
+    params: buildThreadRouteParams(threadRef),
+  });
+  return true;
 }
 
 const toggleOverlay =
@@ -58,9 +113,13 @@ const toggleOverlay =
  */
 export function installCommandPaletteCommands(
   router: AnyRouter,
-  options: Pick<CommandScopeOptions, "keybindings"> & { messages?: M } = {},
+  options: Pick<CommandScopeOptions, "keybindings"> & {
+    messages?: M;
+    readThreads?: typeof readVisibleThreadShells;
+  } = {},
 ): () => void {
   const m = options.messages ?? mSource;
+  const readThreads = options.readThreads ?? readVisibleThreadShells;
   const readRouteTarget = () => resolveThreadRouteTarget(router.state.matches.at(-1)?.params ?? {});
 
   // A child search (files, contents) goes back to the palette on Escape before
@@ -139,6 +198,19 @@ export function installCommandPaletteCommands(
     {
       ...options,
       when: isCommandPaletteShortcutEvent,
+      dynamicCommand: {
+        match: isCaptainOpenKeybindingCommand,
+        handle: (command, event) => {
+          const threadId = captainThreadIdFromCommand(command);
+          if (threadId === null) return false;
+          consume(event);
+          if (event.repeat) return;
+          dispatchCommandPalette({ _tag: "SetOpen", open: false });
+          closeThreadHistoryMenu();
+          closeOpenModelPickers();
+          openCaptainByThreadId(router, threadId, m, readThreads);
+        },
+      },
       context: () => {
         const target = readRouteTarget();
         const threadRef = target?.kind === "server" ? target.threadRef : null;

@@ -17,7 +17,7 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "@tanstack/react-router";
 import * as Atom from "effect/reactivity/Atom";
-import { MessageSquareIcon } from "lucide-react";
+import { MessageSquareIcon, ShipWheelIcon } from "lucide-react";
 import { createContext, use, useState } from "react";
 import { useGT, useMessages } from "gt-react";
 
@@ -177,6 +177,12 @@ function useThreadActionItems(input: {
       ...(activeThread ? { activeThread } : {}),
       projectByKey,
       icon: <MessageSquareIcon className={ITEM_ICON_CLASS} />,
+      iconForThread: (thread) =>
+        thread.captain ? (
+          <ShipWheelIcon className={ITEM_ICON_CLASS} />
+        ) : (
+          <MessageSquareIcon className={ITEM_ICON_CLASS} />
+        ),
       renderLeadingContent: (thread) => <ThreadRowLeadingStatus thread={thread} />,
       renderTrailingContent: (thread) => (
         <>

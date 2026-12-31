@@ -186,6 +186,10 @@ import {
 import {
   IDLE_KEYBINDING_REBIND_STATE,
   cancelKeybindingRebind,
+  captainThreadIdFromCommand,
+  compareCaptainsForPalette,
+  isCaptainOpenKeybindingCommand,
+  keybindingOpsIncludeCaptainCommand,
   receiveCapturedShortcut,
   resetCurrentRebindTarget,
   resolveConflictWithRebind,
@@ -291,7 +295,12 @@ import {
   CommandPaletteKeybindingRebindPanel,
   CommandPaletteRebindFooterHint,
 } from "./CommandPaletteKeybindingRebind";
-import { commandLabel } from "./settings/KeybindingsSettings.logic";
+import { openCaptainByThreadId } from "../shortcuts/commandPaletteCommands";
+import {
+  type CaptainKeybindingEntry,
+  type CaptainKeybindingLookup,
+  commandLabel,
+} from "./settings/KeybindingsSettings.logic";
 import {
   selectCommandPaletteClientSettings,
   useEnvironmentLookups,
@@ -1363,12 +1372,45 @@ function OpenCommandPaletteDialog(props: {
       threadSearchQuery.length > 0 && interactedSearchQuery === threadSearchQuery,
   });
   // Recent means used recently: written in or opened, whichever is later. The
-  // open thread would always lead that list, so it is left out.
+  // open thread would always lead that list, so it is left out. Captains live
+  // in their own top section (including the active captain so Cmd+K -> Cmd+K
+  // can map or change its shortcut directly).
   const activeThreadValue = activeThread
     ? `thread:${activeThread.environmentId}:${activeThread.id}`
     : null;
+  const captainItems = allThreadItems
+    .filter((item) => item.captainKind !== undefined)
+    .toSorted((left, right) =>
+      compareCaptainsForPalette(
+        {
+          captainKind: left.captainKind,
+          title: left.searchTitle ?? (typeof left.title === "string" ? left.title : undefined),
+          threadSearch: left.threadSearch,
+        },
+        {
+          captainKind: right.captainKind,
+          title: right.searchTitle ?? (typeof right.title === "string" ? right.title : undefined),
+          threadSearch: right.threadSearch,
+        },
+      ),
+    );
+  const captainLookupMap = new Map<string, CaptainKeybindingEntry>();
+  for (const item of allThreadItems) {
+    if (!item.threadRef) continue;
+    const title = item.searchTitle ?? (typeof item.title === "string" ? item.title : "");
+    const isCaptain = item.captainKind !== undefined;
+    if (isCaptain || !captainLookupMap.has(item.threadRef.threadId)) {
+      captainLookupMap.set(item.threadRef.threadId, {
+        id: item.threadRef.threadId,
+        title,
+        captainKind: item.captainKind,
+        isCaptain,
+      });
+    }
+  }
+  const captainLookup: CaptainKeybindingLookup = captainLookupMap;
   const recentThreadItems = allThreadItems
-    .filter((item) => item.value !== activeThreadValue)
+    .filter((item) => item.value !== activeThreadValue && item.captainKind === undefined)
     .toSorted(
       (left, right) =>
         (right.threadSearch ? threadRecentUse(right.threadSearch) : 0) -
@@ -2699,7 +2741,7 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
+  const rootGroups = buildRootGroups({ captainItems, actionItems, recentThreadItems }, messages);
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
   const activeGroups =
@@ -3748,11 +3790,22 @@ function OpenCommandPaletteDialog(props: {
       showRebindNotice(gt`This connection can view keybindings but cannot change them.`);
       return false;
     }
+    const includesCaptain = keybindingOpsIncludeCaptainCommand(ops);
+    const captainTargets = writableTargets.filter(
+      (target) => target.serverConfig?.captainKeybindings === true,
+    );
+    if (includesCaptain && captainTargets.length === 0) {
+      showRebindNotice(gt`Update server to map captain shortcuts.`);
+      return false;
+    }
     setIsSavingRebind(true);
     let failedError: unknown = null;
     for (const op of ops) {
+      const opTargets = isCaptainOpenKeybindingCommand(op.input.command)
+        ? captainTargets
+        : writableTargets;
       const results = await Promise.all(
-        writableTargets.map((target) =>
+        opTargets.map((target) =>
           op.kind === "upsert"
             ? upsertKeybinding({ environmentId: target.environmentId, input: op.input })
             : removeKeybinding({ environmentId: target.environmentId, input: op.input }),
@@ -3791,12 +3844,12 @@ function OpenCommandPaletteDialog(props: {
   const startRebindHighlightedItem = useStableCallback(() => {
     if (rebindState.phase !== "idle") return;
     if (isSpecialFlow) {
-      showRebindNotice(gt`Select a command to change its shortcut.`);
+      showRebindNotice(gt`Select a command or captain to change its shortcut.`);
       return;
     }
     const highlightedItem = findActiveItem(highlight.getState().value);
     if (!isRebindableCommandPaletteItem(highlightedItem)) {
-      showRebindNotice(gt`Select a command to change its shortcut.`);
+      showRebindNotice(gt`Select a command or captain to change its shortcut.`);
       return;
     }
     if (!canWriteKeybindings) {
@@ -3805,10 +3858,12 @@ function OpenCommandPaletteDialog(props: {
     }
     setRebindNotice(null);
     const title =
-      highlightedItem.searchTitle ??
-      (typeof highlightedItem.title === "string"
-        ? highlightedItem.title
-        : commandLabel(highlightedItem.shortcutCommand, messages));
+      highlightedItem.captainKind !== undefined
+        ? commandLabel(highlightedItem.shortcutCommand, messages, captainLookup)
+        : (highlightedItem.searchTitle ??
+          (typeof highlightedItem.title === "string"
+            ? highlightedItem.title
+            : commandLabel(highlightedItem.shortcutCommand, messages, captainLookup)));
     setRebindState(
       startKeybindingCapture(keybindings, {
         command: highlightedItem.shortcutCommand,
@@ -3957,6 +4012,22 @@ function OpenCommandPaletteDialog(props: {
       event.stopPropagation();
       if (!event.repeat) {
         startRebindHighlightedItem();
+      }
+      return;
+    }
+    const captainThreadId = command ? captainThreadIdFromCommand(command) : null;
+    if (
+      captainThreadId !== null &&
+      !isSpecialFlow &&
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229
+    ) {
+      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) {
+        setOpen(false);
+        openCaptainByThreadId(router, captainThreadId, messages);
       }
       return;
     }
@@ -4434,6 +4505,7 @@ function OpenCommandPaletteDialog(props: {
         state={rebindState}
         keybindings={keybindings}
         isSaving={isSavingRebind}
+        resolveCommandLabel={(cmd) => commandLabel(cmd, messages, captainLookup)}
         onCaptureKey={(key) => {
           const transition = receiveCapturedShortcut(rebindState, keybindings, {
             key,
@@ -4473,7 +4545,7 @@ function OpenCommandPaletteDialog(props: {
         }}
         onResolveWithRebind={() => {
           const transition = resolveConflictWithRebind(rebindState, keybindings, (cmd) =>
-            commandLabel(cmd, messages),
+            commandLabel(cmd, messages, captainLookup),
           );
           void (async () => {
             const saved = await applyKeybindingOps(

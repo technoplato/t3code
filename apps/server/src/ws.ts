@@ -2547,6 +2547,7 @@ export const layerServerConfigWsRpc = (options: {
           secretRequestReferences: true,
           pastedSecretFiles: true,
           pastedSecretReferences: true,
+          captainKeybindings: true,
           featureFlags: {
             secretProviders: featureFlags.secretProviders,
           },

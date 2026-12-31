@@ -9,6 +9,7 @@ private struct T3CustomShortcutBinding: Decodable {
   let alt: Bool
   let shift: Bool
   let mod: Bool
+  let title: String?
 }
 
 public final class T3KeyboardCommandsModule: Module {
@@ -58,6 +59,11 @@ public final class T3KeyboardCommandsView: ExpoView {
        window?.t3FirstResponder is UITextInput {
       return false
     }
+    if id.hasPrefix("captain.open."),
+       command.modifierFlags.isEmpty,
+       window?.t3FirstResponder is UITextInput {
+      return false
+    }
     if id == "previousMessage" || id == "nextMessage",
        t3ActiveTextInputHasNonEmptyText(window?.t3FirstResponder) {
       return false
@@ -76,7 +82,8 @@ public final class T3KeyboardCommandsView: ExpoView {
         || id == "exitFullscreenComposer"
         || id == "jumpToLastRead"
         || id == "returnToOrigin"
-        || id == "scrollToEnd",
+        || id == "scrollToEnd"
+        || id.hasPrefix("captain.open."),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {
       return false
@@ -150,6 +157,24 @@ public final class T3KeyboardCommandsView: ExpoView {
           title: "Open Thread \(index)"
         )
       }
+    }
+    let dynamicCaptainEntries = customBindings.values
+      .filter { $0.command.hasPrefix("captain.open.") && enabledCommands.contains($0.command) }
+      .sorted { $0.command < $1.command }
+    for entry in dynamicCaptainEntries {
+      guard let mappedInput = Self.uiKeyInput(for: entry.key) else { continue }
+      let title = entry.title.flatMap { $0.isEmpty ? nil : $0 } ?? "Open Captain"
+      let command = UIKeyCommand(
+        title: title,
+        image: nil,
+        action: #selector(handleKeyCommand(_:)),
+        input: mappedInput,
+        modifierFlags: Self.uiKeyModifiers(for: entry),
+        propertyList: entry.command
+      )
+      command.discoverabilityTitle = title
+      command.wantsPriorityOverSystemBehavior = true
+      commands.append(command)
     }
     return commands
   }

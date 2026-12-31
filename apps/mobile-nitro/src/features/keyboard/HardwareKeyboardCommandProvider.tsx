@@ -1,8 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import { buildMobileCustomShortcutOverrides } from "@t3tools/client-runtime/keybinding-rebind";
+import {
+  buildMobileCustomShortcutOverrides,
+  captainThreadIdFromCommand,
+  extractMobileCaptainShortcutCommands,
+  resolveCaptainShortcutTarget,
+} from "@t3tools/client-runtime/keybinding-rebind";
+import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
 import * as Atom from "effect/reactivity/Atom";
+import { msg } from "gt-i18n";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -12,6 +19,7 @@ import {
   canToggleActiveInspector,
   canToggleActiveSidebar,
   goBackInActiveStack,
+  openAppLink,
   openNewChatWithDraft,
   openTabDetail,
   toggleActiveInspector,
@@ -20,6 +28,7 @@ import {
 import { subscribeTabSplitLayout } from "../../navigation/splitView.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat } from "../../state/newChat.ts";
+import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
 import {
   copyText,
@@ -37,7 +46,6 @@ import {
 } from "./CommandPalette.tsx";
 import {
   dispatchHardwareKeyboardCommand,
-  getHardwareKeyboardCommandRegistrationVersion,
   getRegisteredHardwareKeyboardCommands,
   resolveHardwareEscapeCommandOverlap,
   subscribeToHardwareKeyboardCommandRegistrations,
@@ -60,10 +68,10 @@ export function HardwareKeyboardCommandProvider() {
   const activeThread = useAtomValue(
     activeThreadRef ? environmentThreadShells.threadShellAtom(activeThreadRef) : NO_THREAD,
   );
-  const registrationVersion = useSyncExternalStore(
+  const registeredCommands = useSyncExternalStore(
     subscribeToHardwareKeyboardCommandRegistrations,
-    getHardwareKeyboardCommandRegistrationVersion,
-    getHardwareKeyboardCommandRegistrationVersion,
+    getRegisteredHardwareKeyboardCommands,
+    getRegisteredHardwareKeyboardCommands,
   );
   const splitControlsKey = useSyncExternalStore(
     subscribeTabSplitLayout,
@@ -89,20 +97,38 @@ export function HardwareKeyboardCommandProvider() {
   );
 
   const presentationById = useAtomValue(environmentPresentations.presentationsAtom);
-  const customBindingsJson = useMemo(() => {
+  const customOverrides = useMemo(() => {
     const firstConfig = presentationById.values().next().value?.serverConfig;
     const merged = mergeWithDefaultKeybindings(firstConfig?.keybindings ?? []);
-    return JSON.stringify(buildMobileCustomShortcutOverrides(merged));
-  }, [presentationById]);
+    const visibleThreads = filterSearchableThreads(
+      appAtomRegistry.get(environmentThreadShells.visibleThreadShellsAtom),
+    );
+    return buildMobileCustomShortcutOverrides(merged, {
+      resolveCaptainTitle: (threadId) => {
+        const resolved = resolveCaptainShortcutTarget(visibleThreads, threadId);
+        return resolved.kind === "captain"
+          ? m(msg`Open captain: ${{ captain: resolved.thread.title }}`)
+          : undefined;
+      },
+    });
+  }, [m, presentationById]);
+  const captainCommands = useMemo(
+    () => extractMobileCaptainShortcutCommands(customOverrides),
+    [customOverrides],
+  );
+  const customBindingsJson = useMemo(() => JSON.stringify(customOverrides), [customOverrides]);
 
   const enabledCommands = useMemo((): ReadonlyArray<HardwareKeyboardCommand> => {
     if (paletteOpen) return PALETTE_HARDWARE_COMMANDS;
-    const commands = resolveHardwareEscapeCommandOverlap(getRegisteredHardwareKeyboardCommands());
+    const commands = resolveHardwareEscapeCommandOverlap(registeredCommands);
     commands.add("commandPalette");
     commands.add("newTask");
     // Gated natively behind UIApplication.shared.supportsMultipleScenes in HardwareKeyboardManager.swift
     // (Info.plist currently sets UIApplicationSupportsMultipleScenes = false).
     commands.add("newWindow");
+    for (const captainCommand of captainCommands) {
+      commands.add(captainCommand);
+    }
     if (
       activeRoute.name !== "Chats" &&
       activeRoute.name !== "OverflowChats" &&
@@ -113,8 +139,9 @@ export function HardwareKeyboardCommandProvider() {
       }
     }
     if (canGoBackInActiveStack()) commands.add("back");
-    if (canToggleActiveSidebar()) commands.add("toggleSidebar");
-    if (canToggleActiveInspector()) commands.add("toggleInspector");
+    const [canToggleSidebarFlag, canToggleInspectorFlag] = splitControlsKey.split(":");
+    if (canToggleSidebarFlag === "1") commands.add("toggleSidebar");
+    if (canToggleInspectorFlag === "1") commands.add("toggleInspector");
     if (activeThreadRef !== null) {
       commands.add("agents");
       commands.add("files");
@@ -123,8 +150,14 @@ export function HardwareKeyboardCommandProvider() {
       if (activeRoute.name !== "ThreadTerminal") commands.add("copyThreadReference");
     }
     return [...commands];
-    // oxlint-disable-next-line react/memo-dependencies -- registrationVersion and splitControlsKey invalidate external command/split snapshots.
-  }, [activeRoute.name, activeThreadRef, paletteOpen, registrationVersion, splitControlsKey]);
+  }, [
+    activeRoute.name,
+    activeThreadRef,
+    captainCommands,
+    paletteOpen,
+    registeredCommands,
+    splitControlsKey,
+  ]);
 
   const onCommand = useCallback(
     (command: HardwareKeyboardCommand) => {
@@ -138,6 +171,33 @@ export function HardwareKeyboardCommandProvider() {
         return;
       }
       if (dispatchHardwareKeyboardCommand(command)) return;
+
+      const captainThreadId = captainThreadIdFromCommand(command);
+      if (captainThreadId !== null) {
+        const visibleThreads = filterSearchableThreads(
+          appAtomRegistry.get(environmentThreadShells.visibleThreadShellsAtom),
+        );
+        const resolved = resolveCaptainShortcutTarget(visibleThreads, captainThreadId);
+        if (resolved.kind !== "captain") {
+          showToast({
+            message:
+              resolved.kind === "unpromoted"
+                ? m(msg`“${{ captain: resolved.thread.title }}” is no longer a captain.`)
+                : m(msg("This captain is archived, deleted, or on a disconnected machine.")),
+            actionTitle: "",
+            onAction: () => {},
+            onDismiss: () => {},
+          });
+          setTimeout(() => hideToast(), 3_000);
+          return;
+        }
+        openAppLink({
+          kind: "thread",
+          environmentId: resolved.thread.environmentId,
+          threadId: resolved.thread.id,
+        });
+        return;
+      }
 
       if (command === "copyThreadReference") {
         if (copyTarget === null) return;
@@ -184,7 +244,7 @@ export function HardwareKeyboardCommandProvider() {
         openTabDetail("Chats", "ThreadReview", activeThreadRef);
       }
     },
-    [activeRoute.name, activeThreadRef, copyTarget],
+    [activeRoute.name, activeThreadRef, copyTarget, m],
   );
 
   useEffect(() => {

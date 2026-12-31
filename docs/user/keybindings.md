@@ -1,6 +1,6 @@
 # Keybindings
 
-Customize keyboard shortcuts in **Settings → Keybindings** on web and desktop, or press `mod+k` again while any bindable command is highlighted inside the Command Palette to rebind it in place (with conflict resolution). That page lists every available command ID and default binding.
+Customize keyboard shortcuts in **Settings → Keybindings** on web and desktop, or press `mod+k` again while any bindable command or captain is highlighted inside the Command Palette to rebind it in place (with conflict resolution). That page lists every available command ID, active captain, and default binding.
 
 To free a default shortcut, choose **Unassign** from its row menu (**Reset to default** restores it), or choose **Remove shortcut** inside the Command Palette rebind prompt.
 
@@ -61,7 +61,7 @@ New default bindings are added on startup without overwriting customized command
 
 ### Rule shape and key syntax
 
-Each rule requires `key` and `command`, plus an optional `when` condition. Project scripts use `script.{id}.run` (e.g. `script.test.run`).
+Each rule requires `key` and `command`, plus an optional `when` condition. Project scripts use `script.{id}.run` (e.g. `script.test.run`), and captain shortcuts use `captain.open.{threadId}`.
 
 Join modifiers and keys with `+` (`mod`, `cmd`/`meta`, `ctrl`/`control`, `alt`/`option`, `shift`).
 

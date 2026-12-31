@@ -171,6 +171,16 @@ class T3KeyboardCommandsView(
         if (command in NON_EMPTY_TEXT_GUARDED_COMMANDS && activeEditTextHasNonEmptyText()) {
           return null
         }
+        if (
+          command.startsWith("captain.open.") &&
+          !binding.mod &&
+          !binding.meta &&
+          !binding.ctrl &&
+          !binding.alt &&
+          appContext.currentActivity?.currentFocus is EditText
+        ) {
+          return null
+        }
         return command
       }
     }

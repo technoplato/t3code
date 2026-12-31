@@ -9,6 +9,9 @@ import {
   IDLE_KEYBINDING_REBIND_STATE,
   buildMobileCustomShortcutOverrides,
   cancelKeybindingRebind,
+  captainOpenCommandForThreadId,
+  captainThreadIdFromCommand,
+  extractMobileCaptainShortcutCommands,
   findConflictingBindings,
   mobilePaletteKeyToKeybindingCommand,
   mobileShortcutLabelForPaletteItem,
@@ -433,5 +436,93 @@ describe("mobile keybinding mapping helpers", () => {
     ]);
     expect(mobileShortcutLabelForPaletteItem("newWindow", customized, true)).toBe("⌥⌘W");
     expect(mobileShortcutLabelForPaletteItem("toggleSidebar", customized, true)).toBeNull();
+  });
+
+  it("rebinds, unbinds cleanly without tombstones, and exports mobile overrides for captain shortcuts", () => {
+    const mcpId = "mcp:launch:86d111ff589903f4107f4877f2d96eec6c43a3544d57d29834fad3c2fff35529";
+    const captainCmd = captainOpenCommandForThreadId(mcpId)!;
+    expect(captainCmd).toBe(`captain.open.${mcpId}`);
+    expect(captainThreadIdFromCommand(captainCmd)).toBe(mcpId);
+    expect(mobilePaletteKeyToKeybindingCommand(captainCmd)).toBe(captainCmd);
+
+    const defaults = compileResolvedKeybindingsConfig(DEFAULT_KEYBINDINGS);
+    const capturing = startKeybindingCapture(defaults, {
+      command: captainCmd,
+      title: "Open captain: Captain T3",
+    });
+
+    // Bare unmodified key gets !terminalFocus && !editableFocus so typing is never hijacked.
+    const bareAssigned = receiveCapturedShortcut(capturing, defaults, {
+      key: "g",
+      platform: "MacIntel",
+    });
+    expect(bareAssigned.ops).toEqual([
+      {
+        kind: "upsert",
+        input: {
+          command: captainCmd,
+          key: "g",
+          when: "!terminalFocus && !editableFocus",
+        },
+      },
+    ]);
+
+    // Modified chord gets !terminalFocus and detects conflicts against existing commands.
+    const collided = receiveCapturedShortcut(capturing, defaults, {
+      key: "mod+u",
+      platform: "MacIntel",
+    });
+    expect(collided.state.phase).toBe("resolvingConflict");
+    if (collided.state.phase !== "resolvingConflict") return;
+    expect(collided.state.conflicts.map((entry) => entry.command)).toEqual(["usage.open"]);
+    const resolved = resolveConflictWithRemove(collided.state, defaults);
+    expect(resolved.ops.at(-1)).toEqual({
+      kind: "upsert",
+      input: {
+        command: captainCmd,
+        key: "mod+u",
+        when: "!terminalFocus",
+      },
+    });
+
+    // Unbinding a captain rule removes it cleanly without leaving a tombstone.
+    const withCaptains = mergeWithDefaultKeybindings(
+      compileResolvedKeybindingsConfig([
+        { key: "mod+shift+1", command: captainCmd, when: "!terminalFocus" },
+        {
+          key: "mod+shift+2",
+          command: "captain.open.d9805f8b-3d92-469b-9e84-44ebf89b8cb4",
+          when: "isDesktop",
+        },
+      ]),
+    );
+    const rule = withCaptains.find((entry) => entry.command === captainCmd)!;
+    expect(planUnbindKeybinding(withCaptains, rule)).toEqual({
+      kind: "remove",
+      input: {
+        command: captainCmd,
+        key: "mod+shift+1",
+        when: "!terminalFocus",
+      },
+    });
+
+    // Mobile overrides include mobile-compatible captain bindings with titles and exclude isDesktop-only rules.
+    const overrides = buildMobileCustomShortcutOverrides(withCaptains, {
+      resolveCaptainTitle: (id) => (id === mcpId ? "Open captain: Captain T3" : undefined),
+    });
+    expect(overrides).toEqual([
+      {
+        command: captainCmd,
+        key: "1",
+        meta: false,
+        ctrl: false,
+        alt: false,
+        shift: true,
+        mod: true,
+        title: "Open captain: Captain T3",
+      },
+    ]);
+    expect(extractMobileCaptainShortcutCommands(overrides)).toEqual([captainCmd]);
+    expect(mobileShortcutLabelForPaletteItem(captainCmd, withCaptains, true)).toBe("⇧⌘1");
   });
 });

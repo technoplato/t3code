@@ -11,7 +11,9 @@ import type { MessageResolver } from "../../i18n/messages";
 import {
   buildKeybindingRows,
   buildWhenVariableOptions,
+  commandLabel,
   filterKeybindingRows,
+  groupKeybindingRows,
   keybindingConflictLabels,
   keybindingFromKeyboardEvent,
   parseWhenExpressionDraft,
@@ -391,5 +393,104 @@ describe("KeybindingsSettings.logic", () => {
         when: "",
       }),
     ).toEqual(["Chat: New Local"]);
+  });
+
+  it("groups captains in Settings, formats active/unpromoted/unavailable labels, and searches by captain name", () => {
+    const activeCaptainId =
+      "mcp:launch:86d111ff589903f4107f4877f2d96eec6c43a3544d57d29834fad3c2fff35529";
+    const unboundCaptainId = "d9805f8b-3d92-469b-9e84-44ebf89b8cb4";
+    const unpromotedId = "unpromoted-thread";
+    const unavailableId = "12345678-90ab-cdef-1234-567890abcdef";
+
+    const captainLookup = new Map([
+      [
+        activeCaptainId,
+        {
+          id: activeCaptainId as never,
+          title: "Captain T3",
+          captainKind: "project" as const,
+          isCaptain: true,
+        },
+      ],
+      [
+        unboundCaptainId,
+        {
+          id: unboundCaptainId as never,
+          title: "Chief Oversight",
+          captainKind: "chief" as const,
+          isCaptain: true,
+        },
+      ],
+      [unpromotedId, { id: unpromotedId as never, title: "Former Lead", isCaptain: false }],
+    ]);
+
+    const config = [
+      {
+        command: `captain.open.${activeCaptainId}`,
+        shortcut: {
+          key: "1",
+          modKey: true,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+        whenAst: { type: "not", node: { type: "identifier", name: "terminalFocus" } },
+      },
+      {
+        command: `captain.open.${unpromotedId}`,
+        shortcut: {
+          key: "2",
+          modKey: true,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+      },
+      {
+        command: `captain.open.${unavailableId}`,
+        shortcut: {
+          key: "3",
+          modKey: true,
+          metaKey: false,
+          ctrlKey: false,
+          altKey: false,
+          shiftKey: true,
+        },
+      },
+    ] as const satisfies ResolvedKeybindingsConfig;
+
+    expect(commandLabel(`captain.open.${activeCaptainId}`, undefined, captainLookup)).toBe(
+      "Open captain: Captain T3",
+    );
+    expect(commandLabel(`captain.open.${unpromotedId}`, undefined, captainLookup)).toBe(
+      "Open captain: Former Lead (no longer a captain)",
+    );
+    expect(commandLabel(`captain.open.${unavailableId}`, undefined, captainLookup)).toBe(
+      "Open captain: 12345678-90a… (unavailable)",
+    );
+
+    const rows = buildKeybindingRows(config, "MacIntel", "enter", undefined, captainLookup);
+    const groups = groupKeybindingRows(rows);
+    const captainsGroup = groups.find((group) => group.id === "captains");
+    expect(captainsGroup?.rows.map((row) => row.command)).toEqual([
+      `captain.open.${unboundCaptainId}`,
+      `captain.open.${activeCaptainId}`,
+      `captain.open.${unavailableId}`,
+      `captain.open.${unpromotedId}`,
+    ]);
+    const unboundRow = captainsGroup?.rows.find(
+      (row) => row.command === `captain.open.${unboundCaptainId}`,
+    );
+    expect(unboundRow).toMatchObject({
+      isUnassigned: true,
+      source: "Default",
+      defaultWhen: "!terminalFocus",
+      binding: null,
+    });
+
+    const filtered = filterKeybindingRows(rows, "Captain T3", undefined, "MacIntel", captainLookup);
+    expect(filtered.map((row) => row.command)).toEqual([`captain.open.${activeCaptainId}`]);
   });
 });

@@ -100,4 +100,28 @@ describe("filterCommandPaletteItems", () => {
       "snooze:tomorrow",
     ]);
   });
+
+  it("ranks captains strictly at the top for empty and search queries without duplicates", () => {
+    const withCaptains = [
+      ...items,
+      item("mac:cap-t3", "Captain Mobile", "thread", [], {
+        captainKind: "project",
+        threadSearch: { title: "Captain Mobile", activityAt: NOW, captainKind: "project" },
+      }),
+      item("mac:chief", "Chief Mobile", "thread", [], {
+        captainKind: "chief",
+        threadSearch: { title: "Chief Mobile", activityAt: NOW - 10_000, captainKind: "chief" },
+      }),
+    ];
+
+    expect(keys(filterCommandPaletteItems(withCaptains, "", [], NOW)).slice(0, 3)).toEqual([
+      "mac:chief",
+      "mac:cap-t3",
+      "new",
+    ]);
+    const searched = filterCommandPaletteItems(withCaptains, "mobile", ["mac:cap-t3"], NOW);
+    expect(keys(searched).slice(0, 2)).toEqual(["mac:chief", "mac:cap-t3"]);
+    expect(new Set(keys(searched)).size).toBe(searched.length);
+    expect(filterCommandPaletteItems(withCaptains, ">mobile", [], NOW)).toEqual([]);
+  });
 });

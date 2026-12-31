@@ -680,4 +680,47 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       assert.equal(persistedRaw, "{ not-json");
     }).pipe(Effect.provide(layerKeybindings())),
   );
+
+  it.effect(
+    "persists and cleanly removes captain.open.* keybindings including mcp:launch IDs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+        const keybindings = yield* Keybindings.Keybindings;
+        const mcpCaptainCommand =
+          "captain.open.mcp:launch:86d111ff589903f4107f4877f2d96eec6c43a3544d57d29834fad3c2fff35529" as const;
+
+        const saved = yield* keybindings.upsertKeybindingRule({
+          key: "mod+shift+1",
+          command: mcpCaptainCommand,
+          when: "!terminalFocus",
+        });
+        assert.equal(saved.issues.length, 0);
+        assert.equal(
+          saved.keybindings.some((rule) => rule.command === mcpCaptainCommand),
+          true,
+        );
+
+        const persistedAfterSave = JSON.parse(yield* fs.readFileString(keybindingsConfigPath));
+        assert.deepEqual(persistedAfterSave, [
+          {
+            key: "mod+shift+1",
+            command: mcpCaptainCommand,
+            when: "!terminalFocus",
+          },
+        ]);
+
+        const removed = yield* keybindings.removeKeybindingRule({
+          key: "mod+shift+1",
+          command: mcpCaptainCommand,
+          when: "!terminalFocus",
+        });
+        assert.equal(
+          removed.keybindings.some((rule) => rule.command === mcpCaptainCommand),
+          false,
+        );
+        assert.deepEqual(JSON.parse(yield* fs.readFileString(keybindingsConfigPath)), []);
+      }).pipe(Effect.provide(layerKeybindings())),
+  );
 });

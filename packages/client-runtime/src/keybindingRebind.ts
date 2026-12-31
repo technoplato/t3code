@@ -1,4 +1,8 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  CAPTAIN_OPEN_COMMAND_PREFIX,
+  MAX_CAPTAIN_THREAD_ID_LENGTH,
+  type CaptainOpenKeybindingCommand,
   type KeybindingCommand,
   type KeybindingShortcut,
   type KeybindingWhenNode,
@@ -6,6 +10,7 @@ import {
   type ResolvedKeybindingsConfig,
   THREAD_JUMP_KEYBINDING_COMMANDS,
 } from "@t3tools/contracts/keybindings";
+import type { CaptainKind } from "@t3tools/contracts/orchestrationV2";
 import type {
   ServerRemoveKeybindingInput,
   ServerUpsertKeybindingInput,
@@ -16,6 +21,102 @@ import {
   parseKeybindingShortcut,
   parseKeybindingWhenExpression,
 } from "@t3tools/shared/keybindings";
+import { threadRecentUse, type ThreadSearchSubject } from "@t3tools/shared/paletteSearch";
+
+export const DEFAULT_CAPTAIN_KEYBINDING_WHEN = "!terminalFocus" as const;
+export const DEFAULT_UNMODIFIED_CAPTAIN_KEYBINDING_WHEN =
+  "!terminalFocus && !editableFocus" as const;
+
+const CAPTAIN_THREAD_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:_-]*$/;
+
+export function captainOpenCommandForThreadId(
+  threadId: string,
+): CaptainOpenKeybindingCommand | null {
+  if (
+    threadId.length === 0 ||
+    threadId.length > MAX_CAPTAIN_THREAD_ID_LENGTH ||
+    !CAPTAIN_THREAD_ID_PATTERN.test(threadId)
+  ) {
+    return null;
+  }
+  return `${CAPTAIN_OPEN_COMMAND_PREFIX}${threadId}` as CaptainOpenKeybindingCommand;
+}
+
+export function captainThreadIdFromCommand(command: string): ThreadId | null {
+  if (!command.startsWith(CAPTAIN_OPEN_COMMAND_PREFIX)) return null;
+  const suffix = command.slice(CAPTAIN_OPEN_COMMAND_PREFIX.length);
+  if (
+    suffix.length === 0 ||
+    suffix.length > MAX_CAPTAIN_THREAD_ID_LENGTH ||
+    !CAPTAIN_THREAD_ID_PATTERN.test(suffix)
+  ) {
+    return null;
+  }
+  return ThreadId.make(suffix);
+}
+
+export function isCaptainOpenKeybindingCommand(
+  command: string,
+): command is CaptainOpenKeybindingCommand {
+  return captainThreadIdFromCommand(command) !== null;
+}
+
+export function defaultCaptainWhenForKey(key: string): string {
+  const shortcut = parseKeybindingShortcut(key);
+  if (shortcut && !shortcut.modKey && !shortcut.metaKey && !shortcut.ctrlKey && !shortcut.altKey) {
+    return DEFAULT_UNMODIFIED_CAPTAIN_KEYBINDING_WHEN;
+  }
+  return DEFAULT_CAPTAIN_KEYBINDING_WHEN;
+}
+
+export function keybindingOpsIncludeCaptainCommand(
+  ops: ReadonlyArray<KeybindingMutationOp>,
+): boolean {
+  return ops.some((op) => isCaptainOpenKeybindingCommand(op.input.command));
+}
+
+export interface PaletteCaptainSortable {
+  readonly captainKind?: CaptainKind | undefined;
+  readonly title?: string | undefined;
+  readonly threadSearch?: Pick<ThreadSearchSubject, "activityAt" | "opens" | "settled"> | undefined;
+}
+
+/** Empty-query captain order shared by web and mobile: chief, active, recency, title. */
+export function compareCaptainsForPalette(
+  left: PaletteCaptainSortable,
+  right: PaletteCaptainSortable,
+): number {
+  const chiefDelta = Number(right.captainKind === "chief") - Number(left.captainKind === "chief");
+  if (chiefDelta !== 0) return chiefDelta;
+  const settledDelta =
+    Number(left.threadSearch?.settled === true) - Number(right.threadSearch?.settled === true);
+  if (settledDelta !== 0) return settledDelta;
+  const recencyDelta =
+    (right.threadSearch ? threadRecentUse(right.threadSearch) : 0) -
+    (left.threadSearch ? threadRecentUse(left.threadSearch) : 0);
+  if (recencyDelta !== 0) return recencyDelta;
+  return (left.title ?? "").localeCompare(right.title ?? "");
+}
+
+export type CaptainShortcutTarget<T> =
+  | { readonly kind: "captain"; readonly thread: T }
+  | { readonly kind: "unpromoted"; readonly thread: T }
+  | { readonly kind: "unavailable" };
+
+/** Resolves a `captain.open.<threadId>` target across all connected visible thread shells. */
+export function resolveCaptainShortcutTarget<
+  T extends { readonly id: string; readonly captain?: unknown | null },
+>(threads: ReadonlyArray<T>, threadId: ThreadId): CaptainShortcutTarget<T> {
+  const activeCaptain = threads.find((thread) => thread.id === threadId && thread.captain != null);
+  if (activeCaptain) {
+    return { kind: "captain", thread: activeCaptain };
+  }
+  const existingThread = threads.find((thread) => thread.id === threadId);
+  if (existingThread) {
+    return { kind: "unpromoted", thread: existingThread };
+  }
+  return { kind: "unavailable" };
+}
 
 export type KeybindingMutationOp =
   | { readonly kind: "upsert"; readonly input: ServerUpsertKeybindingInput }
@@ -320,6 +421,7 @@ function resolveEffectiveWhenForAssign(
   keybindings: ResolvedKeybindingsConfig,
   input: {
     readonly command: KeybindingCommand;
+    readonly key?: string | undefined;
     readonly when?: string | undefined;
     readonly replace?: ResolvedKeybindingRule | null | undefined;
   },
@@ -341,7 +443,14 @@ function resolveEffectiveWhenForAssign(
     (replaceRule ? defaultKeyForRule(input.command, replaceRule) : null) ??
     defaultRulesForCommand(input.command)[0] ??
     null;
-  if (!defaultRule) return undefined;
+  if (!defaultRule) {
+    if (isCaptainOpenKeybindingCommand(input.command)) {
+      return input.key !== undefined
+        ? defaultCaptainWhenForKey(input.key)
+        : DEFAULT_CAPTAIN_KEYBINDING_WHEN;
+    }
+    return undefined;
+  }
   const defaultWhen = whenNodeToExpressionString(defaultRule.whenAst);
   return defaultWhen.length > 0 ? defaultWhen : undefined;
 }
@@ -362,6 +471,7 @@ export function planAssignKeybinding(
         tombstoneRuleForCommand(keybindings, input.command));
   const resolvedWhen = resolveEffectiveWhenForAssign(keybindings, {
     command: input.command,
+    key: input.key,
     when: input.when,
     replace: replaceRule,
   });
@@ -421,6 +531,7 @@ export function findConflictingBindings(
   const effectiveWhen =
     resolveEffectiveWhenForAssign(keybindings, {
       command: input.command,
+      key: input.key,
       when: input.when,
       replace: input.replace,
     }) ?? "";
@@ -790,6 +901,9 @@ export function mobilePaletteKeyToKeybindingCommand(key: string): KeybindingComm
   if ((THREAD_JUMP_KEYBINDING_COMMANDS as ReadonlyArray<string>).includes(key)) {
     return key as KeybindingCommand;
   }
+  if (isCaptainOpenKeybindingCommand(key)) {
+    return key;
+  }
   return null;
 }
 
@@ -801,6 +915,7 @@ export interface MobileNativeShortcutBinding {
   readonly alt: boolean;
   readonly shift: boolean;
   readonly mod: boolean;
+  readonly title?: string;
 }
 
 const MOBILE_HARDWARE_TO_CANONICAL: ReadonlyArray<
@@ -827,13 +942,19 @@ const MOBILE_HARDWARE_TO_CANONICAL: ReadonlyArray<
   ...THREAD_JUMP_KEYBINDING_COMMANDS.map((cmd) => [cmd, cmd] as const),
 ];
 
+const MOBILE_COMPATIBLE_WHEN = "!isDesktop && !isWeb && !terminalFocus && !previewFocus";
+
 /**
  * Produces custom native shortcut overrides for iOS/Android hardware keyboard modules.
  * Only commands customized away from defaults (or explicitly unassigned via tombstone) are
  * emitted as overrides (`key: ""` means disabled), preserving mobile's native defaults otherwise.
+ * Also emits active mobile-compatible `captain.open.*` dynamic bindings.
  */
 export function buildMobileCustomShortcutOverrides(
   keybindings: ResolvedKeybindingsConfig,
+  options?: {
+    readonly resolveCaptainTitle?: (threadId: ThreadId) => string | undefined;
+  },
 ): ReadonlyArray<MobileNativeShortcutBinding> {
   const overrides: MobileNativeShortcutBinding[] = [];
   for (const [hardwareCommand, canonical] of MOBILE_HARDWARE_TO_CANONICAL) {
@@ -861,7 +982,43 @@ export function buildMobileCustomShortcutOverrides(
       mod: active.shortcut.modKey,
     });
   }
+  const captainOverrides: MobileNativeShortcutBinding[] = [];
+  const seenCaptainCommands = new Set<CaptainOpenKeybindingCommand>();
+  for (let index = keybindings.length - 1; index >= 0; index -= 1) {
+    const rule = keybindings[index];
+    if (!rule || isTombstoneKeybindingRule(rule)) continue;
+    const threadId = captainThreadIdFromCommand(rule.command);
+    if (threadId === null) continue;
+    const captainCommand = rule.command as CaptainOpenKeybindingCommand;
+    if (seenCaptainCommands.has(captainCommand)) continue;
+    const whenExpr = whenNodeToExpressionString(rule.whenAst);
+    if (whenExpr.length > 0 && !whenClausesOverlap(whenExpr, MOBILE_COMPATIBLE_WHEN)) {
+      continue;
+    }
+    seenCaptainCommands.add(captainCommand);
+    const title = options?.resolveCaptainTitle?.(threadId);
+    captainOverrides.push({
+      command: captainCommand,
+      key: rule.shortcut.key,
+      meta: rule.shortcut.metaKey,
+      ctrl: rule.shortcut.ctrlKey,
+      alt: rule.shortcut.altKey,
+      shift: rule.shortcut.shiftKey,
+      mod: rule.shortcut.modKey,
+      ...(title ? { title } : {}),
+    });
+  }
+  captainOverrides.sort((left, right) => left.command.localeCompare(right.command));
+  overrides.push(...captainOverrides);
   return overrides;
+}
+
+export function extractMobileCaptainShortcutCommands(
+  overrides: ReadonlyArray<MobileNativeShortcutBinding>,
+): ReadonlyArray<CaptainOpenKeybindingCommand> {
+  return overrides.flatMap((entry) =>
+    entry.key.length > 0 && isCaptainOpenKeybindingCommand(entry.command) ? [entry.command] : [],
+  );
 }
 
 const MOBILE_NATIVE_DEFAULT_SHORTCUTS: Readonly<Record<string, string>> = {

@@ -6,6 +6,7 @@ import { makeThreadFixture } from "../test-fixtures";
 import {
   buildNestedSearchItems,
   buildProjectActionItems,
+  buildRootGroups,
   buildThreadActionItems,
   enumerateCommandPaletteItems,
   filterCommandPaletteGroups,
@@ -762,5 +763,93 @@ describe("command palette search return", () => {
     state = reduceCommandPaletteSearchState(state, { type: "back" });
     expect(state.query).toBe(">new thread");
     expect(state.views).toHaveLength(0);
+  });
+});
+
+describe("command palette captain ranking and rebindability", () => {
+  it("places Captains at the top of empty-query and search results without duplicates and makes captains rebindable", () => {
+    const captainId = ThreadId.make(
+      "mcp:launch:86d111ff589903f4107f4877f2d96eec6c43a3544d57d29834fad3c2fff35529",
+    );
+    const chiefId = ThreadId.make("d9805f8b-3d92-469b-9e84-44ebf89b8cb4");
+    const regularId = ThreadId.make("regular-t3");
+
+    const threadItems = buildThreadActionItems({
+      threads: [
+        makeThread({
+          id: captainId,
+          title: "Captain T3",
+          captain: { promotedAt: "2026-12-30T00:00:00.000Z", kind: "project" },
+        }),
+        makeThread({
+          id: chiefId,
+          title: "Chief T3",
+          captain: { promotedAt: "2026-12-29T00:00:00.000Z", kind: "chief" },
+        }),
+        makeThread({
+          id: regularId,
+          title: "t3",
+        }),
+      ],
+      activeThread: { environmentId: LOCAL_ENVIRONMENT_ID, id: captainId },
+      projectByKey: new Map(),
+      icon: null,
+      runThread: async () => undefined,
+    });
+
+    const captainItems = threadItems.filter((item) => item.captainKind !== undefined);
+    const regularItems = threadItems.filter((item) => item.captainKind === undefined);
+    expect(captainItems.every((item) => isRebindableCommandPaletteItem(item))).toBe(true);
+    expect(regularItems.every((item) => !isRebindableCommandPaletteItem(item))).toBe(true);
+
+    const actions = [
+      {
+        kind: "action" as const,
+        value: "action:t3",
+        searchTerms: ["t3"],
+        title: "t3",
+        icon: null,
+        run: async () => undefined,
+      },
+    ];
+    const rootGroups = buildRootGroups({
+      captainItems,
+      actionItems: actions,
+      recentThreadItems: regularItems,
+    });
+    expect(rootGroups.map((group) => group.value)).toEqual([
+      "captains",
+      "actions",
+      "recent-threads",
+    ]);
+
+    // Non-empty query puts matching captains strictly first above exact-name actions, threads, and message matches.
+    const searched = filterCommandPaletteGroups({
+      activeGroups: rootGroups,
+      query: "t3",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: threadItems,
+      threadMessageItems: [
+        {
+          ...captainItems[0]!,
+          threadContentMatch: { source: "user", snippet: "t3", query: "t3", quality: 1.25 },
+        },
+      ],
+    });
+    expect(searched[0]?.value).toBe("captains-search");
+    expect(searched[0]?.items.map((item) => item.title)).toEqual(["Chief T3", "Captain T3"]);
+    const allValues = searched.flatMap((group) => group.items.map((item) => item.value));
+    expect(new Set(allValues).size).toBe(allValues.length);
+
+    // Actions-only mode (>) excludes captains.
+    const actionsOnly = filterCommandPaletteGroups({
+      activeGroups: rootGroups,
+      query: ">t3",
+      isInSubmenu: false,
+      projectSearchItems: [],
+      threadSearchItems: threadItems,
+    });
+    expect(actionsOnly.map((group) => group.value)).toEqual(["actions"]);
   });
 });

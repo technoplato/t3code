@@ -45,7 +45,12 @@ import {
   omitUnsetWhenConditions,
   unsetWhenCondition,
 } from "@t3tools/client-runtime/keybinding-when";
-import { planUnbindKeybinding } from "@t3tools/client-runtime/keybinding-rebind";
+import {
+  defaultCaptainWhenForKey,
+  DEFAULT_CAPTAIN_KEYBINDING_WHEN,
+  isCaptainOpenKeybindingCommand,
+  planUnbindKeybinding,
+} from "@t3tools/client-runtime/keybinding-rebind";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -55,6 +60,7 @@ import { isElectron } from "../../env";
 import { useOpenInPreferredEditor } from "../../editorPreferences";
 import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { cn } from "../../lib/utils";
+import { usePaletteThreadShells } from "../../state/entities";
 import { serverEnvironment } from "../../state/server";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -86,11 +92,13 @@ import {
 import { Toggle } from "../ui/toggle";
 import { toastManager } from "../ui/toast";
 import {
+  buildCaptainKeybindingLookup,
   buildKeybindingRows,
   filterKeybindingRows,
   KEYBINDING_SOURCE_LABELS,
   buildKeybindingCommandOptions,
   buildWhenVariableOptions,
+  type CaptainKeybindingLookup,
   commandLabel,
   commandMatchesQuery,
   DEFAULT_WHEN_VARIABLE,
@@ -784,10 +792,12 @@ function useDesktopKeybindingCapture(isRecording: boolean) {
 function useKeybindingRowEditor({
   row,
   allRows,
+  captainLookup,
   onSave,
 }: {
   row: KeybindingRow;
   allRows: ReadonlyArray<KeybindingRow>;
+  captainLookup: CaptainKeybindingLookup;
   onSave: (input: ServerUpsertKeybindingInput) => void;
 }) {
   const m = useMessages();
@@ -806,17 +816,26 @@ function useKeybindingRowEditor({
     },
     navigator.platform,
     m,
+    captainLookup,
   );
 
   // Giving an unassigned row a shortcut brings back its default condition.
-  const setKeyDraft = (next: string, patch: Partial<KeybindingRowDraftState> = {}) =>
+  const setKeyDraft = (next: string, patch: Partial<KeybindingRowDraftState> = {}) => {
+    const shouldSeedDefaultWhen =
+      row.isUnassigned &&
+      (whenDraftExpression === "false" ||
+        (row.binding === null && whenDraftExpression === "" && row.defaultWhen.length > 0));
+    const seededWhen = isCaptainOpenKeybindingCommand(row.command)
+      ? defaultCaptainWhenForKey(next)
+      : row.defaultWhen;
     setDraft({
       ...patch,
       keyDraft: next,
-      ...(row.isUnassigned && whenDraftExpression === "false"
-        ? { whenDraft: parseKeybindingWhenExpression(row.defaultWhen) ?? undefined }
+      ...(shouldSeedDefaultWhen
+        ? { whenDraft: parseKeybindingWhenExpression(seededWhen) ?? undefined }
         : {}),
     });
+  };
 
   const save = () => {
     onSave({
@@ -834,11 +853,16 @@ function useKeybindingRowEditor({
     if (event.key === "Escape") event.stopPropagation();
     if (isBareEscape(event)) {
       const field = event.currentTarget;
+      const shouldResetSeededWhen =
+        row.isUnassigned &&
+        (whenDraftExpression === row.defaultWhen ||
+          (isCaptainOpenKeybindingCommand(row.command) &&
+            whenDraftExpression === defaultCaptainWhenForKey(keyDraft)));
       flushSync(() =>
         setDraft({
           keyDraft: row.key,
           isRecording: false,
-          ...(row.isUnassigned && whenDraftExpression === row.defaultWhen
+          ...(shouldResetSeededWhen
             ? { whenDraft: parseKeybindingWhenExpression(row.when) ?? undefined }
             : {}),
         }),
@@ -875,6 +899,7 @@ type KeybindingRowEditor = ReturnType<typeof useKeybindingRowEditor>;
 
 interface KeybindingRowActions {
   allRows: ReadonlyArray<KeybindingRow>;
+  captainLookup: CaptainKeybindingLookup;
   variables: ReadonlyArray<WhenVariableOption>;
   onSave: (input: ServerUpsertKeybindingInput) => void;
   onReset: (row: KeybindingRow) => void;
@@ -890,11 +915,13 @@ type KeybindingRowProps = KeybindingRowActions & {
 
 function KeybindingKeyControl({
   row,
+  captainLookup,
   editor,
   isSaving,
   pillClassName,
 }: {
   row: KeybindingRow;
+  captainLookup: CaptainKeybindingLookup;
   editor: KeybindingRowEditor;
   isSaving: boolean;
   pillClassName?: string | undefined;
@@ -913,6 +940,7 @@ function KeybindingKeyControl({
   const gt = useGT();
   const m = useMessages();
   const showPill = !isRecording && !isDirty;
+  const label = commandLabel(row.command, m, captainLookup);
 
   return (
     <>
@@ -930,7 +958,7 @@ function KeybindingKeyControl({
           ref={pillRef}
           type="button"
           onClick={() => setDraft({ isRecording: true })}
-          aria-label={gt`Edit shortcut for ${{ command: commandLabel(row.command, m) }}: ${{
+          aria-label={gt`Edit shortcut for ${{ command: label }}: ${{
             shortcut:
               row.isUnassigned || !row.binding
                 ? gt({ context: "keyboard shortcut with no key assigned" })`Unassigned`
@@ -953,7 +981,7 @@ function KeybindingKeyControl({
         <Input
           data-keybinding-capture=""
           autoFocus={isRecording}
-          aria-label={gt`Keybinding for ${{ command: commandLabel(row.command, m) }}`}
+          aria-label={gt`Keybinding for ${{ command: label }}`}
           value={isRecording ? "" : keyDraft}
           placeholder={isRecording ? gt`Press shortcut` : gt`Unassigned`}
           size="sm"
@@ -1021,12 +1049,14 @@ function WhenClauseControl({
 
 function KeybindingRowMenu({
   row,
+  captainLookup,
   isSaving,
   onReset,
   onUnassign,
   onRemove,
 }: {
   row: KeybindingRow;
+  captainLookup: CaptainKeybindingLookup;
   isSaving: boolean;
   onReset: (row: KeybindingRow) => void;
   onUnassign: (row: KeybindingRow) => void;
@@ -1037,7 +1067,7 @@ function KeybindingRowMenu({
   const canReset = row.source === "Custom" && row.defaultKey !== null;
   const canUnassign = row.source === "Default" && row.binding !== null;
   // Reset to default is the way back; removing would drop the default for good.
-  const canRemove = row.source !== "Default" && !row.isUnassigned;
+  const canRemove = row.source !== "Default" && (!row.isUnassigned || row.defaultKey === null);
   if (!canReset && !canUnassign && !canRemove) return null;
 
   return (
@@ -1049,7 +1079,7 @@ function KeybindingRowMenu({
             variant="ghost-muted"
             size="icon-sm"
             disabled={isSaving}
-            aria-label={gt`Actions for ${{ command: commandLabel(row.command, m) }}`}
+            aria-label={gt`Actions for ${{ command: commandLabel(row.command, m, captainLookup) }}`}
           />
         }
       >
@@ -1086,11 +1116,17 @@ function KeybindingSourceBadge({ source }: { source: KeybindingRow["source"] }) 
   );
 }
 
-function KeybindingRowTitle({ row }: { row: KeybindingRow }) {
+function KeybindingRowTitle({
+  row,
+  captainLookup,
+}: {
+  row: KeybindingRow;
+  captainLookup: CaptainKeybindingLookup;
+}) {
   const m = useMessages();
   return (
     <SharedTooltipTrigger render={<span className="flex items-center gap-2" />} label={row.command}>
-      {commandLabel(row.command, m)}
+      {commandLabel(row.command, m, captainLookup)}
       <KeybindingSourceBadge source={row.source} />
     </SharedTooltipTrigger>
   );
@@ -1098,10 +1134,12 @@ function KeybindingRowTitle({ row }: { row: KeybindingRow }) {
 
 function KeybindingRowWhen({
   row,
+  captainLookup,
   editor,
   variables,
 }: {
   row: KeybindingRow;
+  captainLookup: CaptainKeybindingLookup;
   editor: KeybindingRowEditor;
   variables: ReadonlyArray<WhenVariableOption>;
 }) {
@@ -1113,7 +1151,7 @@ function KeybindingRowWhen({
         {gt({ context: "heading for keybinding conditions" })`When`}
       </span>
       <WhenClauseControl
-        editLabel={gt`Edit when clause for ${{ command: commandLabel(row.command, m) }}`}
+        editLabel={gt`Edit when clause for ${{ command: commandLabel(row.command, m, captainLookup) }}`}
         expression={editor.whenDraftExpression}
         value={editor.whenDraft}
         variables={variables}
@@ -1126,6 +1164,7 @@ function KeybindingRowWhen({
 
 function KeybindingHoverRowMenu(props: {
   row: KeybindingRow;
+  captainLookup: CaptainKeybindingLookup;
   isSaving: boolean;
   onReset: (row: KeybindingRow) => void;
   onUnassign: (row: KeybindingRow) => void;
@@ -1139,20 +1178,35 @@ function KeybindingHoverRowMenu(props: {
 }
 
 const KeybindingSettingsRow = memo(function KeybindingSettingsRow(props: KeybindingRowProps) {
-  const { row, isSaving, anchorId, allRows, variables, onSave, onReset, onUnassign, onRemove } =
-    props;
-  const editor = useKeybindingRowEditor({ row, allRows, onSave });
+  const {
+    row,
+    isSaving,
+    anchorId,
+    allRows,
+    captainLookup,
+    variables,
+    onSave,
+    onReset,
+    onUnassign,
+    onRemove,
+  } = props;
+  const editor = useKeybindingRowEditor({ row, allRows, captainLookup, onSave });
 
   return (
     <SettingsRow
       id={anchorId}
       className="group/row rounded-none"
-      title={<KeybindingRowTitle row={row} />}
+      title={<KeybindingRowTitle row={row} captainLookup={captainLookup} />}
       description={
         row.isUnassigned && !editor.isDirty ? (
           <T>No keyboard shortcut assigned. Click Unassigned to set one.</T>
         ) : (
-          <KeybindingRowWhen row={row} editor={editor} variables={variables} />
+          <KeybindingRowWhen
+            row={row}
+            captainLookup={captainLookup}
+            editor={editor}
+            variables={variables}
+          />
         )
       }
       control={
@@ -1160,6 +1214,7 @@ const KeybindingSettingsRow = memo(function KeybindingSettingsRow(props: Keybind
           <KeybindingConflictWarning labels={editor.conflictLabels} />
           <KeybindingHoverRowMenu
             row={row}
+            captainLookup={captainLookup}
             isSaving={isSaving}
             onReset={onReset}
             onUnassign={onUnassign}
@@ -1167,6 +1222,7 @@ const KeybindingSettingsRow = memo(function KeybindingSettingsRow(props: Keybind
           />
           <KeybindingKeyControl
             row={row}
+            captainLookup={captainLookup}
             editor={editor}
             isSaving={isSaving}
             pillClassName="-mr-1.5"
@@ -1179,13 +1235,15 @@ const KeybindingSettingsRow = memo(function KeybindingSettingsRow(props: Keybind
 
 function useNewKeybindingDraft({
   allRows,
+  captainLookup,
   onSave,
 }: {
   allRows: ReadonlyArray<KeybindingRow>;
+  captainLookup: CaptainKeybindingLookup;
   onSave: (input: ServerUpsertKeybindingInput) => void;
 }) {
   const m = useMessages();
-  const [commandDraft, setCommandDraft] = useState<KeybindingCommand | "">("");
+  const [commandDraft, setCommandDraftState] = useState<KeybindingCommand | "">("");
   const [draft, setDraft] = useReducer(keybindingRowDraftReducer, {
     keyDraft: "",
     whenDraft: undefined,
@@ -1195,6 +1253,19 @@ function useNewKeybindingDraft({
   const { keyDraft, whenDraft, isRecording, isWhenDraftValid } = draft;
   useDesktopKeybindingCapture(isRecording);
   const whenDraftExpression = whenAstToExpression(omitUnsetWhenConditions(whenDraft));
+  const setCommandDraft = (nextCommand: KeybindingCommand | "") => {
+    setCommandDraftState(nextCommand);
+    if (
+      nextCommand !== "" &&
+      isCaptainOpenKeybindingCommand(nextCommand) &&
+      whenDraft === undefined
+    ) {
+      const defaultWhen = keyDraft
+        ? defaultCaptainWhenForKey(keyDraft)
+        : DEFAULT_CAPTAIN_KEYBINDING_WHEN;
+      setDraft({ whenDraft: parseKeybindingWhenExpression(defaultWhen) ?? undefined });
+    }
+  };
   const conflictLabels = keybindingConflictLabels(
     allRows,
     {
@@ -1204,8 +1275,9 @@ function useNewKeybindingDraft({
     },
     navigator.platform,
     m,
+    captainLookup,
   );
-  const commandLabelText = commandDraft ? commandLabel(commandDraft, m) : null;
+  const commandLabelText = commandDraft ? commandLabel(commandDraft, m, captainLookup) : null;
   const canSave = Boolean(commandDraft) && keyDraft.trim().length > 0 && isWhenDraftValid;
 
   const save = () => {
@@ -1231,7 +1303,17 @@ function useNewKeybindingDraft({
       layoutCharacter: true,
     });
     if (!next) return;
-    setDraft({ keyDraft: next, isRecording: false });
+    const updateCaptainWhen =
+      commandDraft !== "" &&
+      isCaptainOpenKeybindingCommand(commandDraft) &&
+      (whenDraftExpression === "" || whenDraftExpression === DEFAULT_CAPTAIN_KEYBINDING_WHEN);
+    setDraft({
+      keyDraft: next,
+      isRecording: false,
+      ...(updateCaptainWhen
+        ? { whenDraft: parseKeybindingWhenExpression(defaultCaptainWhenForKey(next)) ?? undefined }
+        : {}),
+    });
   };
 
   return {
@@ -1255,6 +1337,7 @@ type NewKeybindingDraft = ReturnType<typeof useNewKeybindingDraft>;
 interface NewKeybindingProps {
   commandOptions: ReadonlyArray<KeybindingCommandOption>;
   allRows: ReadonlyArray<KeybindingRow>;
+  captainLookup: CaptainKeybindingLookup;
   variables: ReadonlyArray<WhenVariableOption>;
   isSaving: boolean;
   onSave: (input: ServerUpsertKeybindingInput) => void;
@@ -1265,11 +1348,13 @@ function NewKeybindingCommandSelect({
   draft,
   commandOptions,
   allRows,
+  captainLookup,
   className,
 }: {
   draft: NewKeybindingDraft;
   commandOptions: ReadonlyArray<KeybindingCommandOption>;
   allRows: ReadonlyArray<KeybindingRow>;
+  captainLookup: CaptainKeybindingLookup;
   className?: string | undefined;
 }) {
   const gt = useGT();
@@ -1289,8 +1374,8 @@ function NewKeybindingCommandSelect({
     <Combobox
       items={commandOptions}
       defaultOpen
-      itemToStringLabel={(command) => commandLabel(command, m)}
-      filter={(command, query) => commandMatchesQuery(command, query, m)}
+      itemToStringLabel={(command) => commandLabel(command, m, captainLookup)}
+      filter={(command, query) => commandMatchesQuery(command, query, m, captainLookup)}
       autoHighlight
       value={draft.commandDraft || null}
       onValueChange={(value) => value && draft.setCommandDraft(value)}
@@ -1300,7 +1385,7 @@ function NewKeybindingCommandSelect({
         render={<SelectButton size="sm" />}
         className={className}
       >
-        {draft.commandDraft ? commandLabel(draft.commandDraft, m) : gt`Command`}
+        {draft.commandDraft ? commandLabel(draft.commandDraft, m, captainLookup) : gt`Command`}
       </ComboboxTrigger>
       <ComboboxPopup aria-label={gt`Command`} className="w-96">
         <ComboboxSearchInput
@@ -1315,7 +1400,7 @@ function NewKeybindingCommandSelect({
             return (
               <ComboboxItem key={command} value={command}>
                 <div className="flex min-w-0 flex-1 items-center justify-between gap-3">
-                  <span>{commandLabel(command, m)}</span>
+                  <span>{commandLabel(command, m, captainLookup)}</span>
                   {shortcuts && (
                     <span className="flex shrink-0 flex-col items-end gap-1">
                       {shortcuts.map((shortcut) => (
@@ -1423,8 +1508,8 @@ function NewKeybindingCancelIcon({
 }
 
 function NewKeybindingSettingsRow(props: NewKeybindingProps) {
-  const { commandOptions, allRows, variables, isSaving, onSave, onCancel } = props;
-  const draft = useNewKeybindingDraft({ allRows, onSave });
+  const { commandOptions, allRows, captainLookup, variables, isSaving, onSave, onCancel } = props;
+  const draft = useNewKeybindingDraft({ allRows, captainLookup, onSave });
   const gt = useGT();
 
   return (
@@ -1445,6 +1530,7 @@ function NewKeybindingSettingsRow(props: NewKeybindingProps) {
             draft={draft}
             commandOptions={commandOptions}
             allRows={allRows}
+            captainLookup={captainLookup}
             className="w-56"
           />
           <KeybindingConflictWarning labels={draft.conflictLabels} />
@@ -1533,12 +1619,15 @@ function keybindingAnchorIds(rows: ReturnType<typeof buildKeybindingRows>) {
 function useKeybindingCatalog() {
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;
+  const threads = usePaletteThreadShells();
   const m = useMessages();
+  const captainLookup = buildCaptainKeybindingLookup(threads);
   const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
   return {
     merged,
-    commandOptions: buildKeybindingCommandOptions(merged, m),
-    allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),
+    captainLookup,
+    commandOptions: buildKeybindingCommandOptions(merged, m, captainLookup),
+    allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m, captainLookup),
   };
 }
 
@@ -1586,8 +1675,13 @@ export function KeybindingsSettingsPanel() {
     if (searchTargetId.startsWith("keybinding-")) setQuery("");
   }
   const whenVariables = buildWhenVariableOptions();
-  const { merged: mergedKeybindings, commandOptions, allRows } = useKeybindingCatalog();
-  const rows = filterKeybindingRows(allRows, query, m);
+  const {
+    merged: mergedKeybindings,
+    captainLookup,
+    commandOptions,
+    allRows,
+  } = useKeybindingCatalog();
+  const rows = filterKeybindingRows(allRows, query, m, navigator.platform, captainLookup);
   const groups = groupKeybindingRows(rows);
   // Building every row takes a long frame, so the page opens at once and the list fills in
   // without blocking input. A search the user types renders the same way.
@@ -1626,6 +1720,18 @@ export function KeybindingsSettingsPanel() {
       )
     )
       return;
+    const isCaptain = isCaptainOpenKeybindingCommand(input.command);
+    const targets = isCaptain
+      ? connectedEnvironments.filter((target) => target.serverConfig?.captainKeybindings === true)
+      : connectedEnvironments;
+    if (isCaptain && targets.length === 0) {
+      toastManager.add({
+        title: gt`Unable to save keybinding`,
+        description: gt`Update server to map captain shortcuts.`,
+        type: "error",
+      });
+      return;
+    }
     setSavingCommand(input.command);
     const payload: ServerUpsertKeybindingInput = {
       command: input.command,
@@ -1635,7 +1741,7 @@ export function KeybindingsSettingsPanel() {
     };
     void (async () => {
       const results = await Promise.all(
-        connectedEnvironments.map((target) =>
+        targets.map((target) =>
           upsertKeybinding({ environmentId: target.environmentId, input: payload }),
         ),
       );
@@ -1674,10 +1780,22 @@ export function KeybindingsSettingsPanel() {
       saveKeybinding(op.input);
       return;
     }
+    const isCaptain = isCaptainOpenKeybindingCommand(op.input.command);
+    const targets = isCaptain
+      ? connectedEnvironments.filter((target) => target.serverConfig?.captainKeybindings === true)
+      : connectedEnvironments;
+    if (isCaptain && targets.length === 0) {
+      toastManager.add({
+        title: gt`Unable to remove keybinding`,
+        description: gt`Update server to map captain shortcuts.`,
+        type: "error",
+      });
+      return;
+    }
     setSavingCommand(row.command);
     void (async () => {
       const results = await Promise.all(
-        connectedEnvironments.map((target) =>
+        targets.map((target) =>
           removeKeybindingMutation({
             environmentId: target.environmentId,
             input: op.input,
@@ -1728,6 +1846,7 @@ export function KeybindingsSettingsPanel() {
 
   const rowActions: KeybindingRowActions = {
     allRows,
+    captainLookup,
     variables: whenVariables,
     onSave: saveKeybinding,
     onReset: resetKeybinding,
@@ -1793,6 +1912,7 @@ export function KeybindingsSettingsPanel() {
             <NewKeybindingSettingsRow
               commandOptions={commandOptions}
               allRows={allRows}
+              captainLookup={captainLookup}
               variables={whenVariables}
               isSaving={savingCommand !== null}
               onSave={(input) => saveKeybinding(input, true)}
