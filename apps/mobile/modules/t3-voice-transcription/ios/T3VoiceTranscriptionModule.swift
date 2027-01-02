@@ -13,6 +13,7 @@ public class T3VoiceTranscriptionModule: Module {
   private var isPausedBySystem = false
   private var mediaServicesReset = false
   private var lastKnownDurationMillis: Double = 0
+  private var resumeGeneration: UInt64 = 0
   private var currentRecordingUrl: URL?
   private var observerTokens: [NSObjectProtocol] = []
 
@@ -100,7 +101,8 @@ public class T3VoiceTranscriptionModule: Module {
     }
 
     OnDestroy {
-      self.finalizeRecording(transcribe: false)
+      self.finalizeRecording(transcribe: false, deactivateSession: true)
+      self.releaseDurableRecording()
       self.removeObservers()
     }
   }
@@ -125,7 +127,7 @@ public class T3VoiceTranscriptionModule: Module {
         self?.handleRouteChange(notification)
       },
       center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
-        self?.finalizeRecording(transcribe: true)
+        self?.finalizeRecording(transcribe: true, deactivateSession: true)
       },
       center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
         self?.handleMediaServicesReset()
@@ -314,12 +316,14 @@ public class T3VoiceTranscriptionModule: Module {
     let previous = withStateLock { () -> AVAudioRecorder? in
       let old = self.recorder
       self.recorder = nil
+      self.resumeGeneration &+= 1
       self.isLogicallyRecording = false
       self.isPausedBySystem = false
       self.mediaServicesReset = false
       self.lastKnownDurationMillis = 0
       return old
     }
+    previous?.delegate = nil
     previous?.stop()
 
     let directory = try Self.pendingDictationsDirectory()
@@ -337,6 +341,9 @@ public class T3VoiceTranscriptionModule: Module {
     recorderDelegate.onEnded = { [weak self] ended in self?.handleRecorderEnded(ended) }
     nextRecorder.delegate = recorderDelegate
     guard nextRecorder.prepareToRecord() else {
+      nextRecorder.delegate = nil
+      nextRecorder.stop()
+      try? FileManager.default.removeItem(at: url)
       throw NSError(
         domain: "T3VoiceTranscription",
         code: 1,
@@ -355,7 +362,7 @@ public class T3VoiceTranscriptionModule: Module {
   }
 
   private func startDurableRecording() throws {
-    try withStateLock {
+    let failedRecorder: AVAudioRecorder? = try withStateLock {
       guard let recorder else {
         throw NSError(
           domain: "T3VoiceTranscription",
@@ -364,22 +371,40 @@ public class T3VoiceTranscriptionModule: Module {
         )
       }
       guard recorder.record() else {
-        throw NSError(
-          domain: "T3VoiceTranscription",
-          code: 3,
-          userInfo: [NSLocalizedDescriptionKey: "Could not start recording."]
-        )
+        self.recorder = nil
+        self.resumeGeneration &+= 1
+        self.isLogicallyRecording = false
+        self.isPausedBySystem = false
+        self.lastKnownDurationMillis = 0
+        return recorder
       }
       self.isLogicallyRecording = true
       self.isPausedBySystem = false
       self.mediaServicesReset = false
       self.lastKnownDurationMillis = 0
+      return nil
+    }
+    if let failedRecorder {
+      failedRecorder.delegate = nil
+      failedRecorder.stop()
+      Self.clearPreferredInput()
+      throw NSError(
+        domain: "T3VoiceTranscription",
+        code: 3,
+        userInfo: [NSLocalizedDescriptionKey: "Could not start recording."]
+      )
     }
   }
 
   private func stopDurableRecording() -> String? {
     let active: (recorder: AVAudioRecorder, url: URL)? = withStateLock {
-      guard let current = self.recorder else { return nil }
+      self.resumeGeneration &+= 1
+      guard let current = self.recorder else {
+        self.isLogicallyRecording = false
+        self.isPausedBySystem = false
+        self.lastKnownDurationMillis = 0
+        return nil
+      }
       let url = self.currentRecordingUrl ?? current.url
       self.recorder = nil
       self.isLogicallyRecording = false
@@ -388,15 +413,19 @@ public class T3VoiceTranscriptionModule: Module {
       return (current, url)
     }
     guard let active else {
+      Self.clearPreferredInput()
       return withStateLock { self.currentRecordingUrl?.absoluteString }
     }
+    active.recorder.delegate = nil
     active.recorder.stop()
+    Self.clearPreferredInput()
     Self.repairCafHeaderIfNeeded(at: active.url)
     return active.url.absoluteString
   }
 
   private func releaseDurableRecording() {
     let current = withStateLock { () -> AVAudioRecorder? in
+      self.resumeGeneration &+= 1
       let active = self.recorder
       self.recorder = nil
       self.isLogicallyRecording = false
@@ -404,7 +433,24 @@ public class T3VoiceTranscriptionModule: Module {
       self.lastKnownDurationMillis = 0
       return active
     }
+    current?.delegate = nil
     current?.stop()
+    Self.clearPreferredInput()
+  }
+
+  private static func clearPreferredInput() {
+    try? AVAudioSession.sharedInstance().setPreferredInput(nil)
+  }
+
+  private static func deactivateOwnedRecordingSession() {
+    let session = AVAudioSession.sharedInstance()
+    try? session.setPreferredInput(nil)
+    if session.category == .playAndRecord || session.category == .record {
+      try? session.setCategory(.ambient, mode: .default, options: [])
+    }
+    if session.category != .playback {
+      try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    }
   }
 
   private func durableRecordingStatus() -> [String: Any] {
@@ -480,6 +526,7 @@ public class T3VoiceTranscriptionModule: Module {
     switch type {
     case .began:
       withStateLock {
+        resumeGeneration &+= 1
         guard isLogicallyRecording, let recorder else { return }
         if recorder.isRecording { recorder.pause() }
         isPausedBySystem = true
@@ -487,14 +534,14 @@ public class T3VoiceTranscriptionModule: Module {
     case .ended:
       sessionQueue.async { [weak self] in
         guard let self else { return }
-        let target: AVAudioRecorder? = self.withStateLock {
+        let target: (recorder: AVAudioRecorder, generation: UInt64)? = self.withStateLock {
           guard self.isLogicallyRecording, let recorder = self.recorder, !recorder.isRecording else {
             return nil
           }
-          return recorder
+          return (recorder, self.resumeGeneration)
         }
         guard let target else { return }
-        self.resume(target)
+        self.resume(target.recorder, generation: target.generation)
       }
     @unknown default:
       break
@@ -511,15 +558,15 @@ public class T3VoiceTranscriptionModule: Module {
     case .oldDeviceUnavailable, .newDeviceAvailable, .routeConfigurationChange, .override, .wakeFromSleep:
       sessionQueue.async { [weak self] in
         guard let self else { return }
-        let target: AVAudioRecorder? = self.withStateLock {
+        let target: (recorder: AVAudioRecorder, generation: UInt64)? = self.withStateLock {
           guard self.isLogicallyRecording, let recorder = self.recorder, !recorder.isRecording else {
             return nil
           }
           self.isPausedBySystem = true
-          return recorder
+          return (recorder, self.resumeGeneration)
         }
         guard let target else { return }
-        self.resume(target)
+        self.resume(target.recorder, generation: target.generation)
       }
     default:
       break
@@ -527,7 +574,7 @@ public class T3VoiceTranscriptionModule: Module {
   }
 
   private func handleMediaServicesReset() {
-    let url = finalizeRecording(transcribe: false)
+    let url = finalizeRecording(transcribe: false, deactivateSession: true)
     withStateLock { mediaServicesReset = true }
     guard let url else { return }
     sendEvent("recordingStatusUpdate", [
@@ -541,7 +588,9 @@ public class T3VoiceTranscriptionModule: Module {
 
   /// The recorder stopped on its own. What it wrote is complete up to there, so it is transcribed.
   private func handleRecorderEnded(_ ended: AVAudioRecorder) {
-    guard withStateLock({ recorder === ended }), let url = finalizeRecording(transcribe: false) else {
+    guard withStateLock({ recorder === ended }),
+          let url = finalizeRecording(transcribe: false, deactivateSession: true)
+    else {
       return
     }
     sendEvent("recordingStatusUpdate", [
@@ -552,12 +601,25 @@ public class T3VoiceTranscriptionModule: Module {
     ])
   }
 
-  /// Runs on `sessionQueue`. Activating the session takes long enough for the user to stop meanwhile.
-  private func resume(_ target: AVAudioRecorder) {
+  /// Runs on `sessionQueue`. Activating the session takes long enough for the user to stop meanwhile,
+  /// so re-check generation after activation and roll back if stop/cancel won the race.
+  private func resume(_ target: AVAudioRecorder, generation: UInt64) {
+    let stillActive = withStateLock {
+      resumeGeneration == generation && recorder === target && isLogicallyRecording && !target.isRecording
+    }
+    guard stillActive else { return }
     guard (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
-    withStateLock {
-      guard recorder === target, isLogicallyRecording, target.record() else { return }
-      isPausedBySystem = false
+    let shouldRollback = withStateLock { () -> Bool in
+      guard resumeGeneration == generation, recorder === target, isLogicallyRecording else {
+        return !isLogicallyRecording && recorder == nil
+      }
+      if target.isRecording || target.record() {
+        isPausedBySystem = false
+      }
+      return false
+    }
+    if shouldRollback {
+      Self.deactivateOwnedRecordingSession()
     }
   }
 
@@ -603,8 +665,9 @@ public class T3VoiceTranscriptionModule: Module {
   }
 
   @discardableResult
-  private func finalizeRecording(transcribe: Bool) -> URL? {
+  private func finalizeRecording(transcribe: Bool, deactivateSession: Bool = false) -> URL? {
     let active: (recorder: AVAudioRecorder, url: URL)? = withStateLock {
+      self.resumeGeneration &+= 1
       guard let current = self.recorder, self.isLogicallyRecording || current.isRecording else {
         return nil
       }
@@ -617,7 +680,13 @@ public class T3VoiceTranscriptionModule: Module {
     }
     guard let active else { return nil }
 
+    active.recorder.delegate = nil
     active.recorder.stop()
+    if deactivateSession {
+      Self.deactivateOwnedRecordingSession()
+    } else {
+      Self.clearPreferredInput()
+    }
     Self.repairCafHeaderIfNeeded(at: active.url)
     let matchedLocale = Self.updatePendingManifest(
       forAudioUrl: active.url,

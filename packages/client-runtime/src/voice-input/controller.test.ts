@@ -613,4 +613,77 @@ describe("VoiceInputController", () => {
     expect(harness.controller.currentState.error).toBe("Audio route changed");
     expect(harness.deleted).toEqual(["file:///voice.m4a", "file:///reset-empty.m4a"]);
   });
+
+  it("releases the audio session immediately on cancel without waiting for live transcription", async () => {
+    const events: string[] = [];
+    const live = deferred<string | null>();
+    const harness = createHarness({
+      getTranscriber: () => ({
+        prepare: async () => ({
+          ...preparedTranscription(),
+          start: () => live.promise,
+        }),
+      }),
+      releaseRecording: async () => {
+        events.push("release");
+      },
+    });
+    harness.recorder.stop.mockImplementation(async () => {
+      events.push("stop");
+    });
+
+    await harness.controller.start();
+    expect(harness.controller.currentState.phase).toBe("recording");
+    harness.controller.cancel();
+    // Flush microtasks for stop -> releaseRecording while live transcription is still unresolved.
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(events).toEqual(["stop", "release"]);
+    live.resolve(null);
+    await live.promise;
+  });
+
+  it.each(["during-configure", "during-prepare", "record-throws"] as const)(
+    "stops the recorder and releases the audio session on start race or failure (%s)",
+    async (scenario) => {
+      const gate = deferred<void>();
+      const entered = deferred<void>();
+      const releaseRecording = vi.fn(async () => undefined);
+      const harness = createHarness({
+        configureRecording: async () => {
+          if (scenario === "during-configure") {
+            entered.resolve(undefined);
+            await gate.promise;
+          }
+        },
+        releaseRecording,
+      });
+      if (scenario === "during-prepare") {
+        harness.recorder.prepareToRecordAsync.mockImplementationOnce(async () => {
+          entered.resolve(undefined);
+          await gate.promise;
+        });
+      }
+      if (scenario === "record-throws") {
+        harness.recorder.record.mockImplementationOnce(() => {
+          throw new Error("recorder start failed");
+        });
+      }
+
+      const starting = harness.controller.start();
+      if (scenario !== "record-throws") {
+        await entered.promise;
+        harness.controller.cancel();
+        gate.resolve(undefined);
+      }
+      await starting;
+
+      expect(harness.recorder.stop).toHaveBeenCalledOnce();
+      expect(releaseRecording).toHaveBeenCalledOnce();
+      expect(harness.controller.currentState.phase).toBe(
+        scenario === "record-throws" ? "error" : "idle",
+      );
+    },
+  );
 });

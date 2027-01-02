@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { PreparedVoiceTranscription } from "@t3tools/client-runtime/voice-input";
-import { resetVoiceInputGlobalsForTests } from "../../../../../packages/client-runtime/src/voice-input/controller";
+import {
+  resetVoiceInputGlobalsForTests,
+  whenVoiceSessionReleased,
+} from "../../../../../packages/client-runtime/src/voice-input/controller";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -11,9 +14,10 @@ import {
 const audio = vi.hoisted(() => ({
   setMode: vi.fn(async (_mode: unknown) => {}),
   setActive: vi.fn(async (_active: boolean) => {}),
+  setOwner: vi.fn((_owned: boolean) => {}),
 }));
 vi.mock("expo-audio", () => ({
-  AudioModule: {},
+  AudioModule: { setAudioSessionOwner: audio.setOwner },
   setAudioModeAsync: audio.setMode,
   setIsAudioActiveAsync: audio.setActive,
 }));
@@ -503,4 +507,136 @@ describe("global voice input", () => {
     expect(transcribe).toHaveBeenCalledTimes(2);
     expect(commit).toHaveBeenCalledOnce();
   });
+
+  it.each(["mode-fails", "deactivate-fails"] as const)(
+    "clears audio session ownership and retries deactivation when release fails (%s)",
+    async (failureKind) => {
+      audio.setMode.mockClear();
+      audio.setActive.mockClear();
+      audio.setOwner.mockClear();
+
+      const token = acquireAudioSession("recording");
+      expect(await activateAudioSession(token, { backgroundRecording: true })).toBe(true);
+      audio.setMode.mockClear();
+      audio.setActive.mockClear();
+      audio.setOwner.mockClear();
+
+      if (failureKind === "mode-fails") {
+        audio.setMode.mockRejectedValueOnce(new Error("category busy"));
+      } else {
+        audio.setActive.mockRejectedValueOnce(new Error("AVAudioSessionErrorCodeIsBusy"));
+      }
+
+      await expect(releaseAudioSession(token)).rejects.toThrow();
+      // Both deactivation steps and native owner reset still ran despite the failure.
+      expect(audio.setMode).toHaveBeenCalledWith({
+        allowsRecording: false,
+        allowsBackgroundRecording: false,
+      });
+      expect(audio.setActive).toHaveBeenCalledWith(false);
+      expect(audio.setOwner).toHaveBeenLastCalledWith(false);
+      expect(isAudioSessionOwner(token)).toBe(false);
+
+      // Retrying while idle retries deactivation and clears the retry flag.
+      audio.setMode.mockClear();
+      audio.setActive.mockClear();
+      audio.setOwner.mockClear();
+      await releaseAudioSession(token);
+      expect(audio.setMode).toHaveBeenCalledWith({
+        allowsRecording: false,
+        allowsBackgroundRecording: false,
+      });
+      expect(audio.setActive).toHaveBeenCalledWith(false);
+      expect(audio.setOwner).toHaveBeenLastCalledWith(false);
+
+      // Once settled, a further release is a no-op.
+      audio.setMode.mockClear();
+      audio.setActive.mockClear();
+      await releaseAudioSession(token);
+      expect(audio.setMode).not.toHaveBeenCalled();
+      expect(audio.setActive).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not clobber a new owner when retrying a failed recording release", async () => {
+    const first = acquireAudioSession("recording");
+    await activateAudioSession(first);
+    audio.setActive.mockRejectedValueOnce(new Error("busy"));
+    await expect(releaseAudioSession(first)).rejects.toThrow("busy");
+
+    const playback = acquireAudioSession("playback");
+    await activateAudioSession(playback);
+    audio.setMode.mockClear();
+    audio.setActive.mockClear();
+
+    await releaseAudioSession(first);
+    expect(audio.setMode).not.toHaveBeenCalled();
+    expect(audio.setActive).not.toHaveBeenCalled();
+    expect(isAudioSessionOwner(playback)).toBe(true);
+    await releaseAudioSession(playback);
+  });
+
+  it.each(["stop", "send-while-dictating", "cancel", "dispose", "start-cancel-race"] as const)(
+    "deactivates the recording audio session across teardown paths (%s)",
+    async (path) => {
+      audio.setMode.mockClear();
+      audio.setActive.mockClear();
+      audio.setOwner.mockClear();
+      let token: ReturnType<typeof acquireAudioSession> | null = null;
+      const prepareGate = Promise.withResolvers<void>();
+      const prepareEntered = Promise.withResolvers<void>();
+      const { session, recorder } = createSession({
+        configureRecording: async () => {
+          const next = acquireAudioSession("recording");
+          token = next;
+          await activateAudioSession(next, { backgroundRecording: true, mixWithOthers: true });
+        },
+        releaseRecording: async () => {
+          const current = token;
+          if (!current) return;
+          await releaseAudioSession(current);
+          if (token === current) token = null;
+        },
+      });
+      if (path === "start-cancel-race") {
+        recorder.prepareToRecordAsync.mockImplementationOnce(async () => {
+          prepareEntered.resolve();
+          await prepareGate.promise;
+        });
+      }
+
+      const target = createVoiceInputTarget("draft", () => "", vi.fn(), { start: 0, end: 0 });
+      const started = session.start(target);
+      if (path === "start-cancel-race") {
+        await prepareEntered.promise;
+        session.cancel("draft");
+        prepareGate.resolve();
+        await started;
+      } else {
+        await started;
+        if (path === "stop") {
+          await session.controller.stop();
+        } else if (path === "send-while-dictating") {
+          const sent = Promise.withResolvers<void>();
+          expect(session.queueSend("draft", () => sent.resolve())).toBe(true);
+          await sent.promise;
+          await session.controller.waitForFinish();
+        } else if (path === "cancel") {
+          session.cancel("draft");
+          await whenVoiceSessionReleased();
+        } else if (path === "dispose") {
+          session.dispose();
+          await whenVoiceSessionReleased();
+        }
+      }
+
+      expect(audio.setMode).toHaveBeenLastCalledWith({
+        allowsRecording: false,
+        allowsBackgroundRecording: false,
+      });
+      expect(audio.setActive).toHaveBeenLastCalledWith(false);
+      expect(audio.setOwner).toHaveBeenLastCalledWith(false);
+      expect(token).toBeNull();
+    },
+  );
 });

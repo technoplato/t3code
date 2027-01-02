@@ -211,7 +211,10 @@ export function createBrowserPcmCapture(
       recordingStarted = undefined;
     },
     stop: async () => {
-      if (!worklet) return;
+      if (!worklet) {
+        cleanupCapture();
+        return;
+      }
       if (signal?.aborted) {
         cleanupCapture();
         return;

@@ -12,6 +12,7 @@ import {
   type AtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
+import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
 import { hasFeatureFlag } from "@t3tools/client-runtime/state/server";
 import {
   AuthFilesystemReadScope,
@@ -91,7 +92,11 @@ import {
   microphoneEntryKey,
   rememberMicrophones,
 } from "../voice/microphonePriority.ts";
-import { deviceMicrophoneOrder, useLocalSpeechAvailable } from "../voice/voiceSession.ts";
+import {
+  deviceMicrophoneOrder,
+  globalVoiceSession,
+  useLocalSpeechAvailable,
+} from "../voice/voiceSession.ts";
 import { ReadAloudSettingsSection } from "../readAloud/ReadAloudSettingsSection.tsx";
 import {
   ActionRow,
@@ -918,11 +923,15 @@ export function VoiceAdvancedScreen() {
   const detectMicrophones = async () => {
     if (detectingMics) return;
     setDetectingMics(true);
+    let configuredSession = false;
+    const voice = getNativeVoice();
     try {
-      const voice = getNativeVoice();
-      await voice.configureRecordingSession(true);
+      const sessionActive = voiceInputBlocksSubmission(globalVoiceSession.getSnapshot().state);
+      if (!sessionActive) {
+        await voice.configureRecordingSession(true);
+        configuredSession = true;
+      }
       const inputs = voice.availableInputs();
-      await voice.releaseRecording();
       const current = deviceMicrophoneOrder(readPreferences().microphones);
       const updated = rememberMicrophones(current, inputs);
       if (updated !== current) {
@@ -931,6 +940,9 @@ export function VoiceAdvancedScreen() {
     } catch {
       // Ignore probe failures on devices/simulators without audio hardware.
     } finally {
+      if (configuredSession) {
+        await voice.releaseRecording().catch(() => {});
+      }
       setDetectingMics(false);
     }
   };
