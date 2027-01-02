@@ -272,7 +272,8 @@ describe("makeBackgroundActivity voiceInput reporting", () => {
 
         let currentAppState = "active";
         const appStateListeners = new Set<(next: string) => void>();
-        const clientView = createClientViewController({ windowId: () => "nitro-window-1" });
+        const clientView = createClientViewController();
+        let windowIdCalls = 0;
 
         const activity = makeBackgroundActivity({
           clientKind: "mobile",
@@ -285,6 +286,7 @@ describe("makeBackgroundActivity voiceInput reporting", () => {
             },
           },
           clientView,
+          clientViewWindowId: () => `nitro-window-${++windowIdCalls}`,
           leaseTtlMs: 45_000,
           reportIntervalMs: 25_000,
         });
@@ -299,6 +301,7 @@ describe("makeBackgroundActivity voiceInput reporting", () => {
         yield* TestClock.adjust("300 millis");
         expect(reports).toHaveLength(1);
         expect(reports[0]?.view).toBeUndefined();
+        expect(windowIdCalls).toBe(1);
 
         // Opening thread A flushes immediately (bypassing 250ms debounce) with focused=true, visible=true.
         const stopA = clientView.viewThread({ environmentId, threadId: threadA });
@@ -317,11 +320,12 @@ describe("makeBackgroundActivity voiceInput reporting", () => {
           },
         });
 
-        // Switching to thread B flushes immediately.
+        // Switching to thread B flushes immediately and keeps the single memoized windowId.
         const stopB = clientView.viewThread({ environmentId, threadId: threadB });
         stopA();
         yield* TestClock.adjust("10 millis");
         expect(reports.at(-1)?.view).toMatchObject({
+          windowId: "nitro-window-1",
           threadId: threadB,
           focused: true,
           visible: true,
@@ -337,10 +341,11 @@ describe("makeBackgroundActivity voiceInput reporting", () => {
           appState: "inactive",
           visible: true,
           focused: false,
-          view: { threadId: threadB, focused: false, visible: true },
+          view: { windowId: "nitro-window-1", threadId: threadB, focused: false, visible: true },
         });
 
-        // Transition inactive -> background flushes immediately (10ms, no 250ms debounce) with visible=false, focused=false.
+        // Transition inactive -> background flushes immediately (10ms, no 250ms debounce) with visible=false, focused=false
+        // using the exact same windowId so the server replaces the single window entry rather than stranding a focused copy.
         const beforeBackground = reports.length;
         currentAppState = "background";
         for (const listener of appStateListeners) listener("background");
@@ -350,8 +355,9 @@ describe("makeBackgroundActivity voiceInput reporting", () => {
           appState: "background",
           visible: false,
           focused: false,
-          view: { threadId: threadB, focused: false, visible: false },
+          view: { windowId: "nitro-window-1", threadId: threadB, focused: false, visible: false },
         });
+        expect(windowIdCalls).toBe(1);
 
         // Leaving thread clears view immediately.
         const beforeLeave = reports.length;

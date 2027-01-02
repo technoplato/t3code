@@ -65,6 +65,10 @@ const nitroClientView = createClientViewController({
   windowId: randomUUID,
 });
 
+// Match apps/mobile's tighter mobile cadence and lease TTL so stale mobile views expire promptly.
+const REPORT_INTERVAL_MS = 25_000;
+const LEASE_TTL_MS = 45_000;
+
 export const setNitroVoiceInputActivity = nitroVoiceInputActivity.update;
 export const viewNitroThread = nitroClientView.viewThread;
 export const recordNitroClientViewGesture = nitroClientView.recordGesture;
@@ -83,6 +87,8 @@ const activity = BackgroundActivity.makeBackgroundActivity({
   identity: nitroClientIdentity,
   voiceInput: nitroVoiceInputActivity,
   clientView: nitroClientView,
+  reportIntervalMs: REPORT_INTERVAL_MS,
+  leaseTtlMs: LEASE_TTL_MS,
 });
 
 export const layerObserver = activity.layerObserver;

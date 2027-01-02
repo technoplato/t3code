@@ -115,6 +115,8 @@ interface BuiltFocusedThreadSnapshot {
   readonly snapshot: FocusedThreadSnapshot;
   /** Local threads (focused views + walked ancestors) whose metadata changes affect this snapshot. */
   readonly watchedThreadIds: ReadonlySet<ThreadId>;
+  /** Local projects whose renames/updates affect `projectTitle` in this snapshot. */
+  readonly watchedProjectIds: ReadonlySet<ProjectId>;
 }
 
 interface BuildFocusedThreadSnapshotInput {
@@ -145,6 +147,7 @@ export const buildFocusedThreadSnapshot = Effect.fn("FocusedThreadProjection.bui
   };
 
   const watchedThreadIds = new Set<ThreadId>();
+  const watchedProjectIds = new Set<ProjectId>();
   const recentFocused: Array<FocusedThreadEntry> = [];
   let winnerEnvironmentId: EnvironmentId | null = null;
 
@@ -161,12 +164,15 @@ export const buildFocusedThreadSnapshot = Effect.fn("FocusedThreadProjection.bui
     let parentCaptain: ResolvedParentCaptain | null = null;
 
     if (isLocal) {
+      // Watch the reported local thread id before checking existence so `thread.created` refreshes immediately.
+      watchedThreadIds.add(view.threadId);
       const summary = yield* readCachedSummary(view.threadId);
       if (summary === null || summary.deletedAt !== null) {
         // Never emit a local thread id that does not exist in orchestration state.
         continue;
       }
       projectId = summary.projectId;
+      watchedProjectIds.add(summary.projectId);
       projectTitle = summary.projectTitle;
       title = summary.title;
       captain = summary.captain !== null;
@@ -216,6 +222,7 @@ export const buildFocusedThreadSnapshot = Effect.fn("FocusedThreadProjection.bui
         nowMs: input.nowMs,
       }),
       watchedThreadIds,
+      watchedProjectIds,
     };
   }
 
@@ -245,6 +252,7 @@ export const buildFocusedThreadSnapshot = Effect.fn("FocusedThreadProjection.bui
       recentFocused,
     },
     watchedThreadIds,
+    watchedProjectIds,
   };
 });
 

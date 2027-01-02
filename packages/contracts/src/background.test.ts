@@ -6,6 +6,7 @@ import {
   CLIENT_VIEW_MAX_ITEMS,
   CLIENT_VIEW_MAX_SELECTION_LENGTH,
   ClientActivityReportInput,
+  FOCUSED_THREAD_MAX_RECENT,
   FOCUSED_THREAD_SCHEMA_VERSION,
   FOCUSED_THREAD_STALE_AFTER_SECONDS,
   FocusedThreadSnapshot,
@@ -179,5 +180,12 @@ describe("FocusedThreadSnapshot", () => {
       recentFocused: [],
     });
     expect(decodeFocusedSnapshotJson(encodeFocusedSnapshotJson(empty))).toEqual(empty);
+
+    expect(() =>
+      decodeFocusedSnapshot({
+        ...active,
+        recentFocused: Array.from({ length: FOCUSED_THREAD_MAX_RECENT + 1 }, () => entry),
+      }),
+    ).toThrow();
   });
 });

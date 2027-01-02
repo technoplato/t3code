@@ -272,7 +272,7 @@ export function makeClientViewTracker(options: {
     },
     refresh: () => {
       stale = true;
-      if (target !== null) {
+      if (target !== null || timer !== null) {
         timer?.cancel();
         timer = null;
         flush();
@@ -390,12 +390,14 @@ export function createClientViewController(options?: {
       };
     },
     attach: (attachOptions) => {
-      const windowId =
+      // Resolve function generators once per attach so every report from one window shares one id.
+      const resolvedWindowId =
         typeof attachOptions.windowId === "function"
-          ? attachOptions.windowId
+          ? attachOptions.windowId()
           : attachOptions.windowId !== undefined
-            ? () => attachOptions.windowId as string
-            : resolveDefaultWindowId;
+            ? attachOptions.windowId
+            : resolveDefaultWindowId();
+      const windowId = () => resolvedWindowId;
       const tracker = makeClientViewTracker({
         windowId,
         nowMs: attachOptions.nowMs,

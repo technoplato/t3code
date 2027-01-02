@@ -236,7 +236,9 @@ export const FocusedThreadSnapshot = Schema.Struct({
   lastActiveAt: Schema.NullOr(IsoDateTime),
   leaseExpiresAt: Schema.NullOr(IsoDateTime),
   device: Schema.NullOr(FocusedThreadDevice),
-  recentFocused: Schema.Array(FocusedThreadEntry),
+  recentFocused: Schema.Array(FocusedThreadEntry).check(
+    Schema.isMaxLength(FOCUSED_THREAD_MAX_RECENT),
+  ),
 });
 export type FocusedThreadSnapshot = typeof FocusedThreadSnapshot.Type;
 

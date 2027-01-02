@@ -40,9 +40,10 @@ const REPORT_TIMEOUT_MS = 15_000;
 const RETRY_DELAY_MS = 2_000;
 // Matches server MAX_LEASE_TTL_MS (120s), leaving 45s headroom over REPORT_INTERVAL_MS.
 const LEASE_TTL_MS = 120_000;
-// Unchanged re-sends within 15s skip. Worst-case renewal + retry dispatch (15s skip + 75s cadence
-// + 2s lookup + 15s RPC timeout + 2s retry delay + 2s retry lookup = 111s < 120s) fits the lease.
-const UNCHANGED_SKIP_WINDOW_NANOS = 15_000_000_000n;
+// Unchanged re-sends within the skip window are skipped. Cap at 15s (the default 75s/120s
+// worst-case budget: 15s skip + 75s cadence + 2s lookup + 15s RPC timeout + 2s retry + 2s lookup
+// = 111s < 120s) and scale down for shorter leases (e.g. mobile 25s/45s -> ~6.67s).
+const MAX_UNCHANGED_SKIP_WINDOW_MS = 15_000;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
 
 interface ReportStateKey {
@@ -232,6 +233,13 @@ export function makeBackgroundActivity<R>(options: {
 }) {
   const reportIntervalMs = options.reportIntervalMs ?? REPORT_INTERVAL_MS;
   const leaseTtlMs = options.leaseTtlMs ?? LEASE_TTL_MS;
+  const unchangedSkipWindowNanos =
+    BigInt(
+      Math.max(
+        0,
+        Math.min(MAX_UNCHANGED_SKIP_WINDOW_MS, Math.floor((leaseTtlMs - reportIntervalMs) / 3)),
+      ),
+    ) * 1_000_000n;
   interface RetainedScope {
     readonly environmentId: EnvironmentId;
     readonly scope: BackgroundScope;
@@ -611,7 +619,7 @@ export function makeBackgroundActivity<R>(options: {
               !voiceActive &&
               (!foreground ||
                 (observedAtNanos >= previous.sentAtNanos &&
-                  observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS))
+                  observedAtNanos - previous.sentAtNanos < unchangedSkipWindowNanos))
             ) {
               return;
             }

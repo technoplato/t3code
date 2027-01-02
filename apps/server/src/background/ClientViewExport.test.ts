@@ -477,14 +477,14 @@ const withFocusedExport = <A, E>(
   body: (harness: {
     readonly views: ReturnType<typeof ClientViewExport.ClientViewExport.defaultValue>;
     readonly focusedWritten: Queue.Queue<FocusedThreadSnapshot>;
-    readonly metadataChanges: Queue.Queue<ThreadId>;
+    readonly changes: Queue.Queue<ClientViewExport.ClientViewChangeEvent>;
     readonly summaries: Map<ThreadId, FocusedThreadSummary>;
     readonly nowMs: number;
   }) => Effect.Effect<A, E, Scope.Scope>,
 ) =>
   Effect.gen(function* () {
     const focusedWritten = yield* Queue.unbounded<FocusedThreadSnapshot>();
-    const metadataChanges = yield* Queue.unbounded<ThreadId>();
+    const changes = yield* Queue.unbounded<ClientViewExport.ClientViewChangeEvent>();
     const summaries = new Map<ThreadId, FocusedThreadSummary>([
       [
         THREAD,
@@ -503,8 +503,8 @@ const withFocusedExport = <A, E>(
               environmentId: Effect.succeed(LOCAL),
               readThread: () => Effect.succeed(threadData("Reply text.")),
               readThreadSummary: (threadId) => Effect.sync(() => summaries.get(threadId) ?? null),
+              changes: Stream.fromQueue(changes),
               threadChanges: Stream.never,
-              threadMetadataChanges: Stream.fromQueue(metadataChanges),
               sessionClient: () =>
                 Effect.succeed({ label: "Paired client", deviceType: "desktop", os: "macOS" }),
               hostName: Effect.succeed("mini.local"),
@@ -527,6 +527,7 @@ const withFocusedExport = <A, E>(
     );
     return yield* Effect.gen(function* () {
       const views = yield* ClientViewExport.ClientViewExport;
+      assert.isTrue(views.enabled);
       // Startup writes a clean empty schemaVersion: 1 snapshot immediately.
       const initial = yield* Queue.take(focusedWritten);
       assert.equal(initial.schemaVersion, FOCUSED_THREAD_SCHEMA_VERSION);
@@ -541,7 +542,7 @@ const withFocusedExport = <A, E>(
 
       yield* TestClock.adjust("1 hour");
       const nowMs = yield* Clock.currentTimeMillis;
-      return yield* body({ views, focusedWritten, metadataChanges, summaries, nowMs });
+      return yield* body({ views, focusedWritten, changes, summaries, nowMs });
     }).pipe(Effect.scoped, Effect.provide(layer));
   });
 
@@ -673,7 +674,7 @@ describe("FocusedThread projection & stream", () => {
   it.effect(
     "resolves server-derived parentCaptain* through nested delegated chains, guards cycles/depth, ignores forks, and reacts to parent captain metadata changes",
     () =>
-      withFocusedExport(({ views, focusedWritten, metadataChanges, summaries, nowMs }) =>
+      withFocusedExport(({ views, focusedWritten, changes, summaries, nowMs }) =>
         Effect.gen(function* () {
           const captainId = ThreadId.make("thread-captain-project");
           const childId = ThreadId.make("thread-worker-child");
@@ -773,12 +774,31 @@ describe("FocusedThread projection & stream", () => {
             captainId,
             summary(captainId, { title: "captain chief", captain: { kind: "chief" } }),
           );
-          yield* Queue.offer(metadataChanges, captainId);
+          yield* Queue.offer(changes, {
+            kind: "thread",
+            threadId: captainId,
+            metadataChanged: true,
+          });
           yield* TestClock.adjust("0 millis");
           const updatedAfterCaptainChange = yield* Queue.take(focusedWritten);
           assert.equal(updatedAfterCaptainChange.focusedThreadId, grandchildId);
           assert.equal(updatedAfterCaptainChange.parentCaptainTitle, "captain chief");
           assert.equal(updatedAfterCaptainChange.parentCaptainKind, "chief");
+
+          // Renaming the owning project refreshes projectTitle immediately without waiting for a heartbeat.
+          summaries.set(
+            grandchildId,
+            summary(grandchildId, {
+              title: "nested verifier",
+              projectTitle: "renamed-project",
+              lineage: { parentThreadId: childId, relationshipToParent: "subagent" },
+            }),
+          );
+          yield* Queue.offer(changes, { kind: "project", projectId: PROJECT });
+          yield* TestClock.adjust("0 millis");
+          const updatedAfterProjectRename = yield* Queue.take(focusedWritten);
+          assert.equal(updatedAfterProjectRename.focusedThreadId, grandchildId);
+          assert.equal(updatedAfterProjectRename.projectTitle, "renamed-project");
 
           // Independent fork of a captain has parentCaptain* = null.
           const onFork = yield* focusThread(forkId, 3);
@@ -793,10 +813,22 @@ describe("FocusedThread projection & stream", () => {
             assert.isNull(snap.parentCaptainThreadId);
           }
 
-          // Unknown local thread is never trusted or emitted.
-          const onUnknown = yield* focusThread(ThreadId.make("thread-does-not-exist"), 10);
+          // Unknown local thread is never emitted yet, but is still watched so thread.created refreshes immediately.
+          const pendingId = ThreadId.make("thread-created-later");
+          const onUnknown = yield* focusThread(pendingId, 10);
           assert.isNull(onUnknown.focusedThreadId);
           assert.deepStrictEqual(onUnknown.recentFocused, []);
+          yield* Queue.takeAll(focusedWritten);
+          summaries.set(pendingId, summary(pendingId, { title: "Just created" }));
+          yield* Queue.offer(changes, {
+            kind: "thread",
+            threadId: pendingId,
+            metadataChanged: true,
+          });
+          yield* TestClock.adjust("0 millis");
+          const createdSnapshot = yield* Queue.take(focusedWritten);
+          assert.equal(createdSnapshot.focusedThreadId, pendingId);
+          assert.equal(createdSnapshot.title, "Just created");
         }),
       ),
   );

@@ -948,6 +948,13 @@ const layerDictationStatusRoute = Layer.unwrap(
   ),
 );
 
+function focusedThreadExportDisabledResponse() {
+  return HttpServerResponse.jsonUnsafe(
+    { error: "Client view export is disabled" },
+    { status: 503, headers: { "cache-control": "no-store" } },
+  );
+}
+
 const layerFocusedThreadRoute = Layer.unwrap(
   Effect.map(ClientViewExport.ClientViewExport, (clientViewExport) =>
     HttpRouter.add(
@@ -957,6 +964,7 @@ const layerFocusedThreadRoute = Layer.unwrap(
         Effect.gen(function* () {
           const auth = yield* authorizeLoopbackOrOperateRoute();
           if (!auth.allowed) return auth.response;
+          if (!clientViewExport.enabled) return focusedThreadExportDisabledResponse();
           const snapshot = yield* clientViewExport.getFocusedThread;
           return HttpServerResponse.text(yield* encodeFocusedThreadSnapshot(snapshot), {
             status: 200,
@@ -978,6 +986,7 @@ const layerFocusedThreadEventsRoute = Layer.unwrap(
         Effect.gen(function* () {
           const auth = yield* authorizeLoopbackOrOperateRoute();
           if (!auth.allowed) return auth.response;
+          if (!clientViewExport.enabled) return focusedThreadExportDisabledResponse();
           return eventStreamResponse(
             clientViewExport.streamFocusedThread,
             encodeFocusedThreadSnapshot,

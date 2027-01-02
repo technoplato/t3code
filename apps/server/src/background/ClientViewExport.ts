@@ -6,6 +6,7 @@ import {
   type AuthSessionId,
   type EnvironmentId,
   MessageId,
+  type ProjectId,
   type RpcClientId,
   type ThreadId,
   TurnItemId,
@@ -40,6 +41,7 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { resolveLeaseTtlMs } from "./BackgroundPolicy.ts";
 import {
   type ClientViewSnapshot,
@@ -82,6 +84,10 @@ const encodeFocusedThreadSnapshot = Schema.encodeEffect(
 const isMessageId = Schema.is(MessageId);
 const isTurnItemId = Schema.is(TurnItemId);
 
+export type ClientViewChangeEvent =
+  | { readonly kind: "thread"; readonly threadId: ThreadId; readonly metadataChanged: boolean }
+  | { readonly kind: "project"; readonly projectId: ProjectId };
+
 /** What the export reads from the rest of the server. */
 export class ClientViewSource extends Context.Service<
   ClientViewSource,
@@ -94,10 +100,10 @@ export class ClientViewSource extends Context.Service<
     ) => Effect.Effect<ClientViewThreadData | null>;
     /** Server-owned orchestration metadata for one thread (no text); null when missing/deleted. */
     readonly readThreadSummary?: (threadId: ThreadId) => Effect.Effect<FocusedThreadSummary | null>;
-    /** One element per change to a thread's projection. */
+    /** Unified live thread + project change stream (single underlying subscription). */
+    readonly changes?: Stream.Stream<ClientViewChangeEvent>;
+    /** Legacy per-thread change stream for unit tests that do not supply `changes`. */
     readonly threadChanges: Stream.Stream<ThreadId>;
-    /** Thread metadata/captain/lineage/deletion changes (excludes high-frequency text streaming). */
-    readonly threadMetadataChanges?: Stream.Stream<ThreadId>;
     /** What the session's sign-in recorded about its client. */
     readonly sessionClient: (sessionId: AuthSessionId) => Effect.Effect<ViewSessionClient | null>;
     readonly hostName: Effect.Effect<string>;
@@ -130,6 +136,7 @@ const defaultFocusedThreadSnapshot = Effect.map(Clock.currentTimeMillis, (nowMs)
 
 /** Does nothing unless a layer provides the export; only an opted-in server builds one. */
 export class ClientViewExport extends Context.Reference<{
+  readonly enabled: boolean;
   readonly reportClientActivity: (
     sessionId: AuthSessionId,
     rpcClientId: RpcClientId,
@@ -143,6 +150,7 @@ export class ClientViewExport extends Context.Reference<{
   readonly streamFocusedThread: Stream.Stream<FocusedThreadSnapshot>;
 }>("t3/background/ClientViewExport", {
   defaultValue: () => ({
+    enabled: false,
     reportClientActivity: () => Effect.void,
     removeRpcClient: () => Effect.void,
     getFocusedThread: defaultFocusedThreadSnapshot,
@@ -154,6 +162,7 @@ export class ClientViewExport extends Context.Reference<{
 
 const makeSource = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
+  const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
   const projects = yield* ProjectStore.ProjectStoreV2;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -222,7 +231,9 @@ const makeSource = Effect.gen(function* () {
       return {
         shell,
         project:
-          project === null ? null : { title: project.title, workspaceRoot: project.workspaceRoot },
+          project === null
+            ? null
+            : { id: shell.projectId, title: project.title, workspaceRoot: project.workspaceRoot },
         messages,
         turnItems,
         pendingRequestItem,
@@ -260,23 +271,31 @@ const makeSource = Effect.gen(function* () {
     environmentId: serverEnvironment.getEnvironmentId,
     readThread,
     readThreadSummary,
-    threadChanges: orchestrator.streamDomainEvents.pipe(
-      Stream.map((event) => event.threadId),
+    // Single live subscription covering both thread domain events and project metadata events.
+    changes: Stream.unwrap(
+      applicationEvents.latestApplicationSequence.pipe(
+        Effect.map((afterSequence) =>
+          applicationEvents.streamApplicationEvents({ afterSequence }).pipe(
+            Stream.map((stored): ClientViewChangeEvent =>
+              "aggregateKind" in stored
+                ? { kind: "project", projectId: stored.aggregateId }
+                : {
+                    kind: "thread",
+                    threadId: stored.event.threadId,
+                    metadataChanged: stored.event.type.startsWith("thread."),
+                  },
+            ),
+          ),
+        ),
+      ),
+    ).pipe(
       Stream.catchCause((cause) =>
         Stream.fromEffect(Effect.logWarning("Viewed thread changes stopped", cause)).pipe(
           Stream.drain,
         ),
       ),
     ),
-    threadMetadataChanges: orchestrator.streamDomainEvents.pipe(
-      Stream.filter((event) => event.type.startsWith("thread.")),
-      Stream.map((event) => event.threadId),
-      Stream.catchCause((cause) =>
-        Stream.fromEffect(Effect.logWarning("Focused thread metadata changes stopped", cause)).pipe(
-          Stream.drain,
-        ),
-      ),
-    ),
+    threadChanges: Stream.empty,
     sessionClient: Effect.fn("ClientViewSource.sessionClient")(function* (sessionId) {
       if (sessionClients.has(sessionId)) return sessionClients.get(sessionId) ?? null;
       const sessions = yield* auth
@@ -361,7 +380,9 @@ const make = Effect.gen(function* () {
   );
   const registryRef = yield* Ref.make<ClientViewRegistry>(new Map());
   const viewedThreadRef = yield* Ref.make<ThreadId | null>(null);
+  const viewedProjectRef = yield* Ref.make<ProjectId | null>(null);
   const watchedFocusedThreadsRef = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
+  const watchedFocusedProjectsRef = yield* Ref.make<ReadonlySet<ProjectId>>(new Set());
   const dirty = yield* Queue.sliding<void>(1);
   const focusedDirty = yield* Queue.sliding<void>(1);
   const focusedSemaphore = yield* Semaphore.make(1);
@@ -404,10 +425,14 @@ const make = Effect.gen(function* () {
     winner: TrackedClientView | null,
     capturedAtMs: number,
   ) {
-    if (winner === null) return { version: 1, state: "none", capturedAtMs } as const;
+    if (winner === null) {
+      yield* Ref.set(viewedProjectRef, null);
+      return { version: 1, state: "none", capturedAtMs } as const;
+    }
     const { view } = winner;
     const { client, onThisHost } = yield* describeTrackedClient(winner);
     if (view.environmentId !== localEnvironmentId) {
+      yield* Ref.set(viewedProjectRef, null);
       return {
         version: 1,
         state: "other-environment",
@@ -424,7 +449,11 @@ const make = Effect.gen(function* () {
       view.threadId,
       (view.items ?? []).map((item) => item.id),
     );
-    if (thread === null) return { version: 1, state: "none", capturedAtMs } as const;
+    if (thread === null) {
+      yield* Ref.set(viewedProjectRef, null);
+      return { version: 1, state: "none", capturedAtMs } as const;
+    }
+    yield* Ref.set(viewedProjectRef, thread.project?.id ?? null);
     return hydrateActiveClientView({
       tracked: winner,
       thread,
@@ -454,16 +483,19 @@ const make = Effect.gen(function* () {
           pruneExpiredClientViews(registry, nowMs),
         );
         const rankedViews = rankedClientViews(currentRegistry, nowMs);
-        const { snapshot, watchedThreadIds } = yield* buildFocusedThreadSnapshot({
-          rankedViews,
-          localEnvironmentId,
-          serverPid,
-          nowMs,
-          readThreadSummary: readThreadSummaryForFocused,
-          describeClient: (tracked) =>
-            describeTrackedClient(tracked).pipe(Effect.map(({ client }) => client)),
-        });
+        const { snapshot, watchedThreadIds, watchedProjectIds } = yield* buildFocusedThreadSnapshot(
+          {
+            rankedViews,
+            localEnvironmentId,
+            serverPid,
+            nowMs,
+            readThreadSummary: readThreadSummaryForFocused,
+            describeClient: (tracked) =>
+              describeTrackedClient(tracked).pipe(Effect.map(({ client }) => client)),
+          },
+        );
         yield* Ref.set(watchedFocusedThreadsRef, watchedThreadIds);
+        yield* Ref.set(watchedFocusedProjectsRef, watchedProjectIds);
 
         const fileKey = focusedThreadFileKey(snapshot);
         const semanticKey = focusedThreadSemanticKey(snapshot);
@@ -569,16 +601,34 @@ const make = Effect.gen(function* () {
     );
   }).pipe(Effect.forever, Effect.forkScoped);
 
-  // Per event, so untraced: a streaming reply emits many.
-  yield* source.threadChanges.pipe(
-    Stream.runForEach((threadId) =>
+  // Per event, so untraced: a streaming reply emits many. Single subscription feeds both projections.
+  const changeStream =
+    source.changes ??
+    source.threadChanges.pipe(
+      Stream.map((threadId): ClientViewChangeEvent => ({
+        kind: "thread",
+        threadId,
+        metadataChanged: true,
+      })),
+    );
+  yield* changeStream.pipe(
+    Stream.runForEach((change) =>
       Effect.gen(function* () {
-        if ((yield* Ref.get(viewedThreadRef)) === threadId) {
+        if (change.kind === "project") {
+          if ((yield* Ref.get(viewedProjectRef)) === change.projectId) {
+            yield* markDirty;
+          }
+          if ((yield* Ref.get(watchedFocusedProjectsRef)).has(change.projectId)) {
+            yield* markFocusedDirty;
+          }
+          return;
+        }
+        if ((yield* Ref.get(viewedThreadRef)) === change.threadId) {
           yield* markDirty;
         }
         if (
-          source.threadMetadataChanges === undefined &&
-          (yield* Ref.get(watchedFocusedThreadsRef)).has(threadId)
+          change.metadataChanged &&
+          (yield* Ref.get(watchedFocusedThreadsRef)).has(change.threadId)
         ) {
           yield* markFocusedDirty;
         }
@@ -586,16 +636,6 @@ const make = Effect.gen(function* () {
     ),
     Effect.forkScoped,
   );
-  if (source.threadMetadataChanges !== undefined) {
-    yield* source.threadMetadataChanges.pipe(
-      Stream.runForEach((threadId) =>
-        Effect.flatMap(Ref.get(watchedFocusedThreadsRef), (watched) =>
-          watched.has(threadId) ? markFocusedDirty : Effect.void,
-        ),
-      ),
-      Effect.forkScoped,
-    );
-  }
   yield* markDirty;
 
   const updateRegistry = (update: (registry: ClientViewRegistry) => ClientViewRegistry) =>
@@ -641,6 +681,7 @@ const make = Effect.gen(function* () {
   );
 
   return ClientViewExport.of({
+    enabled: true,
     reportClientActivity: Effect.fn("ClientViewExport.reportClientActivity")(
       function* (sessionId, rpcClientId, input) {
         const { view } = input;

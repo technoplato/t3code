@@ -306,6 +306,7 @@ describe("RemoteControlHttp", () => {
         let authAttempts = 0;
         const fakeClientViewExport = {
           ...ClientViewExport.ClientViewExport.defaultValue(),
+          enabled: true,
           getFocusedThread: Effect.succeed(snapshotA),
           streamFocusedThread: Stream.fromQueue(streamQueue),
         };
@@ -420,6 +421,59 @@ describe("RemoteControlHttp", () => {
                   (await handler(makeReq(path, "127.0.0.1", { "cf-ray": "ray-1" }), requestContext))
                     .status,
                 ).toBe(403);
+                expect((await handler(makeReq(path, "203.0.113.10"), requestContext)).status).toBe(
+                  403,
+                );
+              }
+            }),
+          ({ dispose }) => Effect.promise(() => dispose()),
+        );
+      }),
+  );
+
+  effectIt.effect(
+    "returns 503 on focused-thread GET and SSE routes when client-view export is disabled",
+    () =>
+      Effect.gen(function* () {
+        const requestContext = Context.make(ServerConfig.ServerConfig, {
+          stateDir: NodeOS.tmpdir(),
+        } as ServerConfig.ServerConfig["Service"]).pipe(
+          Context.add(EnvironmentAuth.EnvironmentAuth, {
+            authenticateHttpRequest: () => Effect.fail(new Error("auth-required") as never),
+          } as unknown as EnvironmentAuth.EnvironmentAuth["Service"]),
+        );
+        const makeReq = (path: string, remoteAddress: string) => {
+          const webReq = new Request(`http://127.0.0.1:3773${path}`, {
+            method: "GET",
+            headers: { host: "127.0.0.1:3773" },
+          });
+          Object.defineProperty(webReq, "remoteAddress", { value: remoteAddress });
+          return webReq;
+        };
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() =>
+            HttpRouter.toWebHandler(
+              remoteControlLayer.pipe(
+                Layer.provide(
+                  Layer.succeed(
+                    ClientViewExport.ClientViewExport,
+                    ClientViewExport.ClientViewExport.defaultValue(),
+                  ),
+                ),
+              ),
+              { disableLogger: true },
+            ),
+          ),
+          ({ handler }) =>
+            Effect.promise(async () => {
+              for (const path of [
+                "/api/remote-control/focused-thread",
+                "/api/remote-control/focused-thread/events",
+              ]) {
+                const res = await handler(makeReq(path, "127.0.0.1"), requestContext);
+                expect(res.status).toBe(503);
+                expect(await res.json()).toEqual({ error: "Client view export is disabled" });
+                // Relay/non-direct requests are still blocked with 403 before export-disabled checks.
                 expect((await handler(makeReq(path, "203.0.113.10"), requestContext)).status).toBe(
                   403,
                 );

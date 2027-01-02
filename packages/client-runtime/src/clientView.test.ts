@@ -337,4 +337,63 @@ describe("makeClientViewTracker", () => {
     detach();
     removeListener();
   });
+
+  it("memoizes a windowId generator once per attach and flushes pending leave on refresh", () => {
+    let nowMs = 10_000;
+    let pending: { readonly dueAtMs: number; readonly run: () => void } | null = null;
+    let focused = true;
+    let visible = true;
+    let windowIdCalls = 0;
+    const controller = createClientViewController();
+    const detach = controller.attach({
+      windowId: () => `win-${++windowIdCalls}`,
+      nowMs: () => nowMs,
+      setTimer: (run, delayMs) => {
+        const timer = { dueAtMs: nowMs + delayMs, run };
+        pending = timer;
+        return () => {
+          if (pending === timer) pending = null;
+        };
+      },
+      readFocused: () => focused,
+      readVisible: () => visible,
+    });
+    const advance = (ms: number) => {
+      const end = nowMs + ms;
+      while (pending !== null && pending.dueAtMs <= end) {
+        const next = pending;
+        pending = null;
+        nowMs = next.dueAtMs;
+        next.run();
+      }
+      nowMs = end;
+    };
+
+    const stopViewing = controller.viewThread({ environmentId: OWNER, threadId: THREAD });
+    advance(0);
+    const first = controller.viewFor(OWNER);
+    expect(first?.windowId).toBe("win-1");
+    expect(windowIdCalls).toBe(1);
+
+    // Multiple reads and backgrounding refresh reuse the single memoized windowId.
+    focused = false;
+    visible = false;
+    controller.refresh();
+    const second = controller.viewFor(OWNER);
+    expect(second?.windowId).toBe("win-1");
+    expect(second?.focused).toBe(false);
+    expect(second?.visible).toBe(false);
+    expect(controller.viewFor(OWNER)?.windowId).toBe("win-1");
+    expect(windowIdCalls).toBe(1);
+
+    // Leaving a thread followed immediately by refresh (before the pending 0ms timer runs)
+    // flushes synchronously so a background report never carries the departed thread.
+    stopViewing();
+    expect(pending).not.toBeNull();
+    controller.refresh();
+    expect(pending).toBeNull();
+    expect(controller.viewFor(OWNER)).toBeUndefined();
+
+    detach();
+  });
 });
