@@ -3,8 +3,10 @@ import "~/index.css";
 import {
   resolveDictationDockMode,
   type DictationDockInput,
+  type DictationDockPhase,
   type VoiceInputState,
 } from "@t3tools/client-runtime/voice-input";
+import { useLayoutEffect, useRef, useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -16,7 +18,7 @@ function setup() {
   return {
     ownerKey: "thread-1",
     recordingStartedAt: null as number | null,
-    download: null,
+    download: null as { downloaded: number; total: number } | null,
     rawAudio: false,
     shortcutLabel: "⌥D",
     isFullscreen: false,
@@ -38,6 +40,8 @@ function renderDock(
   input: Partial<DictationDockInput> & {
     readonly voiceState?: VoiceInputState;
     readonly recordingStartedAt?: number | null;
+    readonly download?: { downloaded: number; total: number } | null;
+    readonly onRestoreFocus?: () => void;
   } = {},
   callbacks = setup(),
 ) {
@@ -70,13 +74,128 @@ function renderDock(
       {...callbacks}
       mode={mode}
       voiceState={voiceState}
+      download={input.download ?? callbacks.download}
       recordingStartedAt={input.recordingStartedAt ?? callbacks.recordingStartedAt}
+      onRestoreFocus={input.onRestoreFocus}
     />
   );
 }
 
+/**
+ * Mirrors ChatComposer's `inert` empty-surface + focus-restore wiring so browser tests verify
+ * real focus retention across pointer clicks, keyboard activation, and model downloads.
+ */
+function ComposerWithDictationHarness(props: {
+  readonly initialPhase?: DictationDockPhase;
+  readonly isDownloadingModel?: boolean;
+  readonly onRegisterSetPhase?: (setPhase: (next: DictationDockPhase) => void) => void;
+}) {
+  const [phase, setPhase] = useState<DictationDockPhase>(props.initialPhase ?? "idle");
+  const { onRegisterSetPhase } = props;
+  useLayoutEffect(() => {
+    onRegisterSetPhase?.(setPhase);
+  }, [onRegisterSetPhase]);
+  const [draft, setDraft] = useState("");
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const editorRef = useRef<HTMLInputElement | null>(null);
+  const hadFocusRef = useRef(false);
+  const restoreRef = useRef(false);
+  const isDownloading = props.isDownloadingModel === true && phase === "idle";
+
+  const mode = resolveDictationDockMode({
+    phase,
+    isAvailable: true,
+    isDownloadingModel: isDownloading,
+    hasDraftText: draft.trim().length > 0,
+    supportsSkipPostProcessing: true,
+  });
+  if (mode.kind === "hidden") throw new Error("Expected visible dock mode");
+
+  const isMorphed = mode.kind === "morphed-waveform";
+  const isReplacing = isMorphed && mode.placement === "replace-composer";
+  const prevMorphedRef = useRef(isMorphed);
+
+  useLayoutEffect(() => {
+    const wasMorphed = prevMorphedRef.current;
+    prevMorphedRef.current = isMorphed;
+    if (isMorphed && !wasMorphed) {
+      const active = document.activeElement;
+      restoreRef.current =
+        hadFocusRef.current || (active !== null && formRef.current?.contains(active) === true);
+      return;
+    }
+    if (!isMorphed && wasMorphed && restoreRef.current) {
+      restoreRef.current = false;
+      const active = document.activeElement;
+      if (
+        active === null ||
+        active === document.body ||
+        (active !== null && formRef.current?.contains(active) === true)
+      ) {
+        editorRef.current?.focus();
+      }
+    }
+  }, [isMorphed]);
+
+  return (
+    <form
+      ref={formRef}
+      onFocusCapture={() => {
+        hadFocusRef.current = true;
+      }}
+      onBlurCapture={(event) => {
+        const related = event.relatedTarget;
+        if (!isReplacing && (!(related instanceof Node) || !formRef.current?.contains(related))) {
+          hadFocusRef.current = false;
+        }
+      }}
+      className="relative flex items-stretch gap-2"
+    >
+      <div
+        data-testid="composer-surface"
+        aria-hidden={isReplacing ? true : undefined}
+        inert={isReplacing || undefined}
+        className="flex-1"
+      >
+        <input
+          ref={editorRef}
+          aria-label="Composer prompt"
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+      </div>
+      <div className={isReplacing ? "absolute inset-0 z-20 flex items-center" : undefined}>
+        <ComposerDictationMorphDock
+          {...setup()}
+          mode={mode}
+          voiceState={{
+            phase: phase === "recovering" ? "transcribing" : phase,
+            error: null,
+            errorAction: null,
+          }}
+          download={isDownloading ? { downloaded: 50, total: 100 } : null}
+          onStart={() => setPhase("preparing")}
+          onStop={() => {
+            setDraft((current) => current || "Dictated text");
+            setPhase("idle");
+          }}
+          onCancel={() => setPhase("idle")}
+          onCancelDownload={() => setPhase("idle")}
+          onSend={() => setPhase("idle")}
+          onSkipPostProcessing={() => setPhase("idle")}
+          onOpenSettings={() => {}}
+          onRestoreFocus={() => {
+            restoreRef.current = false;
+            editorRef.current?.focus();
+          }}
+        />
+      </div>
+    </form>
+  );
+}
+
 describe("ComposerDictationMorphDock", () => {
-  it("renders oversized idle trigger and morphs into live canvas waveform with Cancel, Stop, and Send", async () => {
+  it("renders oversized idle trigger and morphs into live canvas waveform with Stop rightmost after Send", async () => {
     const callbacks = setup();
 
     await using screen = await render(renderDock({ phase: "idle" }, callbacks));
@@ -87,7 +206,7 @@ describe("ComposerDictationMorphDock", () => {
     await userEvent.click(trigger);
     expect(callbacks.onStart).toHaveBeenCalledTimes(1);
 
-    using _timers = fakeTimers({ now: 10_000 });
+    using _timers = fakeTimers({ now: 17_000 });
     await screen.rerender(
       renderDock(
         {
@@ -102,33 +221,85 @@ describe("ComposerDictationMorphDock", () => {
     expect(dock).not.toBeNull();
     expect(dock?.getAttribute("data-dictation-placement")).toBe("replace-composer");
     expect(screen.container.querySelector("canvas")).not.toBeNull();
-    await expect.element(screen.getByText("0:00", { exact: true })).toBeVisible();
+    // Computes initial timer from startedAt before paint so remounts never flash 0:00.
+    await expect.element(screen.getByText("0:07", { exact: true })).toBeVisible();
 
     await act(() => {
       vi.advanceTimersByTime(5_000);
     });
-    await expect.element(screen.getByText("0:05", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("0:12", { exact: true })).toBeVisible();
 
-    await act(() => {
-      (
-        screen.getByRole("button", { name: "Stop voice input" }).element() as HTMLButtonElement
-      ).click();
-    });
+    // Safer button order: Send sits immediately left of Stop, with Stop rightmost where Mic sat.
+    const buttons = Array.from(dock!.querySelectorAll("button")).map((button) =>
+      button.getAttribute("aria-label"),
+    );
+    expect(buttons).toEqual(["Cancel dictation", "Submit message", "Stop voice input"]);
+
+    // Restore real timers before Playwright pointer interactions so actionability waits resolve.
+    vi.useRealTimers();
+
+    await userEvent.click(screen.getByRole("button", { name: "Stop voice input" }));
     expect(callbacks.onStop).toHaveBeenCalledTimes(1);
 
-    await act(() => {
-      (
-        screen.getByRole("button", { name: "Submit message" }).element() as HTMLButtonElement
-      ).click();
-    });
+    await userEvent.click(screen.getByRole("button", { name: "Submit message" }));
     expect(callbacks.onSend).toHaveBeenCalledTimes(1);
 
-    await act(() => {
-      (
-        screen.getByRole("button", { name: "Cancel dictation" }).element() as HTMLButtonElement
-      ).click();
-    });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel dictation" }));
     expect(callbacks.onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores editor focus after inert morph and keeps keyboard focus on Stop across activation", async () => {
+    let setHarnessPhase: ((next: DictationDockPhase) => void) | null = null;
+    await using screen = await render(
+      <ComposerWithDictationHarness
+        onRegisterSetPhase={(fn) => {
+          setHarnessPhase = fn;
+        }}
+      />,
+    );
+
+    const editor = screen.getByRole("textbox", { name: "Composer prompt" });
+    await userEvent.click(editor);
+    expect(document.activeElement).toBe(editor.element());
+
+    // Pointer click while editor was focused -> inert engages -> Stop restores focus back to editor.
+    await userEvent.click(screen.getByRole("button", { name: "Start voice input" }));
+    expect(screen.getByTestId("composer-surface").element().hasAttribute("inert")).toBe(true);
+    await act(() => {
+      setHarnessPhase?.("recording");
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Stop voice input" }));
+    expect(screen.getByTestId("composer-surface").element().hasAttribute("inert")).toBe(false);
+    expect(document.activeElement).toBe(editor.element());
+
+    // Keyboard activation of trigger -> focus moves to Cancel then Stop (never body) -> Stop restores focus.
+    const trigger = screen.getByRole("button", { name: "Start voice input" });
+    (trigger.element() as HTMLButtonElement).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel dictation" }).element(),
+    );
+
+    await act(() => {
+      setHarnessPhase?.("recording");
+    });
+    const stopButton = screen.getByRole("button", { name: "Stop voice input" }).element();
+    expect(document.activeElement).toBe(stopButton);
+
+    await userEvent.keyboard("{Enter}");
+    expect(document.activeElement).toBe(editor.element());
+  });
+
+  it("keeps the empty composer non-inert and editable during first-use model download", async () => {
+    await using screen = await render(<ComposerWithDictationHarness isDownloadingModel />);
+
+    const dock = screen.container.querySelector('[data-chat-dictation-dock="morphed-waveform"]');
+    expect(dock?.getAttribute("data-dictation-placement")).toBe("dock-with-visible-draft");
+    expect(screen.getByTestId("composer-surface").element().hasAttribute("inert")).toBe(false);
+
+    const editor = screen.getByRole("textbox", { name: "Composer prompt" });
+    await userEvent.type(editor, "typing while downloading");
+    await expect.element(editor).toHaveValue("typing while downloading");
   });
 
   it("docks without occluding draft text and supports post-processing Skip and recovering", async () => {

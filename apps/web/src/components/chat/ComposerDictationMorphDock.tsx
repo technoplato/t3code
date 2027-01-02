@@ -12,7 +12,7 @@ import {
   SettingsIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type PointerEvent } from "react";
 
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { cn } from "~/lib/utils";
@@ -38,23 +38,16 @@ const dockGlassSurfaceClassName =
 
 function useRecordingElapsedSeconds(active: boolean, startedAt: number | null): number {
   const ownerWindow = useOwnerWindow();
-  const [tick, setTick] = useState<{ readonly startedAt: number; readonly seconds: number } | null>(
-    null,
+  return useSyncExternalStore(
+    (onStoreChange) => {
+      if (!active || startedAt === null) return () => {};
+      const interval = ownerWindow.setInterval(onStoreChange, 1_000);
+      return () => ownerWindow.clearInterval(interval);
+    },
+    () =>
+      active && startedAt !== null ? Math.max(0, Math.floor((Date.now() - startedAt) / 1_000)) : 0,
+    () => 0,
   );
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates the visible recording timer once per second on the owning window (pop-out safe)
-  useEffect(() => {
-    if (!active || startedAt === null) return;
-    const interval = ownerWindow.setInterval(() => {
-      setTick({
-        startedAt,
-        seconds: Math.max(0, Math.floor((Date.now() - startedAt) / 1_000)),
-      });
-    }, 1_000);
-    return () => ownerWindow.clearInterval(interval);
-  }, [active, startedAt, ownerWindow]);
-
-  return active && startedAt !== null && tick?.startedAt === startedAt ? tick.seconds : 0;
 }
 
 /**
@@ -132,19 +125,68 @@ export function ComposerDictationMorphDock(props: {
   readonly onSend: () => void;
   readonly onSkipPostProcessing: () => void;
   readonly onOpenSettings: () => void;
+  /** Called when keyboard-activated dictation returns to idle so focus can return to the composer editor. */
+  readonly onRestoreFocus?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
   const ownerWindow = useOwnerWindow();
   const dockRef = useRef<HTMLDivElement | null>(null);
+  const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
+  const stopButtonRef = useRef<HTMLButtonElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
   const lastRectRef = useRef<DOMRect | null>(null);
   const prevKindRef = useRef<DictationDockMode["kind"]>(props.mode.kind);
+  const keyboardActivatedRef = useRef(false);
+  const wasMorphedForFocusRef = useRef(props.mode.kind === "morphed-waveform");
   const animationRef = useRef<Animation | null>(null);
+  const { onRestoreFocus } = props;
 
   const isMorphed = props.mode.kind === "morphed-waveform";
   const morphedMode = isMorphed ? props.mode : null;
   const triggerMode = !isMorphed ? props.mode : null;
   const isDownloading = props.voiceState.phase === "idle" && props.download !== null;
+
+  // Keep keyboard focus inside the dock when the trigger unmounts into the morphed waveform,
+  // and hand focus cleanly back when returning to idle.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- preserves keyboard focus across trigger <-> morphed-waveform DOM swap
+  useLayoutEffect(() => {
+    const wasMorphed = wasMorphedForFocusRef.current;
+    wasMorphedForFocusRef.current = isMorphed;
+    const doc = ownerWindow.document;
+
+    if (isMorphed) {
+      if (!keyboardActivatedRef.current) return;
+      const active = doc.activeElement;
+      const focusLostOrInDock =
+        active === null ||
+        active === doc.body ||
+        active === cancelButtonRef.current ||
+        dockRef.current?.contains(active) === true;
+      if (!wasMorphed || focusLostOrInDock) {
+        if (morphedMode?.canStop && stopButtonRef.current) {
+          stopButtonRef.current.focus();
+        } else if (!wasMorphed && cancelButtonRef.current) {
+          cancelButtonRef.current.focus();
+        }
+      }
+      return;
+    }
+
+    if (wasMorphed && keyboardActivatedRef.current) {
+      keyboardActivatedRef.current = false;
+      const active = doc.activeElement;
+      const focusInDockOrDropped =
+        active === null || active === doc.body || dockRef.current?.contains(active) === true;
+      if (focusInDockOrDropped) {
+        if (onRestoreFocus) {
+          onRestoreFocus();
+        } else {
+          triggerButtonRef.current?.focus();
+        }
+      }
+    }
+  }, [isMorphed, morphedMode?.canStop, onRestoreFocus, ownerWindow]);
 
   const elapsedSeconds = useRecordingElapsedSeconds(
     morphedMode?.phase === "recording",
@@ -304,6 +346,7 @@ export function ComposerDictationMorphDock(props: {
         <SharedTooltipTrigger
           render={
             <button
+              ref={triggerButtonRef}
               type="button"
               data-chat-dictation-dock-trigger="true"
               data-dictation-emphasis={triggerMode.emphasis}
@@ -311,13 +354,17 @@ export function ComposerDictationMorphDock(props: {
               aria-label={triggerLabel}
               disabled={triggerMode.disabled}
               onPointerDown={(event) => {
+                keyboardActivatedRef.current = false;
                 keepFocus(event);
                 if (dockRef.current) lastRectRef.current = dockRef.current.getBoundingClientRect();
               }}
               onPointerEnter={!triggerMode.disabled ? props.onPrewarm : undefined}
               onFocus={!triggerMode.disabled ? props.onPrewarm : undefined}
-              onClick={() => {
+              onClick={(event) => {
                 if (triggerMode.disabled) return;
+                keyboardActivatedRef.current =
+                  event.detail === 0 ||
+                  ownerWindow.document.activeElement === triggerButtonRef.current;
                 if (dockRef.current) lastRectRef.current = dockRef.current.getBoundingClientRect();
                 if (triggerMode.openSettingsPending) props.onOpenSettings();
                 else props.onStart();
@@ -365,6 +412,7 @@ export function ComposerDictationMorphDock(props: {
             <SharedTooltipTrigger
               render={
                 <Button
+                  ref={cancelButtonRef}
                   type="button"
                   size="icon-sm-pill"
                   variant="ghost"
@@ -397,9 +445,9 @@ export function ComposerDictationMorphDock(props: {
                 <div className="min-w-0 flex-1">
                   <ComposerDictationLevel ownerKey={props.ownerKey} live={false} size="dock" />
                 </div>
-                <div role="status" className="flex shrink-0 items-center gap-2">
+                <div role="status" className="flex min-w-0 shrink items-center gap-2">
                   <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
-                  <span className="max-w-44 truncate text-xs font-medium text-muted-foreground">
+                  <span className="min-w-0 max-w-44 truncate text-xs font-medium text-muted-foreground">
                     {statusText}
                   </span>
                 </div>
@@ -436,30 +484,6 @@ export function ComposerDictationMorphDock(props: {
             </Button>
           ) : null}
 
-          {morphedMode.canStop ? (
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-pill"
-                  variant="secondary"
-                  aria-label={gt`Stop voice input`}
-                  onPointerDown={keepFocus}
-                  onClick={props.onStop}
-                  className="shrink-0"
-                />
-              }
-              label={
-                <div>
-                  {gt`Stop voice input`}
-                  {props.shortcutLabel ? ` (${props.shortcutLabel})` : ""}
-                </div>
-              }
-            >
-              <StopGlyph />
-            </SharedTooltipTrigger>
-          ) : null}
-
           {morphedMode.phase === "recording" || morphedMode.sendPending ? (
             <SharedTooltipTrigger
               render={
@@ -486,6 +510,31 @@ export function ComposerDictationMorphDock(props: {
               ) : (
                 <ArrowUpIcon aria-hidden="true" />
               )}
+            </SharedTooltipTrigger>
+          ) : null}
+
+          {morphedMode.canStop ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  ref={stopButtonRef}
+                  type="button"
+                  size="icon-pill"
+                  variant="secondary"
+                  aria-label={gt`Stop voice input`}
+                  onPointerDown={keepFocus}
+                  onClick={props.onStop}
+                  className="shrink-0"
+                />
+              }
+              label={
+                <div>
+                  {gt`Stop voice input`}
+                  {props.shortcutLabel ? ` (${props.shortcutLabel})` : ""}
+                </div>
+              }
+            >
+              <StopGlyph />
             </SharedTooltipTrigger>
           ) : null}
         </>

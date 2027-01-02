@@ -68,9 +68,6 @@ import Animated, {
   ReduceMotion,
   type SharedValue,
   useAnimatedReaction,
-  useAnimatedStyle,
-  useSharedValue,
-  withTiming,
 } from "react-native-reanimated";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import { themeColorWithAlpha } from "../../lib/mobileTheme";
@@ -182,7 +179,7 @@ import {
   type NavigationWithFinishTransitioning,
 } from "./use-thread-settings-sheet-presentation";
 
-export const COMPOSER_COLLAPSED_CHROME = 60;
+export const COMPOSER_COLLAPSED_CHROME = 68;
 export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
 
 const NO_MACHINES: ReadonlyArray<ComposerEnvironmentCandidate> = [];
@@ -335,12 +332,12 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const navigation = useNavigation();
   const uniwindTheme = useUniwindTheme();
   const foregroundColor = uniwindTheme["--color-foreground"];
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const composerMetrics = useComposerTextMetrics();
   const bodyText = { fontSize: composerMetrics.fontSize, lineHeight: composerMetrics.lineHeight };
   const fallbackInputRef = useRef<ComposerEditorHandle>(null);
   const inputRef = props.editorRef ?? fallbackInputRef;
-  const pendingOrbActionRef = useRef<"focus" | "dictate" | null>(null);
+  const pendingOrbFocusRef = useRef(false);
   const { rowRef, rowHeight } = props;
   const acceptedSuggestionRef = useRef<string | null>(null);
   const [isFocused, setIsFocused] = useState(false);
@@ -778,8 +775,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     sendPending: voiceInput.sendPending,
     canSendAfterDictation: canSendAfterDictation && pendingNativeImageCount === 0,
     supportsSkipPostProcessing: true,
-    activeRunBusy: props.activeThreadBusy,
-    posture: dictationPosture,
   });
   const dictationMetrics = resolveMobileDictationDockMetrics({
     posture: dictationPosture,
@@ -847,19 +842,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     (height) => rowHeight?.set(height),
   );
   const [dockRowWidth, setDockRowWidth] = useState(0);
-  const composerOpacitySV = useSharedValue(isReplacingComposer ? 0 : 1);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fades the empty composer pill underneath the morphed waveform without unmounting ComposerEditor
-  useEffect(() => {
-    composerOpacitySV.set(
-      withTiming(isReplacingComposer ? 0 : 1, {
-        duration: 160,
-        reduceMotion: ReduceMotion.System,
-      }),
-    );
-  }, [isReplacingComposer, composerOpacitySV]);
-  const composerFadeStyle = useAnimatedStyle(() => ({
-    opacity: composerOpacitySV.value,
-  }));
+  const composerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? dictationMetrics.triggerWidth + dictationMetrics.gap
+      : 0;
+  const effectiveRowWidth = dockRowWidth > 0 ? dockRowWidth : Math.max(0, windowWidth - 24);
+  const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
+  const isTightInlineComposer =
+    !isFullscreen && availableComposerWidth > 0 && availableComposerWidth < 310;
   const openVoiceSettings = () => {
     if (voiceInput.state.errorAction === "settings") {
       voiceInput.cancel();
@@ -1170,66 +1160,53 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     isFullscreen,
   });
 
-  const runPendingOrbAction = useEffectEvent(() => {
-    const action = pendingOrbActionRef.current;
-    if (action === null) return;
-    pendingOrbActionRef.current = null;
-    if (action === "focus") {
-      requestAnimationFrame(() => inputRef.current?.focus());
-    } else {
-      void startVoiceInput();
-    }
+  const runPendingOrbFocus = useEffectEvent(() => {
+    if (!pendingOrbFocusRef.current) return;
+    pendingOrbFocusRef.current = false;
+    requestAnimationFrame(() => inputRef.current?.focus());
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the newly mounted editor or begins dictation immediately after summoning from the large-text orb
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the newly mounted editor immediately after summoning from the large-text orb
   useEffect(() => {
-    if (!isHiddenAsOrb) runPendingOrbAction();
+    if (!isHiddenAsOrb) runPendingOrbFocus();
   }, [isHiddenAsOrb]);
 
-  const summonComposerFromOrb = (action: "focus" | "dictate") => {
-    pendingOrbActionRef.current = action;
+  const summonComposerFromOrb = () => {
+    pendingOrbFocusRef.current = true;
     props.onSummonedChange?.(true);
   };
-  const summonComposerForFocus = useEffectEvent(() => summonComposerFromOrb("focus"));
+  const summonComposerForFocus = useEffectEvent(() => summonComposerFromOrb());
   const dismissSummonedComposer = useEffectEvent(() => {
     void KeyboardController.dismiss({ animated: true });
     props.onSummonedChange?.(false);
   });
 
-  const orbSwipeUpGesture = useMemo(
-    () =>
-      // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
-      Gesture.Pan()
-        .enabled(isHiddenAsOrb && !isEditorLocked)
-        .activeOffsetY(-14)
-        .failOffsetY(10)
-        .failOffsetX([-16, 16])
-        .runOnJS(true)
-        .onStart(() => {
-          summonComposerForFocus();
-        }),
-    [isHiddenAsOrb, isEditorLocked],
-  );
+  // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
+  const orbSwipeUpGesture = Gesture.Pan()
+    .enabled(isHiddenAsOrb && !isEditorLocked)
+    .activeOffsetY(-14)
+    .failOffsetY(10)
+    .failOffsetX([-16, 16])
+    .runOnJS(true)
+    .onStart(() => {
+      summonComposerForFocus();
+    });
 
   const composerSwipeDownEnabled =
     !isFullscreen &&
     (isFocused || (composerMetrics.isLargeTextScale && props.summoned === true)) &&
     !showDictationLevel &&
     (Platform.OS === "ios" ? !compactEditor.editorProps.scrollEnabled : !compactEditor.isExpanded);
-  const composerDismissGesture = useMemo(
-    () =>
-      // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
-      Gesture.Pan()
-        .enabled(composerSwipeDownEnabled)
-        .activeOffsetY(20)
-        .failOffsetY(-10)
-        .failOffsetX([-16, 16])
-        .runOnJS(true)
-        .onStart(() => {
-          dismissSummonedComposer();
-        }),
-    [composerSwipeDownEnabled],
-  );
+  // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
+  const composerDismissGesture = Gesture.Pan()
+    .enabled(composerSwipeDownEnabled)
+    .activeOffsetY(20)
+    .failOffsetY(-10)
+    .failOffsetX([-16, 16])
+    .runOnJS(true)
+    .onStart(() => {
+      dismissSummonedComposer();
+    });
 
   const toggleFullscreenFromButton = () => {
     if (!props.onFullscreenChange) return;
@@ -1240,7 +1217,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     }
     props.onFullscreenChange(next);
     if (next && isHiddenAsOrb) {
-      pendingOrbActionRef.current = "focus";
+      pendingOrbFocusRef.current = true;
     } else {
       requestAnimationFrame(() => inputRef.current?.focus());
     }
@@ -1318,7 +1295,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     icon="square.and.pencil"
                     variant="primary"
                     disabled={isEditorLocked}
-                    onPress={() => summonComposerFromOrb("focus")}
+                    onPress={summonComposerFromOrb}
                   />
                 </View>
               </ComposerSurface>
@@ -1331,7 +1308,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               fallbackSurfaceColor={uniwindTheme["--color-composer-surface"]}
               rawAudio={acceptsAudio && rawAudioEnabled === true}
               onStart={startVoiceInput}
-              onOpenSettings={openVoiceSettings}
             />
           ) : null}
         </View>
@@ -1455,27 +1431,22 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             justifyContent: "flex-end",
           }}
         >
-          <Animated.View
+          <View
             pointerEvents={isReplacingComposer ? "none" : "auto"}
             accessibilityElementsHidden={isReplacingComposer}
             importantForAccessibility={isReplacingComposer ? "no-hide-descendants" : "auto"}
-            style={[
-              composerFadeStyle,
-              {
-                marginRight:
-                  !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
-                    ? dictationMetrics.triggerWidth + dictationMetrics.gap
-                    : 0,
-                marginBottom: isDockedBelowDraft
-                  ? dictationMetrics.morphedHeight + 8
-                  : fullscreenDictationReserve,
-              },
-            ]}
+            style={{
+              marginRight: composerReserveRight,
+              marginBottom: isDockedBelowDraft
+                ? dictationMetrics.morphedHeight + 8
+                : fullscreenDictationReserve,
+            }}
           >
             <GestureDetector gesture={composerDismissGesture}>
               <View collapsable={false}>
                 <ComposerSurface
                   animateLayout={false}
+                  hidden={isReplacingComposer}
                   style={{
                     borderRadius: usesLargeControls ? 31 : 27,
                     borderCurve: "circular",
@@ -1585,7 +1556,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                               stripAttachments.length > 0 ||
                               compactControl !== null
                                 ? 0
-                                : INLINE_EDITOR_MIN_WIDTH,
+                                : isTightInlineComposer
+                                  ? availableComposerWidth < 240
+                                    ? 60
+                                    : 76
+                                  : INLINE_EDITOR_MIN_WIDTH,
                           },
                           compactEditor.containerStyle,
                           compactEditor.isExpanded ? { flex: 0, width: 0 } : undefined,
@@ -1783,7 +1758,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                           {compactControl}
                           {modelControl}
                         </Animated.View>
-                        {showFullscreenToggle && !compactEditor.isExpanded && !isFullscreen ? (
+                        {showFullscreenToggle &&
+                        !compactEditor.isExpanded &&
+                        !isFullscreen &&
+                        !isTightInlineComposer ? (
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={gt`Expand composer to full screen`}
@@ -1832,7 +1810,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                 </ComposerSurface>
               </View>
             </GestureDetector>
-          </Animated.View>
+          </View>
           {dictationDockMode.kind !== "hidden" ? (
             <View
               pointerEvents="box-none"

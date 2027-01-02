@@ -13,16 +13,6 @@ export type DictationDockActivePhase =
   | "post-processing"
   | "recovering";
 
-export type DictationDockPosture =
-  | "phone"
-  | "pad"
-  | "duo-folded"
-  | "duo-unfolded-portrait"
-  | "duo-unfolded-landscape"
-  | "vision"
-  | "web-mobile"
-  | "web-desktop";
-
 export type MobileDictationDockPosture =
   | "phone"
   | "pad"
@@ -54,8 +44,6 @@ export type DictationDockInput = {
   readonly hasDraftText: boolean;
   /** True when the composer is expanded to full screen. */
   readonly isFullscreen?: boolean | undefined;
-  /** True when large-text mode tucks the composer into a corner orb. */
-  readonly isHiddenAsOrb?: boolean | undefined;
   /** True when recording raw audio attachments instead of speech-to-text. */
   readonly rawAudio?: boolean | undefined;
   /** True when a Send tapped during recording is waiting for transcription to land. */
@@ -64,12 +52,6 @@ export type DictationDockInput = {
   readonly canSendAfterDictation?: boolean | undefined;
   /** True when the host supports skipping transcript post-processing. */
   readonly supportsSkipPostProcessing?: boolean | undefined;
-  /**
-   * True while an agent turn is running. Stop/Resume stays accessible inside the composer bar
-   * while the oversized dictation trigger remains ready to Steer/Queue.
-   */
-  readonly activeRunBusy?: boolean | undefined;
-  readonly posture?: DictationDockPosture | undefined;
 };
 
 export type DictationDockMode =
@@ -121,10 +103,13 @@ function resolveActivePhase(
  * Ensures draft text and full-screen editors are never occluded while dictating.
  */
 export function resolveDictationDockMode(input: DictationDockInput): DictationDockMode {
-  const activePhase = resolveActivePhase(input.phase, input.isDownloadingModel === true);
+  const isDownloadingModel = input.isDownloadingModel === true;
+  const activePhase = resolveActivePhase(input.phase, isDownloadingModel);
   if (activePhase !== null) {
     const placement: DictationDockWaveformPlacement =
-      input.hasDraftText || input.isFullscreen === true
+      input.hasDraftText ||
+      input.isFullscreen === true ||
+      (isDownloadingModel && activePhase === "preparing")
         ? "dock-with-visible-draft"
         : "replace-composer";
     const sendPending = input.sendPending === true;
@@ -150,12 +135,15 @@ export function resolveDictationDockMode(input: DictationDockInput): DictationDo
   }
 
   const busyElsewhere = input.busyElsewhere === true;
-  const openSettingsPending = input.phase === "error" && input.errorAction === "settings";
+  const openSettingsPending =
+    input.phase === "error" &&
+    (input.errorAction === "settings" || (!input.isAvailable && input.errorCode !== "no-speech"));
   if (!input.isAvailable && !busyElsewhere && !openSettingsPending) {
     return { kind: "hidden" };
   }
 
   const retryPending =
+    !openSettingsPending &&
     input.phase === "error" &&
     input.rawAudio !== true &&
     input.errorCode === "transcription-failed";

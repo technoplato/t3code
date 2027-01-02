@@ -6,7 +6,7 @@ import {
 import type { ActiveTurnComposerAction } from "@t3tools/client-runtime/state/composer-dispatch";
 import { msg, useGT, useMessages } from "gt-react-native";
 import { useEffect, useRef } from "react";
-import { Platform, Pressable, View, type ColorValue } from "react-native";
+import { Platform, Pressable, View, type ColorValue, type PressableProps } from "react-native";
 import Animated, {
   ReduceMotion,
   useAnimatedStyle,
@@ -64,8 +64,11 @@ function MorphedActionCircle(props: {
   readonly variant: "ghost" | "secondary" | "primary";
   readonly disabled?: boolean;
   readonly loading?: boolean;
-  readonly onPress: () => void;
-  readonly onLongPress?: () => void;
+  readonly onPress: PressableProps["onPress"];
+  // Menu injects onLongPress/android_disableSound on Android and onTouchStart/onPress on iOS.
+  readonly onLongPress?: PressableProps["onLongPress"];
+  readonly onTouchStart?: PressableProps["onTouchStart"];
+  readonly android_disableSound?: PressableProps["android_disableSound"];
 }) {
   const isVision = props.size >= 52;
   const circleVisualSize =
@@ -80,10 +83,12 @@ function MorphedActionCircle(props: {
       accessibilityState={{ busy: isLoading, disabled: isDisabled && !isLoading }}
       disabled={isDisabled && !isLoading}
       {...(props.size < 44 ? { hitSlop: 6 } : {})}
-      onPress={() => {
-        if (!isDisabled && !isLoading) props.onPress();
-      }}
+      onPress={isDisabled || isLoading ? undefined : props.onPress}
       {...(props.onLongPress !== undefined ? { onLongPress: props.onLongPress } : {})}
+      {...(props.onTouchStart !== undefined ? { onTouchStart: props.onTouchStart } : {})}
+      {...(props.android_disableSound !== undefined
+        ? { android_disableSound: props.android_disableSound }
+        : {})}
       style={({ pressed }) => ({
         width: props.size,
         height: props.size,
@@ -157,7 +162,6 @@ export function DictationOrbTrigger(props: {
   readonly fallbackSurfaceColor?: ColorValue;
   readonly rawAudio?: boolean;
   readonly onStart: () => void;
-  readonly onOpenSettings: () => void;
 }) {
   const gt = useGT();
   const pressScale = useSharedValue(1);
@@ -167,13 +171,7 @@ export function DictationOrbTrigger(props: {
 
   const size = props.metrics.orbSize;
   const radius = size / 2;
-  const label = props.mode.openSettingsPending
-    ? gt`Open microphone settings`
-    : props.mode.retryPending
-      ? gt`Retry transcription`
-      : props.rawAudio
-        ? gt`Raw audio`
-        : gt`Start dictation`;
+  const label = props.rawAudio ? gt`Raw audio` : gt`Start dictation`;
 
   return (
     <Animated.View
@@ -186,22 +184,32 @@ export function DictationOrbTrigger(props: {
           height: size,
           borderRadius: radius,
           borderCurve: "circular",
-          overflow: "hidden",
         },
         animatedStyle,
       ]}
     >
-      <GlassSurface
-        chrome="none"
-        fallbackColor={props.fallbackSurfaceColor}
-        fallbackClassName="border border-composer-border"
-        glassEffectStyle="regular"
+      <View
         pointerEvents="none"
-        tintColor="transparent"
-        style={{ position: "absolute", inset: 0, borderRadius: radius, borderCurve: "circular" }}
+        style={{
+          position: "absolute",
+          inset: 0,
+          borderRadius: radius,
+          borderCurve: "circular",
+          overflow: "hidden",
+        }}
       >
-        {null}
-      </GlassSurface>
+        <GlassSurface
+          chrome="none"
+          fallbackColor={props.fallbackSurfaceColor}
+          fallbackClassName="border border-composer-border"
+          glassEffectStyle="regular"
+          pointerEvents="none"
+          tintColor="transparent"
+          style={{ position: "absolute", inset: 0, borderRadius: radius, borderCurve: "circular" }}
+        >
+          {null}
+        </GlassSurface>
+      </View>
       <Pressable
         accessibilityLabel={label}
         accessibilityRole="button"
@@ -215,22 +223,20 @@ export function DictationOrbTrigger(props: {
         }}
         onPress={() => {
           if (props.mode.disabled) return;
-          if (props.mode.openSettingsPending) props.onOpenSettings();
-          else props.onStart();
+          props.onStart();
         }}
         className={cn(
           "flex-1 items-center justify-center rounded-full",
-          props.mode.retryPending && "border border-primary/40 bg-primary/14",
-          props.metrics.isSpatialVision && !props.mode.retryPending && "border border-border",
+          props.metrics.isSpatialVision && "border border-border",
         )}
         style={{ opacity: props.mode.disabled ? 0.42 : 1 }}
       >
         <HoverEffect shape="circle" effect="lift" enabled={!props.mode.disabled} />
         <SymbolView
-          name={props.mode.openSettingsPending ? "gearshape" : "mic.fill"}
+          name="mic.fill"
           size={props.metrics.triggerIconSize}
           weight="semibold"
-          tintColorClassName={props.mode.retryPending ? "accent-primary" : "accent-icon"}
+          tintColorClassName="accent-icon"
           type="monochrome"
         />
       </Pressable>
@@ -348,6 +354,10 @@ export function DictationMorphDock(props: {
     morphedMode?.phase === "recovering"
       ? gt`Recovering dictation…`
       : (props.statusLabel ?? gt`Preparing voice input`);
+  const dimmedStatusLabel =
+    morphedMode?.phase === "recovering"
+      ? gt`Recovering dictation…`
+      : (props.statusLabel ?? gt({ context: "voice input status" })`Transcribing`);
 
   const sendButton = morphedMode ? (
     <MorphedActionCircle
@@ -398,21 +408,26 @@ export function DictationMorphDock(props: {
       className={
         Platform.OS === "android" ? undefined : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
       }
-      style={[{ overflow: "hidden" }, outerStyle]}
+      style={outerStyle}
     >
-      <AnimatedGlassSurface
-        chrome="none"
-        fallbackColor={props.fallbackSurfaceColor}
-        fallbackClassName={
-          retryPending ? "border border-primary/45" : "border border-composer-border"
-        }
-        glassEffectStyle="regular"
+      <Animated.View
         pointerEvents="none"
-        tintColor="transparent"
-        style={[{ position: "absolute", inset: 0 }, shapeStyle]}
+        style={[{ position: "absolute", inset: 0, overflow: "hidden" }, shapeStyle]}
       >
-        {null}
-      </AnimatedGlassSurface>
+        <AnimatedGlassSurface
+          chrome="none"
+          fallbackColor={props.fallbackSurfaceColor}
+          fallbackClassName={
+            retryPending ? "border border-primary/45" : "border border-composer-border"
+          }
+          glassEffectStyle="regular"
+          pointerEvents="none"
+          tintColor="transparent"
+          style={[{ position: "absolute", inset: 0 }, shapeStyle]}
+        >
+          {null}
+        </AnimatedGlassSurface>
+      </Animated.View>
 
       {/* Idle / Error Oversized Trigger Layer */}
       <Animated.View
@@ -495,7 +510,12 @@ export function DictationMorphDock(props: {
                 height={props.metrics.waveformBarHeight}
               />
             ) : morphedMode.holdsDimmedWaveform ? (
-              <View className="min-w-0 flex-1 flex-row items-center gap-2">
+              <View
+                accessible
+                accessibilityLiveRegion="polite"
+                accessibilityLabel={dimmedStatusLabel}
+                className="min-w-0 flex-1 flex-row items-center gap-2"
+              >
                 <View className="min-w-0 flex-1 opacity-45">
                   <VoiceWaveform
                     audioLevels={props.audioLevels}
@@ -505,7 +525,12 @@ export function DictationMorphDock(props: {
                 <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
               </View>
             ) : (
-              <View className="min-w-0 flex-1 flex-row items-center justify-center gap-2">
+              <View
+                accessible
+                accessibilityLiveRegion="polite"
+                accessibilityLabel={preparingOrRecoveringStatus}
+                className="min-w-0 flex-1 flex-row items-center justify-center gap-2"
+              >
                 <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
                 <Text
                   numberOfLines={1}
@@ -544,6 +569,8 @@ export function DictationMorphDock(props: {
             </Pressable>
           ) : null}
 
+          {morphedMode.phase === "recording" || morphedMode.sendPending ? sendControl : null}
+
           {morphedMode.canStop ? (
             <MorphedActionCircle
               accessibilityLabel={gt`Stop voice input`}
@@ -554,8 +581,6 @@ export function DictationMorphDock(props: {
               onPress={props.onStop}
             />
           ) : null}
-
-          {morphedMode.phase === "recording" || morphedMode.sendPending ? sendControl : null}
         </Animated.View>
       ) : null}
     </Animated.View>

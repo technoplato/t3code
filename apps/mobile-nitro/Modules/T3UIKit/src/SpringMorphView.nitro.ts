@@ -27,4 +27,6 @@ export declare class SpringMorphView extends View {
   hoverEffect: string;
   /** Corner radius used when `hoverShape === "rect"`. */
   hoverCornerRadius: number;
+  /** Hides this view and its descendants from VoiceOver (iOS) and TalkBack (Android). */
+  accessibilityHidden: boolean;
 }

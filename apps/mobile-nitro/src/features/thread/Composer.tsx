@@ -203,6 +203,7 @@ import {
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
+import { SpringMorphView } from "../../ui/SpringMorphView.tsx";
 import { DictationMorphDock, DictationOrbTrigger } from "./DictationMorphDock.tsx";
 import { resolveVoiceComposerPresentation } from "../voice/voiceInputPresentation.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
@@ -1667,8 +1668,6 @@ export const Composer = memo(function Composer(props: {
     sendPending: dictation.sendQueued,
     canSendAfterDictation: canSendDictation,
     supportsSkipPostProcessing: true,
-    activeRunBusy: controls?.busy === true,
-    posture: dictationPosture,
   });
   const dictationMetrics = resolveMobileDictationDockMetrics({
     posture: dictationPosture,
@@ -1704,7 +1703,7 @@ export const Composer = memo(function Composer(props: {
         viewportHeight: screenHeight,
         topInset: topSafeInset + 8,
         keyboardHeight,
-        bottomInset: composerBottom + fullscreenDictationReserve,
+        bottomInset: composerBottom,
         minHeight: 160,
       })
     : undefined;
@@ -2346,7 +2345,9 @@ export const Composer = memo(function Composer(props: {
               }),
         }}
       >
-        <View
+        <SpringMorphView
+          animateMorph={false}
+          accessibilityHidden={isReplacingComposer}
           isUserInteractionEnabled={!isReplacingComposer}
           style={isReplacingComposer ? { opacity: 0 } : undefined}
           layout={{
@@ -2577,7 +2578,7 @@ export const Composer = memo(function Composer(props: {
               ) : null}
             </View>
           </ComposerSurface>
-        </View>
+        </SpringMorphView>
         {dictationDockMode.kind !== "hidden" ? (
           <DictationMorphDock
             mode={dictationDockMode}

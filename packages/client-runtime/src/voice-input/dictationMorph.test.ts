@@ -67,16 +67,39 @@ describe("resolveDictationDockMode", () => {
     });
   });
 
-  it("keeps oversized trigger ready to Steer/Queue while an agent run is active", () => {
+  it("docks without occluding an empty composer during first-use speech model downloads", () => {
     expect(
       resolveDictationDockMode({
         ...baseInput,
-        activeRunBusy: true,
+        phase: "idle",
+        isDownloadingModel: true,
+      }),
+    ).toEqual({
+      kind: "morphed-waveform",
+      placement: "dock-with-visible-draft",
+      phase: "preparing",
+      showsLiveBars: false,
+      holdsDimmedWaveform: false,
+      showsSpinner: true,
+      canStop: false,
+      canSend: false,
+      canCancel: true,
+      canSkipPostProcessing: false,
+      sendPending: false,
+    });
+
+    expect(
+      resolveDictationDockMode({
+        ...baseInput,
+        phase: "preparing",
+        isDownloadingModel: true,
       }),
     ).toMatchObject({
-      kind: "trigger",
-      emphasis: "oversized-primary",
-      disabled: false,
+      kind: "morphed-waveform",
+      placement: "dock-with-visible-draft",
+      phase: "preparing",
+      showsSpinner: true,
+      canCancel: true,
     });
   });
 
@@ -98,20 +121,6 @@ describe("resolveDictationDockMode", () => {
       canCancel: true,
       canSkipPostProcessing: false,
       sendPending: false,
-    });
-
-    expect(
-      resolveDictationDockMode({
-        ...baseInput,
-        phase: "idle",
-        isDownloadingModel: true,
-      }),
-    ).toMatchObject({
-      kind: "morphed-waveform",
-      placement: "replace-composer",
-      phase: "preparing",
-      showsSpinner: true,
-      canCancel: true,
     });
 
     expect(
@@ -312,31 +321,32 @@ describe("resolveDictationDockMode", () => {
       disabled: false,
       busyElsewhere: false,
     });
-  });
 
-  it("supports large-text hidden orb triggering and immediate waveform morph", () => {
+    // When dictation fails and becomes unavailable (except no-speech), preserve the Voice Settings shortcut.
     expect(
       resolveDictationDockMode({
         ...baseInput,
-        isHiddenAsOrb: true,
+        isAvailable: false,
+        phase: "error",
+        errorCode: "transcription-failed",
       }),
-    ).toMatchObject({
+    ).toEqual({
       kind: "trigger",
       emphasis: "oversized-primary",
+      retryPending: false,
+      openSettingsPending: true,
       disabled: false,
+      busyElsewhere: false,
     });
 
     expect(
       resolveDictationDockMode({
         ...baseInput,
-        isHiddenAsOrb: true,
-        phase: "recording",
+        isAvailable: false,
+        phase: "error",
+        errorCode: "no-speech",
       }),
-    ).toMatchObject({
-      kind: "morphed-waveform",
-      placement: "replace-composer",
-      showsLiveBars: true,
-    });
+    ).toEqual({ kind: "hidden" });
   });
 });
 

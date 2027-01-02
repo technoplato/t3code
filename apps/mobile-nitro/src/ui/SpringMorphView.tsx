@@ -13,6 +13,7 @@ interface NativeSpringMorphProps extends SharedViewProps {
   hoverShape?: NativeHoverShape;
   hoverEffect?: NativeHoverEffect;
   hoverCornerRadius?: number;
+  accessibilityHidden?: boolean;
 }
 
 declare module "nitro-ui-renderer" {
@@ -44,9 +45,15 @@ const NativeSpringMorphHost = registerView("SpringMorphView", () => new NativeSp
   hoverCornerRadius: (view, value) => {
     view.hoverCornerRadius = value ?? 12;
   },
+  accessibilityHidden: (view, value) => {
+    view.accessibilityHidden = value ?? false;
+  },
 });
 
-export interface SpringMorphViewProps extends Pick<SharedViewProps, "layout" | "style"> {
+export interface SpringMorphViewProps extends Pick<
+  SharedViewProps,
+  "layout" | "style" | "isUserInteractionEnabled"
+> {
   readonly animateMorph?: boolean;
   readonly morphCornerRadius?: number;
   readonly pressed?: boolean;
@@ -54,6 +61,7 @@ export interface SpringMorphViewProps extends Pick<SharedViewProps, "layout" | "
   readonly hoverShape?: NativeHoverShape;
   readonly hoverEffect?: NativeHoverEffect;
   readonly hoverCornerRadius?: number;
+  readonly accessibilityHidden?: boolean;
   readonly children?: ReactNode;
 }
 
@@ -71,6 +79,8 @@ export function SpringMorphView(props: SpringMorphViewProps) {
       hoverShape={props.hoverShape ?? "capsule"}
       hoverEffect={props.hoverEffect ?? "automatic"}
       hoverCornerRadius={props.hoverCornerRadius ?? 12}
+      accessibilityHidden={props.accessibilityHidden ?? false}
+      isUserInteractionEnabled={props.isUserInteractionEnabled}
       layout={props.layout}
       style={props.style}
     >

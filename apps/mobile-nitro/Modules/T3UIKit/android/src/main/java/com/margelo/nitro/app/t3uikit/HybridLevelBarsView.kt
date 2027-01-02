@@ -1,10 +1,13 @@
 package com.margelo.nitro.app.t3uikit
 
 import android.content.Context
+import android.database.ContentObserver
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
@@ -72,6 +75,7 @@ private class LevelBarsCanvasView(context: Context) : View(context) {
     private const val MIN_BAR_HEIGHT_DP = 2f
   }
 
+  private val handler = Handler(Looper.getMainLooper())
   private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
   private val rect = RectF()
   private var targetLevels = FloatArray(0)
@@ -79,7 +83,15 @@ private class LevelBarsCanvasView(context: Context) : View(context) {
   private var shownLevels = FloatArray(0)
   private var animStartMs = 0L
   private var animating = false
+  private var reducedMotion = false
   private var baseColor = Color.WHITE
+
+  private val animatorScaleObserver =
+    object : ContentObserver(handler) {
+      override fun onChange(selfChange: Boolean) {
+        reducedMotion = readReducedMotion()
+      }
+    }
 
   var barCount: Int = 0
     set(value) {
@@ -138,13 +150,23 @@ private class LevelBarsCanvasView(context: Context) : View(context) {
     invalidate()
   }
 
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    reducedMotion = readReducedMotion()
+    context.contentResolver.registerContentObserver(
+      Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+      false,
+      animatorScaleObserver,
+    )
+  }
+
   fun setLevels(next: DoubleArray) {
     val count = next.size
     val parsed = FloatArray(count) { index ->
       val sample = next[index]
       if (sample.isFinite()) sample.toFloat().coerceIn(0f, 1f) else 0f
     }
-    if (reduceMotionEnabled() || !isAttachedToWindow || shownLevels.size != count) {
+    if (reducedMotion || !isAttachedToWindow || shownLevels.size != count) {
       removeCallbacks(tick)
       animating = false
       targetLevels = parsed
@@ -163,6 +185,7 @@ private class LevelBarsCanvasView(context: Context) : View(context) {
   }
 
   override fun onDetachedFromWindow() {
+    context.contentResolver.unregisterContentObserver(animatorScaleObserver)
     super.onDetachedFromWindow()
     removeCallbacks(tick)
     animating = false
@@ -201,7 +224,7 @@ private class LevelBarsCanvasView(context: Context) : View(context) {
     }
   }
 
-  private fun reduceMotionEnabled(): Boolean {
+  private fun readReducedMotion(): Boolean {
     val scale =
       runCatching {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)

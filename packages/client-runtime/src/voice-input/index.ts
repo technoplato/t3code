@@ -6,7 +6,6 @@ export {
   type DictationDockInput,
   type DictationDockMode,
   type DictationDockPhase,
-  type DictationDockPosture,
   type DictationDockTriggerEmphasis,
   type DictationDockWaveformPlacement,
   type MobileDictationDockMetrics,

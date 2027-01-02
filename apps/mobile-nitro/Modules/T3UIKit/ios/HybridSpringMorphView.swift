@@ -39,20 +39,27 @@ final class HybridSpringMorphView: HybridSpringMorphViewSpec {
   var hoverCornerRadius: Double = 12 {
     didSet { view.hoverCornerRadius = CGFloat(max(0, hoverCornerRadius)) }
   }
+
+  var accessibilityHidden: Bool = false {
+    didSet { view.accessibilityElementsHidden = accessibilityHidden }
+  }
+
+  func setFrame(frame: Frame) throws {
+    view.applyNitroFrame(frame)
+  }
 }
 
 /// Native UIKit spring-morphing container + visionOS/iPadOS `UIHoverStyle` host.
-/// Animates frame & corner-radius changes using `UIView.animate(springDuration:bounce:)`
-/// and scales smoothly to 0.94 on pinch/press while honoring Reduce Motion.
+/// Animates Nitro `setFrame` bounds/center and corner-radius changes using
+/// `UIView.animate(springDuration:bounce:)` and scales smoothly to 0.94 on pinch/press
+/// while honoring Reduce Motion.
 final class SpringMorphHostView: UIView {
   var animateMorph: Bool = true
   var morphCornerRadius: CGFloat = 0 {
     didSet {
       guard morphCornerRadius != oldValue else { return }
-      if !isAnimatingFrame {
-        layer.cornerRadius = morphCornerRadius
-        layer.cornerCurve = .continuous
-      }
+      layer.cornerRadius = morphCornerRadius
+      layer.cornerCurve = .continuous
     }
   }
   var hoverEnabled: Bool = false { didSet { syncHoverStyle() } }
@@ -60,7 +67,6 @@ final class SpringMorphHostView: UIView {
   var hoverEffect: String = "automatic" { didSet { syncHoverStyle() } }
   var hoverCornerRadius: CGFloat = 12 { didSet { syncHoverStyle() } }
 
-  private var isAnimatingFrame = false
   private var isPressedState = false
 
   override init(frame: CGRect) {
@@ -80,45 +86,49 @@ final class SpringMorphHostView: UIView {
     syncHoverStyle()
   }
 
-  override var frame: CGRect {
-    get { super.frame }
-    set {
-      let oldFrame = super.frame
-      guard
-        !isAnimatingFrame,
-        animateMorph,
-        window != nil,
-        !UIAccessibility.isReduceMotionEnabled,
-        oldFrame.width > 0,
-        oldFrame.height > 0,
-        newValue.width > 0,
-        newValue.height > 0,
-        abs(oldFrame.width - newValue.width) > 0.5
-          || abs(oldFrame.height - newValue.height) > 0.5
-          || abs(oldFrame.origin.x - newValue.origin.x) > 0.5
-      else {
-        super.frame = newValue
-        if morphCornerRadius > 0 {
-          layer.cornerRadius = morphCornerRadius
-        }
-        return
-      }
+  /// Called from `HybridSpringMorphView.setFrame(frame:)` so spring animations drive
+  /// transform-safe `bounds.size` and `center` directly instead of `UIView.frame`.
+  func applyNitroFrame(_ frame: Frame) {
+    let size = CGSize(width: frame.width, height: frame.height)
+    let targetCenter = CGPoint(x: frame.x + frame.width / 2, y: frame.y + frame.height / 2)
+    let oldSize = bounds.size
+    let oldCenter = center
+    let targetRadius = morphCornerRadius > 0 ? morphCornerRadius : size.height / 2
 
-      // Hold the previous frame briefly, then spring smoothly into the newly committed Yoga frame.
-      let targetRadius = morphCornerRadius > 0 ? morphCornerRadius : newValue.height / 2
-      UIView.animate(
-        springDuration: 0.34,
-        bounce: 0.12,
-        initialSpringVelocity: 0,
-        delay: 0,
-        options: [.allowUserInteraction, .beginFromCurrentState]
-      ) {
-        self.isAnimatingFrame = true
-        super.frame = newValue
-        self.layer.cornerRadius = targetRadius
-        self.layoutIfNeeded()
-        self.isAnimatingFrame = false
+    let shouldAnimate =
+      animateMorph
+      && window != nil
+      && !UIAccessibility.isReduceMotionEnabled
+      && oldSize.width > 0
+      && oldSize.height > 0
+      && size.width > 0
+      && size.height > 0
+      && (abs(oldSize.width - size.width) > 0.5
+        || abs(oldSize.height - size.height) > 0.5
+        || abs(oldCenter.x - targetCenter.x) > 0.5)
+
+    guard shouldAnimate else {
+      if bounds.size != size { bounds.size = size }
+      if center != targetCenter { center = targetCenter }
+      if morphCornerRadius > 0 {
+        layer.cornerRadius = morphCornerRadius
+        layer.cornerCurve = .continuous
       }
+      return
+    }
+
+    UIView.animate(
+      springDuration: 0.34,
+      bounce: 0.12,
+      initialSpringVelocity: 0,
+      delay: 0,
+      options: [.allowUserInteraction, .beginFromCurrentState]
+    ) {
+      self.bounds.size = size
+      self.center = targetCenter
+      self.layer.cornerRadius = targetRadius
+      self.layer.cornerCurve = .continuous
+      self.layoutIfNeeded()
     }
   }
 

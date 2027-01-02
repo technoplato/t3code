@@ -217,7 +217,6 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { resolveDictationDockMode } from "@t3tools/client-runtime/voice-input";
-import { IDLE_VOICE_STATE } from "../../speech/voiceInputSession";
 import {
   useEnvironmentSpeechInput,
   type VoiceInputPersistentDraft,
@@ -5308,22 +5307,51 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     disabled: dictationDisabled,
     hasDraftText: hasDraftForDictation,
     isFullscreen,
-    isHiddenAsOrb: isComposerHiddenMobileOrb,
     rawAudio: speechInput.rawAudio,
-    sendPending: speechInput.sendPending || isSendBusy || composerSendHeld,
+    sendPending: speechInput.sendPending,
     canSendAfterDictation:
       canOperateThread &&
       !primaryActionEnvironmentUnavailable &&
-      primaryActionSendDisabledReason === null,
+      primaryActionSendDisabledReason === null &&
+      !isSendBusy &&
+      !composerSendHeld,
     supportsSkipPostProcessing: true,
-    activeRunBusy: isTurnRunning,
-    posture: isMobileViewport ? "web-mobile" : "web-desktop",
   });
   const isMorphedDictationWaveform = dictationDockMode.kind === "morphed-waveform";
   const isDictationReplacingComposer =
     isMorphedDictationWaveform && dictationDockMode.placement === "replace-composer";
   const isDictationDockedBelowDraft =
     isMorphedDictationWaveform && dictationDockMode.placement === "dock-with-visible-draft";
+  const hadComposerFocusBeforeDictationRef = useRef(false);
+  const restoreEditorFocusAfterDictationRef = useRef(false);
+  const wasMorphedDictationRef = useRef(isMorphedDictationWaveform);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores editor focus after inert clears when dictation returns to idle
+  useLayoutEffect(() => {
+    const wasMorphed = wasMorphedDictationRef.current;
+    wasMorphedDictationRef.current = isMorphedDictationWaveform;
+    if (isMorphedDictationWaveform && !wasMorphed) {
+      const active = view.document.activeElement;
+      restoreEditorFocusAfterDictationRef.current =
+        hadComposerFocusBeforeDictationRef.current ||
+        (active !== null && composerFormRef.current?.contains(active) === true);
+      return;
+    }
+    if (!isMorphedDictationWaveform && wasMorphed && restoreEditorFocusAfterDictationRef.current) {
+      restoreEditorFocusAfterDictationRef.current = false;
+      const active = view.document.activeElement;
+      const focusInComposerOrDropped =
+        active === null ||
+        active === view.document.body ||
+        (active !== null && composerFormRef.current?.contains(active) === true);
+      if (focusInComposerOrDropped) {
+        composerEditorRef.current?.focus();
+      }
+    }
+  }, [isMorphedDictationWaveform, view]);
+  const restoreComposerEditorFocus = () => {
+    restoreEditorFocusAfterDictationRef.current = false;
+    composerEditorRef.current?.focus();
+  };
   const dictationSendLabel = isEditingQueuedMessage
     ? gt`Update queued message`
     : isTurnRunning && followUpBehavior === "queue"
@@ -5334,7 +5362,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const dictationNotice =
     speechInput.state.phase === "error" ? (
       <ComposerSpeechNotice
-        state={isMorphedDictationWaveform ? IDLE_VOICE_STATE : speechInput.state}
+        state={speechInput.state}
         download={null}
         disabled={
           dictationDisabled ||
@@ -5383,6 +5411,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         setActiveUserFocusTargetKey(composerDraftTargetKey);
       }}
       onFocusCapture={(event) => {
+        hadComposerFocusBeforeDictationRef.current = true;
         const activeElement = event.target;
         if (
           activeElement instanceof Element &&
@@ -5420,6 +5449,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               related.closest('[data-chat-composer-floating-layer="true"]')
             ))
         ) {
+          if (!isDictationReplacingComposer) {
+            hadComposerFocusBeforeDictationRef.current = false;
+          }
           setActiveUserFocusTargetKey(null);
         }
         scheduleComposerCollapseCheck();
@@ -6127,6 +6159,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               onSend={() => submitComposer()}
               onSkipPostProcessing={() => speechInput.skipPostProcessing()}
               onOpenSettings={openVoiceSettings}
+              onRestoreFocus={restoreComposerEditorFocus}
             />
           </div>
         ) : null}

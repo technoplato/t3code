@@ -1,7 +1,13 @@
 package com.margelo.nitro.app.t3uikit
 
 import android.content.Context
+import android.database.ContentObserver
+import android.graphics.Outline
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.view.View
+import android.view.ViewOutlineProvider
 import androidx.dynamicanimation.animation.DynamicAnimation
 import androidx.dynamicanimation.animation.FloatValueHolder
 import androidx.dynamicanimation.animation.SpringAnimation
@@ -41,6 +47,12 @@ private constructor(
   override var hoverEffect: String = "automatic"
   override var hoverCornerRadius: Double = 12.0
 
+  override var accessibilityHidden: Boolean
+    get() = host.accessibilityHidden
+    set(value) {
+      host.accessibilityHidden = value
+    }
+
   init {
     nativeState.bind(this)
   }
@@ -61,13 +73,60 @@ private constructor(
 private class SpringMorphHostView(context: Context) : NitroViewGroup(context) {
   var animateMorph: Boolean = true
   var morphCornerRadiusDp: Float = 0f
+    set(value) {
+      if (field == value) return
+      field = value
+      invalidateOutline()
+    }
+  var accessibilityHidden: Boolean = false
+    set(value) {
+      if (field == value) return
+      field = value
+      importantForAccessibility =
+        if (value) View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    }
   var pressedState: Boolean = false
     private set
 
+  private val handler = Handler(Looper.getMainLooper())
+  private var reducedMotion = false
   private var morphAnim: SpringAnimation? = null
   private var scaleXAnim: SpringAnimation? = null
   private var scaleYAnim: SpringAnimation? = null
   private var lastWidth = 0
+
+  private val animatorScaleObserver =
+    object : ContentObserver(handler) {
+      override fun onChange(selfChange: Boolean) {
+        reducedMotion = readReducedMotion()
+      }
+    }
+
+  init {
+    clipToOutline = false
+    outlineProvider =
+      object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+          val radiusPx = morphCornerRadiusDp * resources.displayMetrics.density
+          if (radiusPx > 0f) {
+            outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+          } else {
+            outline.setRect(0, 0, view.width, view.height)
+          }
+        }
+      }
+  }
+
+  override fun onAttachedToWindow() {
+    super.onAttachedToWindow()
+    reducedMotion = readReducedMotion()
+    context.contentResolver.registerContentObserver(
+      Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+      false,
+      animatorScaleObserver,
+    )
+  }
 
   override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
     super.onSizeChanged(w, h, oldw, oldh)
@@ -79,7 +138,7 @@ private class SpringMorphHostView(context: Context) : NitroViewGroup(context) {
         prev <= 0 ||
         w <= 0 ||
         abs(w - prev) < 4 ||
-        reduceMotionEnabled()
+        reducedMotion
     ) {
       return
     }
@@ -96,7 +155,9 @@ private class SpringMorphHostView(context: Context) : NitroViewGroup(context) {
           }
         addUpdateListener { _, value, _ ->
           translationX = value
-          val progress = if (abs(startShift) > 0.01f) 1f - (abs(value) / abs(startShift)).coerceIn(0f, 1f) else 1f
+          val progress =
+            if (abs(startShift) > 0.01f) 1f - (abs(value) / abs(startShift)).coerceIn(0f, 1f)
+            else 1f
           alpha = 0.88f + 0.12f * progress
         }
         addEndListener { _, _, _, _ ->
@@ -113,7 +174,7 @@ private class SpringMorphHostView(context: Context) : NitroViewGroup(context) {
     if (pressedState == next) return
     pressedState = next
     val target = if (next) 0.94f else 1f
-    if (!isAttachedToWindow || reduceMotionEnabled()) {
+    if (!isAttachedToWindow || reducedMotion) {
       scaleX = target
       scaleY = target
       return
@@ -125,20 +186,24 @@ private class SpringMorphHostView(context: Context) : NitroViewGroup(context) {
         dampingRatio = 0.82f
         stiffness = 420f
       }
-    scaleXAnim = SpringAnimation(this, DynamicAnimation.SCALE_X, target).apply {
-      spring = force
-      start()
-    }
-    scaleYAnim = SpringAnimation(this, DynamicAnimation.SCALE_Y, target).apply {
-      spring = SpringForce(target).apply {
-        dampingRatio = 0.82f
-        stiffness = 420f
+    scaleXAnim =
+      SpringAnimation(this, DynamicAnimation.SCALE_X, target).apply {
+        spring = force
+        start()
       }
-      start()
-    }
+    scaleYAnim =
+      SpringAnimation(this, DynamicAnimation.SCALE_Y, target).apply {
+        spring =
+          SpringForce(target).apply {
+            dampingRatio = 0.82f
+            stiffness = 420f
+          }
+        start()
+      }
   }
 
   override fun onDetachedFromWindow() {
+    context.contentResolver.unregisterContentObserver(animatorScaleObserver)
     super.onDetachedFromWindow()
     morphAnim?.cancel()
     morphAnim = null
@@ -152,7 +217,7 @@ private class SpringMorphHostView(context: Context) : NitroViewGroup(context) {
     scaleY = 1f
   }
 
-  private fun reduceMotionEnabled(): Boolean {
+  private fun readReducedMotion(): Boolean {
     val scale =
       runCatching {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
