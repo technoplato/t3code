@@ -1,4 +1,8 @@
 import {
+  BUILTIN_QUICK_ACTION_SF_SYMBOLS,
+  CHIEF_QUICK_ACTION_SF_SYMBOL,
+} from "@t3tools/client-runtime/captain-quick-actions";
+import {
   DesktopCaptainQuickActionSchema,
   MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS,
   type DesktopCaptainQuickAction,
@@ -74,8 +78,30 @@ function quoteWindowsArg(value: string): string {
   return `"${escaped}"`;
 }
 
+export type MacDockSymbolResolver = (symbolName: string) => Electron.NativeImage | undefined;
+
+export function createMacDockMenuSymbol(symbolName: string): Electron.NativeImage | undefined {
+  try {
+    if (typeof Electron.nativeImage?.createMenuSymbol === "function") {
+      const image = Electron.nativeImage.createMenuSymbol(symbolName);
+      if (image && !image.isEmpty()) return image;
+    }
+    if (typeof Electron.nativeImage?.createFromNamedImage === "function") {
+      const fallback = Electron.nativeImage.createFromNamedImage(symbolName);
+      if (fallback && !fallback.isEmpty()) {
+        fallback.setTemplateImage(true);
+        return fallback;
+      }
+    }
+  } catch {
+    // Guard against unavailable SF Symbols or headless environments so menu items still render.
+  }
+  return undefined;
+}
+
 export interface MacDockMenuHandlers {
   readonly onNewChat: () => void;
+  readonly onShowQuota: () => void;
   readonly onOpenCaptain: (captain: DesktopCaptainQuickAction) => void;
 }
 
@@ -90,6 +116,7 @@ export interface CaptainQuickActionsAdapter {
   readonly setWindowsUserTasks: (tasks: Electron.Task[]) => void;
   readonly onLocaleChange: (listener: () => void) => () => void;
   readonly resolveMessage: M;
+  readonly createMenuSymbol?: MacDockSymbolResolver | undefined;
   readonly watchSenderDestroyed?: (senderId: number, onDestroyed: () => void) => () => void;
 }
 
@@ -102,6 +129,7 @@ const defaultAdapter: CaptainQuickActionsAdapter = {
   },
   onLocaleChange,
   resolveMessage: m,
+  createMenuSymbol: createMacDockMenuSymbol,
   watchSenderDestroyed: (senderId, onDestroyed) => {
     const contents = Electron.webContents.fromId(senderId);
     if (!contents || contents.isDestroyed()) {
@@ -117,19 +145,36 @@ const defaultAdapter: CaptainQuickActionsAdapter = {
   },
 };
 
+function captainDockSfSymbol(captain: DesktopCaptainQuickAction): string {
+  return (
+    captain.sfSymbol ??
+    (captain.captainKind === "chief" ? CHIEF_QUICK_ACTION_SF_SYMBOL : "terminal")
+  );
+}
+
 /**
- * macOS Dock menu: `New chat` at top, ALL active captains at bottom in reversed priority order so
- * the highest-priority captain (Chief) sits immediately above the Dock icon.
+ * macOS Dock menu: `New chat` and `Show quota` at top with native SF Symbols, followed by ALL
+ * active captains at bottom in reversed priority order so the highest-priority captain sits
+ * immediately above the Dock icon.
  */
 export function buildMacDockMenuTemplate(
   captains: ReadonlyArray<DesktopCaptainQuickAction>,
   handlers: MacDockMenuHandlers,
   resolve: M = m,
+  createMenuSymbol: MacDockSymbolResolver | undefined = defaultAdapter.createMenuSymbol,
 ): Electron.MenuItemConstructorOptions[] {
+  const newChatIcon = createMenuSymbol?.(BUILTIN_QUICK_ACTION_SF_SYMBOLS["new-task"]);
+  const showQuotaIcon = createMenuSymbol?.(BUILTIN_QUICK_ACTION_SF_SYMBOLS.usage);
   const template: Electron.MenuItemConstructorOptions[] = [
     {
       label: resolve(msg("New chat")),
+      ...(newChatIcon !== undefined ? { icon: newChatIcon } : {}),
       click: handlers.onNewChat,
+    },
+    {
+      label: resolve(msg("Show quota")),
+      ...(showQuotaIcon !== undefined ? { icon: showQuotaIcon } : {}),
+      click: handlers.onShowQuota,
     },
   ];
   if (captains.length === 0) {
@@ -153,9 +198,11 @@ export function buildMacDockMenuTemplate(
         : captain.captainKind === "chief"
           ? resolve(msg("Chief of captains"))
           : undefined;
+    const icon = createMenuSymbol?.(captainDockSfSymbol(captain));
     template.push({
       label: displayTitle.replaceAll("&", "&&"),
       ...(sublabel !== undefined ? { sublabel } : {}),
+      ...(icon !== undefined ? { icon } : {}),
       click: () => handlers.onOpenCaptain(captain),
     });
   }
@@ -229,6 +276,17 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
             ),
         );
       },
+      onShowQuota: () => {
+        void runPromise(
+          desktopWindow
+            .dispatchMenuAction("open-usage", { reveal: true })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Could not dispatch open-usage from Dock menu", cause),
+              ),
+            ),
+        );
+      },
       onOpenCaptain: (captain) => {
         void runPromise(
           webLinks
@@ -276,7 +334,12 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
     const apply = (captains: ReadonlyArray<DesktopCaptainQuickAction>) => {
       try {
         if (platform === "darwin") {
-          const template = buildMacDockMenuTemplate(captains, handlers, adapter.resolveMessage);
+          const template = buildMacDockMenuTemplate(
+            captains,
+            handlers,
+            adapter.resolveMessage,
+            adapter.createMenuSymbol,
+          );
           adapter.setMacDockMenu(template);
         } else if (platform === "win32") {
           const tasks = buildWindowsUserTasks(
@@ -308,7 +371,7 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
       if (hasApplied) apply(currentCaptains);
     });
 
-    // Expose "New chat" on the macOS Dock menu right away without wiping persisted Windows tasks.
+    // Expose "New chat" and "Show quota" on the macOS Dock menu right away without wiping persisted Windows tasks.
     if (platform === "darwin") {
       apply(currentCaptains);
       hasApplied = true;

@@ -13836,5 +13836,21 @@
   "7b7bd7b7dae93d22": "Não foi possível iniciar o Tandem Listen",
   "e717a7789e73f415": "Não foi possível cancelar o Tandem Listen",
   "5f3e091c7724c8c2": "Parar Tandem Listen",
-  "248ea4a8a0849d82": "Enviar fala capturada"
+  "248ea4a8a0849d82": "Enviar fala capturada",
+  "a959d634705a5dc5": "Novo chat",
+  "cd462e61bdedea95": "Mostrar cota",
+  "4cd1671b484d16c1": "Mostrar recentes",
+  "3bf12195f4b1c686": "Unread notifications",
+  "bb1a0363b6c19565": "Chefe dos capitães",
+  "3a76b11223501fb2": "Redefinir ações rápidas do ícone do app para o padrão",
+  "3278eea2039fc989": ["Espaço ", ["position"], " · mais perto do ícone"],
+  "2bb187580f63c101": ["Espaço ", ["position"]],
+  "ae852b58f5a8aa67": "Somente no Dock do desktop",
+  "62b5074f3ec4e0f2": [["subtitle"], " · ", ["slot"]],
+  "0e72fe65ba24bab0": ["Mover ", ["action"], " para cima"],
+  "fb50af25f84af6d9": ["Mover ", ["action"], " para baixo"],
+  "23dd5cd7d2d5f951": ["Remover ", ["action"]],
+  "9b34a93347b03a6e": "Escolha quais capitães e atalhos aparecem ao manter pressionado o ícone do app móvel (primeiros 4 espaços). O Dock do desktop sempre mostra Novo chat, Mostrar cota e todos os capitães ativos.",
+  "d133f1607e70beef": "Ações rápidas do ícone do app",
+  "7bc5d66e0be43d7d": "ícone app atalhos ações rápidas dock capitães mostrar cota"
 }

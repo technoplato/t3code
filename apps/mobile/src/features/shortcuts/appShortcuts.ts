@@ -1,9 +1,11 @@
 import {
-  clampMobileQuickActionCount,
   MAX_MOBILE_QUICK_ACTIONS,
+  resolveMobileQuickActionEntries,
   type CaptainQuickAction,
+  type ResolvedMobileQuickActionEntry,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
+import type { AppQuickActionSlot } from "@t3tools/contracts/settings";
 import type { Action } from "expo-quick-actions";
 import { type M, mSource, msg } from "gt-react-native";
 
@@ -20,8 +22,6 @@ const RECENTS_SHORTCUT_ALIAS_HREF = "/recents";
 
 export const UNREAD_NOTIFICATIONS_SHORTCUT_ID = "unread-notifications";
 export const UNREAD_NOTIFICATIONS_SHORTCUT_HREF = "/settings/unread-notifications";
-
-const SHORTCUT_ICON = "shortcut_icon";
 
 const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/[^/?#]+$/;
 
@@ -65,22 +65,14 @@ export function quickActionsEqual(
   });
 }
 
-/**
- * App-icon Quick Actions ordered closest to the icon on iOS (index 0 at bottom in Dock/lower rows).
- * Ranked captains occupy `0..min(captains.length, maxCount) - 1`; outer slots fall back to defaults.
- */
-export function buildQuickActions(
-  platform: "ios" | "android",
-  m: M = mSource,
-  unreadCount = 0,
-  captains: ReadonlyArray<CaptainQuickAction> = [],
-  maxCount = MAX_MOBILE_QUICK_ACTIONS,
-): Action[] {
-  const limit = clampMobileQuickActionCount(maxCount);
-  if (limit === 0) return [];
-
-  const ios = platform === "ios";
-  const captainActions: Action[] = captains.slice(0, limit).map((captain) => {
+function entryToAction(
+  entry: ResolvedMobileQuickActionEntry,
+  ios: boolean,
+  m: M,
+  unreadSubtitle: string,
+): Action {
+  if (entry.kind === "captain") {
+    const { captain } = entry;
     const displayTitle = captain.title.trim() || m(msg("Captain"));
     const candidateSubtitle =
       captain.subtitle && captain.subtitle !== displayTitle
@@ -95,46 +87,66 @@ export function buildQuickActions(
       id: captain.id,
       title: displayTitle,
       ...(ios && subtitle !== undefined ? { subtitle } : {}),
-      icon: ios
-        ? captain.captainKind === "chief"
-          ? "symbol:crown"
-          : "symbol:star.circle"
-        : SHORTCUT_ICON,
+      icon: ios ? `symbol:${captain.sfSymbol}` : captain.androidIcon,
       params: { href: captain.href },
     };
+  }
+
+  const icon = ios ? `symbol:${entry.sfSymbol}` : entry.androidIcon;
+  switch (entry.id) {
+    case "new-task":
+      return {
+        id: NEW_CHAT_SHORTCUT_ID,
+        title: m(msg("New chat")),
+        icon,
+        params: { href: NEW_CHAT_SHORTCUT_HREF },
+      };
+    case "usage":
+      return {
+        id: QUOTA_SHORTCUT_ID,
+        title: m(msg("Show quota")),
+        icon,
+        params: { href: QUOTA_SHORTCUT_HREF },
+      };
+    case "recents":
+      return {
+        id: RECENTS_SHORTCUT_ID,
+        title: m(msg("Show recents")),
+        icon,
+        params: { href: RECENTS_SHORTCUT_HREF },
+      };
+    case "unread-notifications":
+      return {
+        id: UNREAD_NOTIFICATIONS_SHORTCUT_ID,
+        title: m(msg("Unread notifications")),
+        ...(ios ? { subtitle: unreadSubtitle } : {}),
+        icon,
+        params: { href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF },
+      };
+  }
+}
+
+/**
+ * App-icon Quick Actions ordered closest to the icon on iOS (index 0 at bottom in Dock/lower rows).
+ * By default reserves the outer slot (`limit - 1`) for `Show quota` whenever `limit >= 2` and
+ * captains exist; when `configuredSlots` is set, honors the user's explicit selection and order.
+ */
+export function buildQuickActions(
+  platform: "ios" | "android",
+  m: M = mSource,
+  unreadCount = 0,
+  captains: ReadonlyArray<CaptainQuickAction> = [],
+  maxCount = MAX_MOBILE_QUICK_ACTIONS,
+  configuredSlots: ReadonlyArray<AppQuickActionSlot> = [],
+): Action[] {
+  const entries = resolveMobileQuickActionEntries({
+    captains,
+    configuredSlots,
+    maxCount,
   });
+  if (entries.length === 0) return [];
 
-  const remaining = limit - captainActions.length;
-  if (remaining <= 0) return captainActions;
-
+  const ios = platform === "ios";
   const unreadSubtitle = unreadNotificationCountSubtitle(unreadCount, m);
-  const fallbackActions: Action[] = [
-    {
-      id: NEW_CHAT_SHORTCUT_ID,
-      title: m(msg("New chat")),
-      icon: ios ? "symbol:square.and.pencil" : SHORTCUT_ICON,
-      params: { href: NEW_CHAT_SHORTCUT_HREF },
-    },
-    {
-      id: QUOTA_SHORTCUT_ID,
-      title: m(msg("Show quota")),
-      icon: ios ? "symbol:chart.bar.xaxis" : SHORTCUT_ICON,
-      params: { href: QUOTA_SHORTCUT_HREF },
-    },
-    {
-      id: RECENTS_SHORTCUT_ID,
-      title: m(msg("Show recents")),
-      icon: ios ? "symbol:clock.arrow.circlepath" : SHORTCUT_ICON,
-      params: { href: RECENTS_SHORTCUT_HREF },
-    },
-    {
-      id: UNREAD_NOTIFICATIONS_SHORTCUT_ID,
-      title: m(msg("Unread notifications")),
-      ...(ios ? { subtitle: unreadSubtitle } : {}),
-      icon: ios ? "symbol:bell.badge" : SHORTCUT_ICON,
-      params: { href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF },
-    },
-  ];
-
-  return [...captainActions, ...fallbackActions.slice(0, remaining)];
+  return entries.map((entry) => entryToAction(entry, ios, m, unreadSubtitle));
 }

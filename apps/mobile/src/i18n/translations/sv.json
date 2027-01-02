@@ -8715,5 +8715,19 @@
   "d7d74ac6a9f96f6a": "Stoppa",
   "f925afb8c4060738": "Lyssna på Tandem-tal",
   "696e72049be22d60": "Kunde inte stoppa Tandem Listen",
-  "e717a7789e73f415": "Kunde inte avbryta Tandem Listen"
+  "e717a7789e73f415": "Kunde inte avbryta Tandem Listen",
+  "b400b8c26d44f035": "Välj vilka kaptener och genvägar som visas när du håller inne appikonen. Mobilen visar de första 4 platserna, med plats 1 närmast ikonen. Synkroniseras mellan anslutna enheter.",
+  "d133f1607e70beef": "Snabbåtgärder på appikonen",
+  "3278eea2039fc989": ["Plats ", ["position"], " · närmast ikonen"],
+  "2bb187580f63c101": ["Plats ", ["position"]],
+  "ae852b58f5a8aa67": "Endast datorns Dock",
+  "0e72fe65ba24bab0": ["Flytta ", ["action"], " upp"],
+  "fb50af25f84af6d9": ["Flytta ", ["action"], " ned"],
+  "23dd5cd7d2d5f951": ["Ta bort ", ["action"]],
+  "c5e6273d6dee8ac8": "Tillgängliga genvägar",
+  "ee4f311fa0465138": ["Lägg till ", ["action"]],
+  "c25bd4a5cd20c61f": "Återställ snabbåtgärder",
+  "3a28b491787504ad": "appikon",
+  "4512594b14cc83a9": "snabbåtgärder",
+  "ce78db35574904b9": "genvägar"
 }

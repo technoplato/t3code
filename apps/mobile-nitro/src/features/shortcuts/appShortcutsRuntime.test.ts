@@ -3,6 +3,7 @@ import {
   type CaptainQuickAction,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AppQuickActionSlot } from "@t3tools/contracts/settings";
 import type { AppShortcutItem } from "app-t3platform";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -18,6 +19,7 @@ describe("createAppShortcutsController (mobile-nitro)", () => {
     vi.useFakeTimers();
     const registry = AtomRegistry.make();
     const captainsAtom = Atom.make<ReadonlyArray<CaptainQuickAction>>([]);
+    const configuredSlotsAtom = Atom.make<ReadonlyArray<AppQuickActionSlot>>([]);
     const readyAtom = Atom.make(false);
     const unreadCountAtom = Atom.make(0);
     let shortcutListener: ((href: string) => void) | undefined;
@@ -35,6 +37,7 @@ describe("createAppShortcutsController (mobile-nitro)", () => {
         openLink,
         registry,
         captainsAtom,
+        configuredSlotsAtom,
         unreadCountAtom,
         readyAtom,
       });
@@ -99,10 +102,21 @@ describe("createAppShortcutsController (mobile-nitro)", () => {
       controller.republish();
       expect(setAppShortcuts).toHaveBeenCalledTimes(3);
 
+      // Updating configuredSlotsAtom republishes immediately with explicit user order.
+      registry.set(configuredSlotsAtom, [
+        { kind: "captain", threadId: ThreadId.make("thread-t3"), environmentId: ENV_ID },
+        { kind: "builtin", id: "usage" },
+      ]);
+      expect(setAppShortcuts).toHaveBeenCalledTimes(4);
+      expect(setAppShortcuts.mock.calls[3]?.[0]?.map((i) => i.id).slice(0, 2)).toEqual([
+        `thread:/threads/${ENV_ID}/thread-t3`,
+        "usage",
+      ]);
+
       controller.dispose();
       expect(shortcutListener).toBeUndefined();
       registry.set(captainsAtom, []);
-      expect(setAppShortcuts).toHaveBeenCalledTimes(3);
+      expect(setAppShortcuts).toHaveBeenCalledTimes(4);
     } finally {
       registry.dispose();
       vi.useRealTimers();

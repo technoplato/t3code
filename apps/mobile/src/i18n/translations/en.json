@@ -8463,5 +8463,19 @@
   "d7d74ac6a9f96f6a": "Stop",
   "f925afb8c4060738": "Listen to Tandem speech",
   "696e72049be22d60": "Failed to stop Tandem Listen",
-  "e717a7789e73f415": "Failed to cancel Tandem Listen"
+  "e717a7789e73f415": "Failed to cancel Tandem Listen",
+  "b400b8c26d44f035": "Choose which captains and shortcuts appear when long-pressing the app icon. Mobile shows the first 4 slots, with slot 1 closest to the icon. Synced across connected devices.",
+  "d133f1607e70beef": "App icon quick actions",
+  "3278eea2039fc989": ["Slot ", ["position"], " · closest to icon"],
+  "2bb187580f63c101": ["Slot ", ["position"]],
+  "ae852b58f5a8aa67": "Desktop Dock only",
+  "0e72fe65ba24bab0": ["Move ", ["action"], " up"],
+  "fb50af25f84af6d9": ["Move ", ["action"], " down"],
+  "23dd5cd7d2d5f951": ["Remove ", ["action"]],
+  "c5e6273d6dee8ac8": "Available shortcuts",
+  "ee4f311fa0465138": ["Add ", ["action"]],
+  "c25bd4a5cd20c61f": "Reset quick actions",
+  "3a28b491787504ad": "app icon",
+  "4512594b14cc83a9": "quick actions",
+  "ce78db35574904b9": "shortcuts"
 }

@@ -1,5 +1,5 @@
 import { buildCaptainQuickActions } from "@t3tools/client-runtime/captain-quick-actions";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -25,29 +25,37 @@ function sampleCaptains(count: number) {
     },
     {
       environmentId: ENV_ID,
-      id: ThreadId.make("thread-t3"),
-      title: "captain t3",
-      subtitle: "t3code",
+      id: ThreadId.make("thread-alpha"),
+      title: "captain alpha",
+      subtitle: "workspace-a",
+      projectId: ProjectId.make("proj-alpha"),
+      projectIcon: { kind: "lucide", name: "terminal", color: "blue" },
       threadSearch: { activityAt: 500, opens: null },
     },
     {
       environmentId: ENV_ID,
-      id: ThreadId.make("thread-tandem"),
-      title: "captain tandem",
-      subtitle: "Tandem",
+      id: ThreadId.make("thread-beta"),
+      title: "captain beta",
+      subtitle: "workspace-b",
+      projectId: ProjectId.make("proj-beta"),
+      projectIcon: { kind: "lucide", name: "smartphone", color: "teal" },
       threadSearch: { activityAt: 400, opens: null },
     },
     {
       environmentId: ENV_ID,
-      id: ThreadId.make("thread-silvia"),
-      title: "captain silvia",
+      id: ThreadId.make("thread-gamma"),
+      title: "captain gamma",
+      projectId: ProjectId.make("proj-gamma"),
+      projectIcon: { kind: "emoji", emoji: "🎙️" },
       threadSearch: { activityAt: 300, opens: null },
     },
     {
       environmentId: ENV_ID,
-      id: ThreadId.make("thread-death"),
-      title: "captain death",
-      subtitle: "death",
+      id: ThreadId.make("thread-delta"),
+      title: "captain delta",
+      subtitle: "workspace-d",
+      projectId: ProjectId.make("proj-delta"),
+      projectIcon: { kind: "emoji", emoji: "🗄️" },
       threadSearch: { activityAt: 200, opens: null },
     },
   ]);
@@ -134,7 +142,7 @@ describe("buildQuickActions", () => {
     expect(caughtUp[3]?.subtitle).toBe("All caught up");
   });
 
-  it("places 1-3 active captains at index 0..N-1 closest to the icon and fills outer slots with fallbacks", () => {
+  it("places 1-2 active captains closest to the icon and keeps Show quota at outer slot 3", () => {
     const actions = buildQuickActions("ios", undefined, 5, sampleCaptains(2));
     expect(actions).toEqual([
       {
@@ -145,11 +153,11 @@ describe("buildQuickActions", () => {
         params: { href: `/threads/${ENV_ID}/mcp%3Alaunch%3Achief01` },
       },
       {
-        id: `thread:/threads/${ENV_ID}/thread-t3`,
-        title: "captain t3",
-        subtitle: "t3code",
-        icon: "symbol:star.circle",
-        params: { href: `/threads/${ENV_ID}/thread-t3` },
+        id: `thread:/threads/${ENV_ID}/thread-alpha`,
+        title: "captain alpha",
+        subtitle: "workspace-a",
+        icon: "symbol:terminal",
+        params: { href: `/threads/${ENV_ID}/thread-alpha` },
       },
       {
         id: "new-task",
@@ -169,7 +177,7 @@ describe("buildQuickActions", () => {
     }
   });
 
-  it("fills all 4 slots with top 4 ranked captains (Chief at index 0) when 5+ captains exist", () => {
+  it("reserves Show quota at index 3 by default even with 5+ captains and uses distinct SF Symbols", () => {
     const actions = buildQuickActions("ios", undefined, 1, sampleCaptains(5));
     expect(actions).toEqual([
       {
@@ -180,26 +188,42 @@ describe("buildQuickActions", () => {
         params: { href: `/threads/${ENV_ID}/mcp%3Alaunch%3Achief01` },
       },
       {
-        id: `thread:/threads/${ENV_ID}/thread-t3`,
-        title: "captain t3",
-        subtitle: "t3code",
-        icon: "symbol:star.circle",
-        params: { href: `/threads/${ENV_ID}/thread-t3` },
+        id: `thread:/threads/${ENV_ID}/thread-alpha`,
+        title: "captain alpha",
+        subtitle: "workspace-a",
+        icon: "symbol:terminal",
+        params: { href: `/threads/${ENV_ID}/thread-alpha` },
       },
       {
-        id: `thread:/threads/${ENV_ID}/thread-tandem`,
-        title: "captain tandem",
-        subtitle: "Tandem",
-        icon: "symbol:star.circle",
-        params: { href: `/threads/${ENV_ID}/thread-tandem` },
+        id: `thread:/threads/${ENV_ID}/thread-beta`,
+        title: "captain beta",
+        subtitle: "workspace-b",
+        icon: "symbol:iphone",
+        params: { href: `/threads/${ENV_ID}/thread-beta` },
       },
       {
-        id: `thread:/threads/${ENV_ID}/thread-silvia`,
-        title: "captain silvia",
-        subtitle: "Captain",
-        icon: "symbol:star.circle",
-        params: { href: `/threads/${ENV_ID}/thread-silvia` },
+        id: "usage",
+        title: "Show quota",
+        icon: "symbol:chart.bar.xaxis",
+        params: { href: "/settings/usage?tab=limits" },
       },
+    ]);
+    const icons = actions.map((action) => action.icon);
+    expect(new Set(icons).size).toBe(4);
+  });
+
+  it("honors custom configuredSlots on iOS so 4 explicit captains can replace Chief and Quota", () => {
+    const actions = buildQuickActions("ios", undefined, 0, sampleCaptains(5), 4, [
+      { kind: "captain", threadId: ThreadId.make("thread-alpha"), environmentId: ENV_ID },
+      { kind: "captain", threadId: ThreadId.make("thread-beta"), environmentId: ENV_ID },
+      { kind: "captain", threadId: ThreadId.make("thread-gamma"), environmentId: ENV_ID },
+      { kind: "captain", threadId: ThreadId.make("thread-delta"), environmentId: ENV_ID },
+    ]);
+    expect(actions.map((action) => [action.title, action.icon])).toEqual([
+      ["captain alpha", "symbol:terminal"],
+      ["captain beta", "symbol:iphone"],
+      ["captain gamma", "symbol:mic"],
+      ["captain delta", "symbol:folder"],
     ]);
   });
 
@@ -241,10 +265,10 @@ describe("buildQuickActions", () => {
         params: { href: `/threads/${ENV_ID}/mcp%3Alaunch%3Achief01` },
       },
       {
-        id: `thread:/threads/${ENV_ID}/thread-t3`,
-        title: "captain t3",
+        id: "usage",
+        title: "Show quota",
         icon: "shortcut_icon",
-        params: { href: `/threads/${ENV_ID}/thread-t3` },
+        params: { href: "/settings/usage?tab=limits" },
       },
     ]);
 
@@ -259,8 +283,8 @@ describe("buildQuickActions", () => {
         {
           environmentId: ENV_ID,
           id: ThreadId.make("thread-dup"),
-          title: "t3code",
-          subtitle: "t3code",
+          title: "workspace-a",
+          subtitle: "workspace-a",
         },
         {
           environmentId: ENV_ID,
@@ -274,7 +298,7 @@ describe("buildQuickActions", () => {
     const actions = buildQuickActions("ios", undefined, 0, captains);
     expect(actions[0]).toMatchObject({ title: "Captain" });
     expect("subtitle" in actions[0]!).toBe(false);
-    expect(actions[1]).toMatchObject({ title: "t3code" });
+    expect(actions[1]).toMatchObject({ title: "workspace-a" });
     expect("subtitle" in actions[1]!).toBe(false);
   });
 });

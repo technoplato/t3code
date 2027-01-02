@@ -756,6 +756,15 @@ describe("DesktopWindow", () => {
         yield* openSettingsWhileLoading;
         assert.equal(fakeWindow.send.mock.calls.length, 2);
         assert.equal(fakeWindow.loadURL.mock.lastCall?.[0], "t3code-dev://app/#/settings");
+
+        // A new window opened by Dock "Show quota" navigates straight to #/usage.
+        yield* Ref.set(mainWindow, Option.none());
+        fakeWindow.window.webContents.isLoadingMainFrame = () => true;
+        yield* desktopWindow.dispatchMenuAction("open-usage");
+        fakeWindow.webContentsOnce.mock.calls.findLast(
+          ([name]) => name === "did-finish-load",
+        )?.[1]();
+        assert.equal(fakeWindow.loadURL.mock.lastCall?.[0], "t3code-dev://app/#/usage");
       }).pipe(Effect.provide(layer));
     }),
   );

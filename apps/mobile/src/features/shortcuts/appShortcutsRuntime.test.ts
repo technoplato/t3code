@@ -3,6 +3,7 @@ import {
   type CaptainQuickAction,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { AppQuickActionSlot } from "@t3tools/contracts/settings";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 type MockQuickAction = {
@@ -28,6 +29,8 @@ const quickActionsState = vi.hoisted(() => ({
   unreadSubscribers: [] as Array<(count: number) => void>,
   captains: [] as ReadonlyArray<CaptainQuickAction>,
   captainSubscribers: [] as Array<(captains: ReadonlyArray<CaptainQuickAction>) => void>,
+  configuredSlots: [] as ReadonlyArray<AppQuickActionSlot>,
+  configuredSubscribers: [] as Array<(slots: ReadonlyArray<AppQuickActionSlot>) => void>,
   ready: true,
   readySubscribers: [] as Array<(ready: boolean) => void>,
   pendingAppIntentHrefs: [] as string[],
@@ -35,6 +38,7 @@ const quickActionsState = vi.hoisted(() => ({
   stopAppIntentNavigation: vi.fn<() => void>(),
   unreadAtom: Symbol("unreadNotificationCountAtom"),
   captainsAtom: Symbol("captainQuickActionsAtom"),
+  configuredAtom: Symbol("configuredAppQuickActionsAtom"),
   readyAtom: Symbol("captainQuickActionsReadyAtom"),
 }));
 
@@ -118,6 +122,7 @@ vi.mock("../agent-awareness/unreadNotifications", () => ({
 }));
 vi.mock("./captainQuickActions", () => ({
   captainQuickActionsAtom: quickActionsState.captainsAtom,
+  configuredAppQuickActionsAtom: quickActionsState.configuredAtom,
   captainQuickActionsReadyAtom: quickActionsState.readyAtom,
 }));
 vi.mock("../../state/atom-registry", () => ({
@@ -125,9 +130,11 @@ vi.mock("../../state/atom-registry", () => ({
     get: (atom: unknown) =>
       atom === quickActionsState.captainsAtom
         ? quickActionsState.captains
-        : atom === quickActionsState.readyAtom
-          ? quickActionsState.ready
-          : quickActionsState.unreadCount,
+        : atom === quickActionsState.configuredAtom
+          ? quickActionsState.configuredSlots
+          : atom === quickActionsState.readyAtom
+            ? quickActionsState.ready
+            : quickActionsState.unreadCount,
     subscribe: (
       atom: unknown,
       listener: (value: unknown) => void,
@@ -143,6 +150,18 @@ vi.mock("../../state/atom-registry", () => ({
             listener as (captains: ReadonlyArray<CaptainQuickAction>) => void,
           );
           if (index !== -1) quickActionsState.captainSubscribers.splice(index, 1);
+        };
+      }
+      if (atom === quickActionsState.configuredAtom) {
+        quickActionsState.configuredSubscribers.push(
+          listener as (slots: ReadonlyArray<AppQuickActionSlot>) => void,
+        );
+        if (options?.immediate) listener(quickActionsState.configuredSlots);
+        return () => {
+          const index = quickActionsState.configuredSubscribers.indexOf(
+            listener as (slots: ReadonlyArray<AppQuickActionSlot>) => void,
+          );
+          if (index !== -1) quickActionsState.configuredSubscribers.splice(index, 1);
         };
       }
       if (atom === quickActionsState.readyAtom) {
@@ -192,6 +211,11 @@ describe("installAppShortcuts", () => {
     for (const listener of quickActionsState.captainSubscribers) listener(captains);
   };
 
+  const setConfiguredSlots = (slots: ReadonlyArray<AppQuickActionSlot>) => {
+    quickActionsState.configuredSlots = slots;
+    for (const listener of quickActionsState.configuredSubscribers) listener(slots);
+  };
+
   const setReady = (ready: boolean) => {
     quickActionsState.ready = ready;
     for (const listener of quickActionsState.readySubscribers) listener(ready);
@@ -219,6 +243,8 @@ describe("installAppShortcuts", () => {
     quickActionsState.unreadSubscribers.length = 0;
     quickActionsState.captains = [];
     quickActionsState.captainSubscribers.length = 0;
+    quickActionsState.configuredSlots = [];
+    quickActionsState.configuredSubscribers.length = 0;
     quickActionsState.ready = true;
     quickActionsState.readySubscribers.length = 0;
     quickActionsState.pendingAppIntentHrefs.length = 0;
@@ -310,6 +336,18 @@ describe("installAppShortcuts", () => {
     await vi.waitFor(() => {
       expect(quickActionsState.setItems).toHaveBeenCalledTimes(4);
     });
+
+    // Updating configuredSlots republishes immediately with the explicit order (excluding Chief).
+    setConfiguredSlots([
+      { kind: "captain", threadId: ThreadId.make("thread-t3"), environmentId: ENV_ID },
+      { kind: "builtin", id: "usage" },
+    ]);
+    await vi.waitFor(() => {
+      expect(quickActionsState.setItems).toHaveBeenCalledTimes(5);
+    });
+    expect(
+      quickActionsState.setItems.mock.calls[4]?.[0]?.map((item) => item.id).slice(0, 2),
+    ).toEqual([`thread:/threads/${ENV_ID}/thread-t3`, "usage"]);
     dispose();
   });
 
@@ -353,10 +391,10 @@ describe("installAppShortcuts", () => {
         params: { href: `/threads/${ENV_ID}/thread-chief` },
       },
       {
-        id: `thread:/threads/${ENV_ID}/thread-t3`,
-        title: "captain t3",
+        id: "usage",
+        title: "Show quota",
         icon: "shortcut_icon",
-        params: { href: `/threads/${ENV_ID}/thread-t3` },
+        params: { href: "/settings/usage?tab=limits" },
       },
     ]);
 

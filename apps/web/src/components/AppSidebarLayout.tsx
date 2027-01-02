@@ -78,6 +78,7 @@ import {
 } from "./ui/sidebar";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
+import { readUsagePagePreferences, saveUsagePagePreferences } from "./usage/usagePagePreferences";
 import { resolveThreadRouteRef } from "../threadRoutes";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
@@ -341,6 +342,10 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
     registerMenuAction("open-settings", () => {
       if (!/^\/settings(\/|$)/.test(router.state.location.pathname))
         void router.navigate({ to: "/settings" });
+    }),
+    registerMenuAction("open-usage", () => {
+      saveUsagePagePreferences({ ...readUsagePagePreferences(), metric: "limits" });
+      if (router.state.location.pathname !== "/usage") void router.navigate({ to: "/usage" });
     }),
   ];
   return () => {

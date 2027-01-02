@@ -49,6 +49,7 @@ import { environmentPresentations } from "../../state/presentation";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
+import { registerMenuAction } from "../../shortcuts/dispatcher";
 import { shortcutLabelForCommand } from "../../keybindings";
 import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage-selection";
 import { useUsage } from "../../state/usage";
@@ -393,6 +394,12 @@ export function UsagePage() {
   useEffect(() => {
     if (showingLimits && connectedLimitsEnvironments) autoRefreshLimits();
   }, [showingLimits, connectedLimitsEnvironments]);
+
+  const openUsageLimits = useEffectEvent(() => {
+    selectMetric("limits");
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles desktop Dock Show quota action while /usage is already open
+  useEffect(() => registerMenuAction("open-usage", openUsageLimits), []);
 
   const days = enumerateDays(shownWindow.sinceDay, shownWindow.untilDay);
   const hours =

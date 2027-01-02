@@ -1,9 +1,11 @@
 import {
-  clampMobileQuickActionCount,
   MAX_MOBILE_QUICK_ACTIONS,
+  resolveMobileQuickActionEntries,
   type CaptainQuickAction,
+  type ResolvedMobileQuickActionEntry,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
+import type { AppQuickActionSlot } from "@t3tools/contracts/settings";
 import type { AppShortcutItem } from "app-t3platform";
 import { msg } from "gt-i18n";
 
@@ -68,20 +70,13 @@ export function appShortcutItemsEqual(
   });
 }
 
-/**
- * App-icon Quick Actions ordered closest to the icon (iOS index 0 at bottom in Dock; Android
- * `setRank(index)`). Ranked captains take `0..min(captains.length, maxCount) - 1`; outer slots fall back.
- */
-export function buildAppShortcutItems(
-  resolve: MessageResolver = m,
-  unreadCount = 0,
-  captains: ReadonlyArray<CaptainQuickAction> = [],
-  maxCount = MAX_MOBILE_QUICK_ACTIONS,
-): AppShortcutItem[] {
-  const limit = clampMobileQuickActionCount(maxCount);
-  if (limit === 0) return [];
-
-  const captainItems: AppShortcutItem[] = captains.slice(0, limit).map((captain) => {
+function entryToAppShortcutItem(
+  entry: ResolvedMobileQuickActionEntry,
+  resolve: MessageResolver,
+  unreadSubtitle: string,
+): AppShortcutItem {
+  if (entry.kind === "captain") {
+    const { captain } = entry;
     const displayTitle = captain.title.trim() || resolve(msg("Captain"));
     const candidateSubtitle =
       captain.subtitle && captain.subtitle !== displayTitle
@@ -97,44 +92,65 @@ export function buildAppShortcutItems(
       title: displayTitle,
       subtitle,
       href: captain.href,
-      icon: captain.captainKind === "chief" ? "crown" : "star.circle",
+      icon: captain.sfSymbol,
     };
-  });
+  }
 
-  const remaining = limit - captainItems.length;
-  if (remaining <= 0) return captainItems;
+  switch (entry.id) {
+    case "new-task":
+      return {
+        id: NEW_CHAT_SHORTCUT_ID,
+        title: resolve(msg("New chat")),
+        subtitle: "",
+        href: NEW_CHAT_SHORTCUT_HREF,
+        icon: entry.sfSymbol,
+      };
+    case "usage":
+      return {
+        id: QUOTA_SHORTCUT_ID,
+        title: resolve(msg("Show quota")),
+        subtitle: "",
+        href: QUOTA_SHORTCUT_HREF,
+        icon: entry.sfSymbol,
+      };
+    case "recents":
+      return {
+        id: RECENTS_SHORTCUT_ID,
+        title: resolve(msg("Show recents")),
+        subtitle: "",
+        href: RECENTS_SHORTCUT_HREF,
+        icon: entry.sfSymbol,
+      };
+    case "unread-notifications":
+      return {
+        id: UNREAD_NOTIFICATIONS_SHORTCUT_ID,
+        title: resolve(msg("Unread notifications")),
+        subtitle: unreadSubtitle,
+        href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF,
+        icon: entry.sfSymbol,
+      };
+  }
+}
+
+/**
+ * App-icon Quick Actions ordered closest to the icon (iOS index 0 at bottom in Dock; Android
+ * `setRank(index)`). By default reserves the outer slot (`limit - 1`) for `Show quota` whenever
+ * `limit >= 2` and captains exist; when `configuredSlots` is set, honors the user's explicit slots.
+ */
+export function buildAppShortcutItems(
+  resolve: MessageResolver = m,
+  unreadCount = 0,
+  captains: ReadonlyArray<CaptainQuickAction> = [],
+  maxCount = MAX_MOBILE_QUICK_ACTIONS,
+  configuredSlots: ReadonlyArray<AppQuickActionSlot> = [],
+): AppShortcutItem[] {
+  const entries = resolveMobileQuickActionEntries({
+    captains,
+    configuredSlots,
+    maxCount,
+  });
+  if (entries.length === 0) return [];
 
   const unreadSubtitle = unreadNotificationCountSubtitle(unreadCount, resolve);
-  const fallbackItems: AppShortcutItem[] = [
-    {
-      id: NEW_CHAT_SHORTCUT_ID,
-      title: resolve(msg("New chat")),
-      subtitle: "",
-      href: NEW_CHAT_SHORTCUT_HREF,
-      icon: "square.and.pencil",
-    },
-    {
-      id: QUOTA_SHORTCUT_ID,
-      title: resolve(msg("Show quota")),
-      subtitle: "",
-      href: QUOTA_SHORTCUT_HREF,
-      icon: "chart.bar.xaxis",
-    },
-    {
-      id: RECENTS_SHORTCUT_ID,
-      title: resolve(msg("Show recents")),
-      subtitle: "",
-      href: RECENTS_SHORTCUT_HREF,
-      icon: "clock.arrow.circlepath",
-    },
-    {
-      id: UNREAD_NOTIFICATIONS_SHORTCUT_ID,
-      title: resolve(msg("Unread notifications")),
-      subtitle: unreadSubtitle,
-      href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF,
-      icon: "bell.badge",
-    },
-  ];
-
-  return [...captainItems, ...fallbackItems.slice(0, remaining)];
+  return entries.map((entry) => entryToAppShortcutItem(entry, resolve, unreadSubtitle));
 }

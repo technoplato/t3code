@@ -14130,5 +14130,21 @@
   "7b7bd7b7dae93d22": "Tandem Listen konnte nicht gestartet werden",
   "e717a7789e73f415": "Tandem Listen konnte nicht abgebrochen werden",
   "5f3e091c7724c8c2": "Tandem Listen stoppen",
-  "248ea4a8a0849d82": "Erfasste Sprache senden"
+  "248ea4a8a0849d82": "Erfasste Sprache senden",
+  "a959d634705a5dc5": "Neuer Chat",
+  "cd462e61bdedea95": "Kontingent anzeigen",
+  "4cd1671b484d16c1": "Verlauf anzeigen",
+  "3bf12195f4b1c686": "Unread notifications",
+  "bb1a0363b6c19565": "Chef-Captain",
+  "3a76b11223501fb2": "App-Symbol-Schnellaktionen auf Standard zurücksetzen",
+  "3278eea2039fc989": ["Platz ", ["position"], " · am nächsten am Symbol"],
+  "2bb187580f63c101": ["Platz ", ["position"]],
+  "ae852b58f5a8aa67": "Nur Desktop-Dock",
+  "62b5074f3ec4e0f2": [["subtitle"], " · ", ["slot"]],
+  "0e72fe65ba24bab0": [["action"], " nach oben verschieben"],
+  "fb50af25f84af6d9": [["action"], " nach unten verschieben"],
+  "23dd5cd7d2d5f951": [["action"], " entfernen"],
+  "9b34a93347b03a6e": "Wähle aus, welche Captains und Kurzbefehle beim langen Drücken auf das mobile App-Symbol erscheinen (erste 4 Plätze). Das Desktop-Dock zeigt immer „Neuer Chat“, „Kontingent anzeigen“ und alle aktiven Captains.",
+  "d133f1607e70beef": "App-Symbol-Schnellaktionen",
+  "7bc5d66e0be43d7d": "App-Symbol Kurzbefehle Schnellaktionen Dock Captains Kontingent anzeigen"
 }

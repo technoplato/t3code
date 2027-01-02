@@ -2,7 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import { DEFAULT_READ_ALOUD_SETTINGS, ReadAloudSettings } from "./readAloud.ts";
-import { type CommandId, ProjectId } from "./baseSchemas.ts";
+import { type CommandId, EnvironmentId, ProjectId, ThreadId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
   ProviderInstanceEnvironment,
@@ -440,5 +440,31 @@ describe("synced readAloud settings", () => {
     };
     expect(encodeServerSettings(decodeServerSettings(synced))).toMatchObject(synced);
     expect(decodeServerSettingsPatch(synced)).toEqual(synced);
+  });
+
+  it("round-trips appQuickActions on ServerSettings and drops malformed entries individually", () => {
+    expect(decodeServerSettings({}).appQuickActions).toEqual([]);
+    const slots = [
+      {
+        kind: "captain" as const,
+        threadId: ThreadId.make("thread-a"),
+        environmentId: EnvironmentId.make("env-1"),
+      },
+      { kind: "captain" as const, threadId: ThreadId.make("thread-b") },
+      { kind: "builtin" as const, id: "usage" as const },
+    ];
+    expect(decodeServerSettingsPatch({ appQuickActions: slots })).toEqual({
+      appQuickActions: slots,
+    });
+    expect(
+      decodeServerSettings({
+        appQuickActions: [
+          slots[0],
+          { kind: "builtin", id: "unknown-builtin" },
+          "invalid-entry",
+          slots[2],
+        ],
+      }).appQuickActions,
+    ).toEqual([slots[0], slots[2]]);
   });
 });

@@ -952,6 +952,22 @@ describe("synchronized thread navigation history", () => {
     });
     expect(decoded.threadNavigationHistory).toEqual([entry("valid", 500)]);
   });
+
+  it("replaces appQuickActions whole on patch including clearing to empty", () => {
+    const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      appQuickActions: [
+        { kind: "captain", threadId: ThreadId.make("t-1"), environmentId: envA },
+        { kind: "builtin", id: "usage" },
+      ],
+    });
+    expect(first.appQuickActions).toEqual([
+      { kind: "captain", threadId: ThreadId.make("t-1"), environmentId: envA },
+      { kind: "builtin", id: "usage" },
+    ]);
+
+    const cleared = applyServerSettingsPatch(first, { appQuickActions: [] });
+    expect(cleared.appQuickActions).toEqual([]);
+  });
 });
 
 describe("thread scroll positions", () => {

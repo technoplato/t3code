@@ -74,6 +74,7 @@ describe("startDesktopCaptainQuickActions", () => {
     expect(setCaptainQuickActions).toHaveBeenLastCalledWith([]);
 
     const five = makeFiveCaptains();
+    expect(new Set(five.map((c) => c.sfSymbol)).size).toBe(5);
     registry.set(captainsAtom, five);
     expect(setCaptainQuickActions).toHaveBeenCalledTimes(2);
     expect(setCaptainQuickActions).toHaveBeenLastCalledWith(five);

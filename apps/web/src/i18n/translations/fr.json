@@ -13935,5 +13935,21 @@
   "7b7bd7b7dae93d22": "Impossible de démarrer Tandem Listen",
   "e717a7789e73f415": "Impossible d’annuler Tandem Listen",
   "5f3e091c7724c8c2": "Arrêter Tandem Listen",
-  "248ea4a8a0849d82": "Envoyer la parole capturée"
+  "248ea4a8a0849d82": "Envoyer la parole capturée",
+  "a959d634705a5dc5": "Nouvelle discussion",
+  "cd462e61bdedea95": "Afficher le quota",
+  "4cd1671b484d16c1": "Afficher les récents",
+  "3bf12195f4b1c686": "Unread notifications",
+  "bb1a0363b6c19565": "Chef des capitaines",
+  "3a76b11223501fb2": "Réinitialiser les actions rapides de l'icône par défaut",
+  "3278eea2039fc989": ["Emplacement ", ["position"], " · le plus proche de l'icône"],
+  "2bb187580f63c101": ["Emplacement ", ["position"]],
+  "ae852b58f5a8aa67": "Dock de bureau uniquement",
+  "62b5074f3ec4e0f2": [["subtitle"], " · ", ["slot"]],
+  "0e72fe65ba24bab0": ["Monter ", ["action"]],
+  "fb50af25f84af6d9": ["Descendre ", ["action"]],
+  "23dd5cd7d2d5f951": ["Retirer ", ["action"]],
+  "9b34a93347b03a6e": "Choisissez quels capitaines et raccourcis apparaissent lors d'un appui long sur l'icône mobile (4 premiers emplacements). Le Dock de bureau affiche toujours Nouveau chat, Afficher le quota et tous les capitaines actifs.",
+  "d133f1607e70beef": "Actions rapides de l'icône",
+  "7bc5d66e0be43d7d": "icône app raccourcis actions rapides dock capitaines afficher quota"
 }

@@ -109,6 +109,9 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`tab order`,
     msg({ context: "settings search keyword" })`reorder`,
     msg({ context: "settings search keyword" })`hide tabs`,
+    msg({ context: "settings search keyword" })`app icon`,
+    msg({ context: "settings search keyword" })`quick actions`,
+    msg({ context: "settings search keyword" })`shortcuts`,
   ],
   SettingsKeyboard: [
     msg({ context: "settings search keyword" })`return key`,

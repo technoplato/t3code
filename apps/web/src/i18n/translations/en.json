@@ -13342,5 +13342,21 @@
   "7b7bd7b7dae93d22": "Failed to start Tandem Listen",
   "e717a7789e73f415": "Failed to cancel Tandem Listen",
   "5f3e091c7724c8c2": "Stop Tandem Listen",
-  "248ea4a8a0849d82": "Send captured speech"
+  "248ea4a8a0849d82": "Send captured speech",
+  "a959d634705a5dc5": "New chat",
+  "cd462e61bdedea95": "Show quota",
+  "4cd1671b484d16c1": "Show recents",
+  "3bf12195f4b1c686": "Unread notifications",
+  "bb1a0363b6c19565": "Chief of captains",
+  "3a76b11223501fb2": "Reset app icon quick actions to default",
+  "3278eea2039fc989": ["Slot ", ["position"], " · closest to icon"],
+  "2bb187580f63c101": ["Slot ", ["position"]],
+  "ae852b58f5a8aa67": "Desktop Dock only",
+  "62b5074f3ec4e0f2": [["subtitle"], " · ", ["slot"]],
+  "0e72fe65ba24bab0": ["Move ", ["action"], " up"],
+  "fb50af25f84af6d9": ["Move ", ["action"], " down"],
+  "23dd5cd7d2d5f951": ["Remove ", ["action"]],
+  "9b34a93347b03a6e": "Choose which captains and shortcuts appear when long-pressing the mobile app icon (first 4 slots). The desktop Dock always shows New chat, Show quota, and all active captains.",
+  "d133f1607e70beef": "App icon quick actions",
+  "7bc5d66e0be43d7d": "app icon shortcuts quick actions dock captains show quota"
 }

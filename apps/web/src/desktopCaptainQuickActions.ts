@@ -1,7 +1,9 @@
 import {
+  BUILTIN_QUICK_ACTION_SF_SYMBOLS,
   captainQuickActionsEqual,
   createCaptainQuickActionsAtom,
   createCaptainQuickActionsReadyAtom,
+  createConfiguredAppQuickActionsAtom,
   type CaptainQuickAction,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import { MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS, type DesktopBridge } from "@t3tools/contracts/ipc";
@@ -14,6 +16,17 @@ import { serverEnvironment } from "./state/server";
 import { allEnvironmentShellsBootstrappedAtom, environmentShell } from "./state/shell";
 import { environmentThreadShells } from "./state/threads";
 
+const DESKTOP_DOCK_RESERVED_SYMBOLS: ReadonlyArray<string> = [
+  BUILTIN_QUICK_ACTION_SF_SYMBOLS["new-task"],
+  BUILTIN_QUICK_ACTION_SF_SYMBOLS.usage,
+];
+
+export const configuredDesktopQuickActionsAtom = createConfiguredAppQuickActionsAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  serverConfigValueAtom: serverEnvironment.configValueAtom,
+  label: "web:configured-app-quick-actions",
+});
+
 /** All active captains across connected environments (up to desktop IPC cap) for Dock / Jump List. */
 export const desktopCaptainQuickActionsAtom = createCaptainQuickActionsAtom({
   listedCaptainsAtom: environmentThreadShells.listedCaptainsAtom,
@@ -21,6 +34,8 @@ export const desktopCaptainQuickActionsAtom = createCaptainQuickActionsAtom({
   projectsAtom: environmentProjects.projectsAtom,
   captainModeEnabledForEnvironment: (get, environmentId) =>
     get(serverEnvironment.configValueAtom(environmentId))?.settings.captainModeEnabled === true,
+  configuredSlotsAtom: configuredDesktopQuickActionsAtom,
+  reservedSymbols: DESKTOP_DOCK_RESERVED_SYMBOLS,
   fallbackTitle: "",
   maxCount: MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS,
   label: "web:desktop-captain-quick-actions",

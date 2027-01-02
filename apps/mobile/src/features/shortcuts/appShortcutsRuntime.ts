@@ -18,7 +18,11 @@ import {
   quickActionsEqual,
   shortcutHref,
 } from "./appShortcuts";
-import { captainQuickActionsAtom, captainQuickActionsReadyAtom } from "./captainQuickActions";
+import {
+  captainQuickActionsAtom,
+  captainQuickActionsReadyAtom,
+  configuredAppQuickActionsAtom,
+} from "./captainQuickActions";
 
 interface AppIntentNavigationModule {
   consumePendingAppIntentHrefs?(): ReadonlyArray<string>;
@@ -124,10 +128,12 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     }
 
     const captains = appAtomRegistry.get(captainQuickActionsAtom);
+    const configuredSlots = appAtomRegistry.get(configuredAppQuickActionsAtom);
     // Hold the initial empty publish until cached/live shells & settings hydrate, even on republish.
     if (
       lastPublishedItems === null &&
       captains.length === 0 &&
+      configuredSlots.length === 0 &&
       !appAtomRegistry.get(captainQuickActionsReadyAtom)
     ) {
       return;
@@ -146,7 +152,14 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
           pendingAndroidForce ||= force;
           return;
         }
-        const nextItems = buildQuickActions(platform, messages, unreadCount, captains, maxCount);
+        const nextItems = buildQuickActions(
+          platform,
+          messages,
+          unreadCount,
+          captains,
+          maxCount,
+          configuredSlots,
+        );
         if (
           !force &&
           lastPublishedItems !== null &&
@@ -177,6 +190,9 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
   const unsubscribeCaptains = appAtomRegistry.subscribe(captainQuickActionsAtom, () => publish(), {
     immediate: true,
   });
+  const unsubscribeConfigured = appAtomRegistry.subscribe(configuredAppQuickActionsAtom, () =>
+    publish(),
+  );
   const unsubscribeReady = appAtomRegistry.subscribe(captainQuickActionsReadyAtom, () => publish());
   const unsubscribeUnread =
     platform === "ios"
@@ -201,6 +217,7 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     appIntentSubscription?.remove();
     appIntentModule?.stopAppIntentNavigation?.();
     unsubscribeCaptains();
+    unsubscribeConfigured();
     unsubscribeReady();
     unsubscribeUnread();
     appStateSubscription?.remove();

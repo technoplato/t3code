@@ -1,5 +1,5 @@
 import { buildCaptainQuickActions } from "@t3tools/client-runtime/captain-quick-actions";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 import {
   appShortcutItemsEqual,
@@ -21,29 +21,37 @@ function sampleCaptains(count: number) {
     },
     {
       environmentId: ENV_ID,
-      id: ThreadId.make("thread-t3"),
-      title: "captain t3",
-      subtitle: "t3code",
+      id: ThreadId.make("thread-alpha"),
+      title: "captain alpha",
+      subtitle: "workspace-a",
+      projectId: ProjectId.make("proj-alpha"),
+      projectIcon: { kind: "lucide", name: "terminal", color: "blue" },
       threadSearch: { activityAt: 500, opens: null },
     },
     {
       environmentId: ENV_ID,
-      id: ThreadId.make("thread-tandem"),
-      title: "captain tandem",
-      subtitle: "Tandem",
+      id: ThreadId.make("thread-beta"),
+      title: "captain beta",
+      subtitle: "workspace-b",
+      projectId: ProjectId.make("proj-beta"),
+      projectIcon: { kind: "lucide", name: "smartphone", color: "teal" },
       threadSearch: { activityAt: 400, opens: null },
     },
     {
       environmentId: ENV_ID,
-      id: ThreadId.make("thread-silvia"),
-      title: "captain silvia",
+      id: ThreadId.make("thread-gamma"),
+      title: "captain gamma",
+      projectId: ProjectId.make("proj-gamma"),
+      projectIcon: { kind: "emoji", emoji: "🎙️" },
       threadSearch: { activityAt: 300, opens: null },
     },
     {
       environmentId: ENV_ID,
-      id: ThreadId.make("thread-death"),
-      title: "captain death",
-      subtitle: "death",
+      id: ThreadId.make("thread-delta"),
+      title: "captain delta",
+      subtitle: "workspace-d",
+      projectId: ProjectId.make("proj-delta"),
+      projectIcon: { kind: "emoji", emoji: "🗄️" },
       threadSearch: { activityAt: 200, opens: null },
     },
   ]).slice(0, count);
@@ -118,7 +126,7 @@ describe("appShortcuts", () => {
     expect(buildAppShortcutItems(undefined, 0, [])[3]?.subtitle).toBe("All caught up");
   });
 
-  it("places 1-3 captains closest to the icon at index 0..N-1 and fills outer slots with fallbacks", () => {
+  it("places 1-2 captains closest to the icon and keeps Show quota at outer slot 3", () => {
     const items = buildAppShortcutItems(undefined, 2, sampleCaptains(2));
     expect(items).toEqual([
       {
@@ -129,11 +137,11 @@ describe("appShortcuts", () => {
         icon: "crown",
       },
       {
-        id: `thread:/threads/${ENV_ID}/thread-t3`,
-        title: "captain t3",
-        subtitle: "t3code",
-        href: `/threads/${ENV_ID}/thread-t3`,
-        icon: "star.circle",
+        id: `thread:/threads/${ENV_ID}/thread-alpha`,
+        title: "captain alpha",
+        subtitle: "workspace-a",
+        href: `/threads/${ENV_ID}/thread-alpha`,
+        icon: "terminal",
       },
       {
         id: "new-task",
@@ -155,15 +163,31 @@ describe("appShortcuts", () => {
     }
   });
 
-  it("caps 5+ captains to the top 4 (Chief at index 0 closest to icon)", () => {
+  it("reserves Show quota at index 3 by default with 5+ captains and uses distinct SF Symbols", () => {
     const items = buildAppShortcutItems(undefined, 0, sampleCaptains(5));
     expect(items.map((item) => [item.title, item.subtitle, item.icon])).toEqual([
       ["captain of captains", "Chief of captains", "crown"],
-      ["captain t3", "t3code", "star.circle"],
-      ["captain tandem", "Tandem", "star.circle"],
-      ["captain silvia", "Captain", "star.circle"],
+      ["captain alpha", "workspace-a", "terminal"],
+      ["captain beta", "workspace-b", "iphone"],
+      ["Show quota", "", "chart.bar.xaxis"],
     ]);
+    expect(new Set(items.map((item) => item.icon)).size).toBe(4);
     expect(appShortcutItemsEqual(items, [...items])).toBe(true);
+  });
+
+  it("honors custom configuredSlots to pin exact 4 captains without Chief", () => {
+    const items = buildAppShortcutItems(undefined, 0, sampleCaptains(5), 4, [
+      { kind: "captain", threadId: ThreadId.make("thread-alpha"), environmentId: ENV_ID },
+      { kind: "captain", threadId: ThreadId.make("thread-beta"), environmentId: ENV_ID },
+      { kind: "captain", threadId: ThreadId.make("thread-gamma"), environmentId: ENV_ID },
+      { kind: "captain", threadId: ThreadId.make("thread-delta"), environmentId: ENV_ID },
+    ]);
+    expect(items.map((item) => [item.title, item.icon])).toEqual([
+      ["captain alpha", "terminal"],
+      ["captain beta", "iphone"],
+      ["captain gamma", "mic"],
+      ["captain delta", "folder"],
+    ]);
   });
 
   it("suppresses duplicate subtitles and localizes blank captain titles", () => {
@@ -172,8 +196,8 @@ describe("appShortcuts", () => {
         {
           environmentId: ENV_ID,
           id: ThreadId.make("thread-dup"),
-          title: "t3code",
-          subtitle: "t3code",
+          title: "workspace-a",
+          subtitle: "workspace-a",
         },
         {
           environmentId: ENV_ID,
@@ -186,6 +210,6 @@ describe("appShortcuts", () => {
 
     const items = buildAppShortcutItems(undefined, 0, captains);
     expect(items[0]).toMatchObject({ title: "Captain", subtitle: "" });
-    expect(items[1]).toMatchObject({ title: "t3code", subtitle: "" });
+    expect(items[1]).toMatchObject({ title: "workspace-a", subtitle: "" });
   });
 });

@@ -533,6 +533,12 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("hide show sidebar tabs pull requests issues usage")],
   },
   {
+    id: "app-quick-actions",
+    title: msg("App icon quick actions"),
+    to: "/settings/general",
+    searchTerms: [msg("app icon shortcuts quick actions dock captains show quota")],
+  },
+  {
     id: "project-order",
     title: msg("Project order"),
     to: "/settings/general",
@@ -1933,7 +1939,13 @@ const SETTINGS_SUBSECTIONS = {
   },
   sidebar: {
     title: msg("Sidebar"),
-    rows: ["navigation-entries", "project-grouping", "project-order", "working-shelf"],
+    rows: [
+      "navigation-entries",
+      "app-quick-actions",
+      "project-grouping",
+      "project-order",
+      "working-shelf",
+    ],
   },
   confirmations: {
     title: msg("Confirmations"),

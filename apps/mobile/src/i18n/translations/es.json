@@ -8955,5 +8955,19 @@
   "d7d74ac6a9f96f6a": "Detener",
   "f925afb8c4060738": "Escuchar voz de Tandem",
   "696e72049be22d60": "No se pudo detener Tandem Listen",
-  "e717a7789e73f415": "No se pudo cancelar Tandem Listen"
+  "e717a7789e73f415": "No se pudo cancelar Tandem Listen",
+  "b400b8c26d44f035": "Elige qué capitanes y accesos directos aparecen al mantener pulsado el icono de la app. En móvil se muestran los primeros 4 espacios, con el espacio 1 más cerca del icono. Sincronizado entre dispositivos conectados.",
+  "d133f1607e70beef": "Acciones rápidas del icono de la app",
+  "3278eea2039fc989": ["Espacio ", ["position"], " · más cerca del icono"],
+  "2bb187580f63c101": ["Espacio ", ["position"]],
+  "ae852b58f5a8aa67": "Solo en el Dock de escritorio",
+  "0e72fe65ba24bab0": ["Subir ", ["action"]],
+  "fb50af25f84af6d9": ["Bajar ", ["action"]],
+  "23dd5cd7d2d5f951": ["Quitar ", ["action"]],
+  "c5e6273d6dee8ac8": "Accesos directos disponibles",
+  "ee4f311fa0465138": ["Añadir ", ["action"]],
+  "c25bd4a5cd20c61f": "Restablecer acciones rápidas",
+  "3a28b491787504ad": "icono de la app",
+  "4512594b14cc83a9": "acciones rápidas",
+  "ce78db35574904b9": "accesos directos"
 }

@@ -8919,5 +8919,19 @@
   "d7d74ac6a9f96f6a": "Parar",
   "f925afb8c4060738": "Ouvir fala do Tandem",
   "696e72049be22d60": "Não foi possível parar o Tandem Listen",
-  "e717a7789e73f415": "Não foi possível cancelar o Tandem Listen"
+  "e717a7789e73f415": "Não foi possível cancelar o Tandem Listen",
+  "b400b8c26d44f035": "Escolha quais capitães e atalhos aparecem ao manter pressionado o ícone do app. No celular aparecem os primeiros 4 espaços, com o espaço 1 mais próximo do ícone. Sincronizado entre dispositivos conectados.",
+  "d133f1607e70beef": "Ações rápidas do ícone do app",
+  "3278eea2039fc989": ["Espaço ", ["position"], " · mais perto do ícone"],
+  "2bb187580f63c101": ["Espaço ", ["position"]],
+  "ae852b58f5a8aa67": "Somente no Dock do desktop",
+  "0e72fe65ba24bab0": ["Mover ", ["action"], " para cima"],
+  "fb50af25f84af6d9": ["Mover ", ["action"], " para baixo"],
+  "23dd5cd7d2d5f951": ["Remover ", ["action"]],
+  "c5e6273d6dee8ac8": "Atalhos disponíveis",
+  "ee4f311fa0465138": ["Adicionar ", ["action"]],
+  "c25bd4a5cd20c61f": "Redefinir ações rápidas",
+  "3a28b491787504ad": "ícone do app",
+  "4512594b14cc83a9": "ações rápidas",
+  "ce78db35574904b9": "atalhos"
 }

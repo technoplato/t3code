@@ -528,6 +528,7 @@ export function applyServerSettingsPatch(
     setModelFavorites,
     setModelsHidden,
     setProviderModelOrder,
+    appQuickActions: appQuickActionsPatch,
     threadNavigationHistory: threadNavigationHistoryPatch,
     recordThreadNavigationVisits,
     removeThreadNavigationVisit,
@@ -714,6 +715,7 @@ export function applyServerSettingsPatch(
       : next.eagerMcpServers,
     favorites,
     providerModelPreferences: nextModelPreferences,
+    ...(appQuickActionsPatch !== undefined ? { appQuickActions: [...appQuickActionsPatch] } : {}),
     threadNavigationHistory: nextThreadNavigationHistory,
     threadScrollPositions: nextThreadScrollPositions,
     // Replaced whole, never merged: a reset must drop saved orders. A lagging client's older save loses.

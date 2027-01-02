@@ -9575,5 +9575,19 @@
   "d7d74ac6a9f96f6a": "Zatrzymaj",
   "f925afb8c4060738": "Słuchaj mowy Tandem",
   "696e72049be22d60": "Nie udało się zatrzymać Tandem Listen",
-  "e717a7789e73f415": "Nie udało się anulować Tandem Listen"
+  "e717a7789e73f415": "Nie udało się anulować Tandem Listen",
+  "b400b8c26d44f035": "Wybierz, którzy kapitanowie i skróty pojawiają się po przytrzymaniu ikony aplikacji. Na telefonie wyświetlane są pierwsze 4 pozycje, przy czym pozycja 1 jest najbliżej ikony. Synchronizowane między połączonymi urządzeniami.",
+  "d133f1607e70beef": "Szybkie akcje ikony aplikacji",
+  "3278eea2039fc989": ["Pozycja ", ["position"], " · najbliżej ikony"],
+  "2bb187580f63c101": ["Pozycja ", ["position"]],
+  "ae852b58f5a8aa67": "Tylko Dock na komputerze",
+  "0e72fe65ba24bab0": ["Przesuń ", ["action"], " w górę"],
+  "fb50af25f84af6d9": ["Przesuń ", ["action"], " w dół"],
+  "23dd5cd7d2d5f951": ["Usuń ", ["action"]],
+  "c5e6273d6dee8ac8": "Dostępne skróty",
+  "ee4f311fa0465138": ["Dodaj ", ["action"]],
+  "c25bd4a5cd20c61f": "Resetuj szybkie akcje",
+  "3a28b491787504ad": "ikona aplikacji",
+  "4512594b14cc83a9": "szybkie akcje",
+  "ce78db35574904b9": "skróty"
 }

@@ -1183,6 +1183,13 @@ export type DesktopRecentMediaFile = typeof DesktopRecentMediaFileSchema.Type;
 
 export const MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS = 200;
 export const MAX_CAPTAIN_QUICK_ACTION_TEXT_LENGTH = 256;
+export const MAX_CAPTAIN_QUICK_ACTION_ICON_LENGTH = 64;
+
+export const QuickActionSfSymbolSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(MAX_CAPTAIN_QUICK_ACTION_ICON_LENGTH),
+  Schema.isPattern(/^[a-z0-9]+(?:\.[a-z0-9]+)*$/),
+);
 
 export const DesktopCaptainQuickActionSchema = Schema.Struct({
   id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(520)),
@@ -1198,6 +1205,7 @@ export const DesktopCaptainQuickActionSchema = Schema.Struct({
     Schema.isMaxLength(512),
   ),
   deepLinkUrl: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+  sfSymbol: Schema.optionalKey(QuickActionSfSymbolSchema),
 });
 export type DesktopCaptainQuickAction = typeof DesktopCaptainQuickActionSchema.Type;
 

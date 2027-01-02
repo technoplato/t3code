@@ -9115,5 +9115,19 @@
   "d7d74ac6a9f96f6a": "Stopp",
   "f925afb8c4060738": "Tandem-Sprache mithören",
   "696e72049be22d60": "Tandem Listen konnte nicht gestoppt werden",
-  "e717a7789e73f415": "Tandem Listen konnte nicht abgebrochen werden"
+  "e717a7789e73f415": "Tandem Listen konnte nicht abgebrochen werden",
+  "b400b8c26d44f035": "Wähle aus, welche Captains und Kurzbefehle beim langen Drücken auf das App-Symbol erscheinen. Mobil werden die ersten 4 Plätze angezeigt, Platz 1 am nächsten am Symbol. Zwischen verbundenen Geräten synchronisiert.",
+  "d133f1607e70beef": "App-Symbol-Schnellaktionen",
+  "3278eea2039fc989": ["Platz ", ["position"], " · am nächsten am Symbol"],
+  "2bb187580f63c101": ["Platz ", ["position"]],
+  "ae852b58f5a8aa67": "Nur Desktop-Dock",
+  "0e72fe65ba24bab0": [["action"], " nach oben verschieben"],
+  "fb50af25f84af6d9": [["action"], " nach unten verschieben"],
+  "23dd5cd7d2d5f951": [["action"], " entfernen"],
+  "c5e6273d6dee8ac8": "Verfügbare Kurzbefehle",
+  "ee4f311fa0465138": [["action"], " hinzufügen"],
+  "c25bd4a5cd20c61f": "Schnellaktionen zurücksetzen",
+  "3a28b491787504ad": "App-Symbol",
+  "4512594b14cc83a9": "Schnellaktionen",
+  "ce78db35574904b9": "Kurzbefehle"
 }

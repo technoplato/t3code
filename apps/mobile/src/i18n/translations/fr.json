@@ -8975,5 +8975,19 @@
   "d7d74ac6a9f96f6a": "Arrêter",
   "f925afb8c4060738": "Écouter la parole Tandem",
   "696e72049be22d60": "Impossible d’arrêter Tandem Listen",
-  "e717a7789e73f415": "Impossible d’annuler Tandem Listen"
+  "e717a7789e73f415": "Impossible d’annuler Tandem Listen",
+  "b400b8c26d44f035": "Choisissez quels capitaines et raccourcis apparaissent lors d'un appui long sur l'icône de l'app. Sur mobile, les 4 premiers emplacements s'affichent, l'emplacement 1 étant le plus proche de l'icône. Synchronisé entre les appareils connectés.",
+  "d133f1607e70beef": "Actions rapides de l'icône",
+  "3278eea2039fc989": ["Emplacement ", ["position"], " · le plus proche de l'icône"],
+  "2bb187580f63c101": ["Emplacement ", ["position"]],
+  "ae852b58f5a8aa67": "Dock de bureau uniquement",
+  "0e72fe65ba24bab0": ["Monter ", ["action"]],
+  "fb50af25f84af6d9": ["Descendre ", ["action"]],
+  "23dd5cd7d2d5f951": ["Retirer ", ["action"]],
+  "c5e6273d6dee8ac8": "Raccourcis disponibles",
+  "ee4f311fa0465138": ["Ajouter ", ["action"]],
+  "c25bd4a5cd20c61f": "Réinitialiser les actions rapides",
+  "3a28b491787504ad": "icône de l'app",
+  "4512594b14cc83a9": "actions rapides",
+  "ce78db35574904b9": "raccourcis"
 }

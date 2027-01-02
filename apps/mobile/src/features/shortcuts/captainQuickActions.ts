@@ -1,8 +1,9 @@
 import {
   createCaptainQuickActionsAtom,
   createCaptainQuickActionsReadyAtom,
-  MAX_MOBILE_QUICK_ACTIONS,
+  createConfiguredAppQuickActionsAtom,
 } from "@t3tools/client-runtime/captain-quick-actions";
+import { MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS } from "@t3tools/contracts/ipc";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { environmentProjects } from "../../state/projects";
@@ -10,14 +11,21 @@ import { serverEnvironment } from "../../state/server";
 import { environmentShell, shellCachesReadAtom } from "../../state/shell";
 import { environmentThreadShells } from "../../state/threads";
 
+export const configuredAppQuickActionsAtom = createConfiguredAppQuickActionsAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  serverConfigValueAtom: serverEnvironment.configValueAtom,
+  label: "mobile:configured-app-quick-actions",
+});
+
 export const captainQuickActionsAtom = createCaptainQuickActionsAtom({
   listedCaptainsAtom: environmentThreadShells.listedCaptainsAtom,
   navigationThreadShellsAtom: environmentThreadShells.navigationThreadShellsAtom,
   projectsAtom: environmentProjects.projectsAtom,
   captainModeEnabledForEnvironment: (get, environmentId) =>
     get(serverEnvironment.configValueAtom(environmentId))?.settings.captainModeEnabled === true,
+  configuredSlotsAtom: configuredAppQuickActionsAtom,
   fallbackTitle: "",
-  maxCount: MAX_MOBILE_QUICK_ACTIONS,
+  maxCount: MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS,
   label: "mobile:captain-quick-actions",
 });
 

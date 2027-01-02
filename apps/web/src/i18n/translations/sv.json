@@ -13616,5 +13616,21 @@
   "7b7bd7b7dae93d22": "Kunde inte starta Tandem Listen",
   "e717a7789e73f415": "Kunde inte avbryta Tandem Listen",
   "5f3e091c7724c8c2": "Stoppa Tandem Listen",
-  "248ea4a8a0849d82": "Skicka fångat tal"
+  "248ea4a8a0849d82": "Skicka fångat tal",
+  "a959d634705a5dc5": "Ny chatt",
+  "cd462e61bdedea95": "Visa kvot",
+  "4cd1671b484d16c1": "Visa senaste",
+  "3bf12195f4b1c686": "Unread notifications",
+  "bb1a0363b6c19565": "Huvudkapten",
+  "3a76b11223501fb2": "Återställ appikonens snabbåtgärder till standard",
+  "3278eea2039fc989": ["Plats ", ["position"], " · närmast ikonen"],
+  "2bb187580f63c101": ["Plats ", ["position"]],
+  "ae852b58f5a8aa67": "Endast datorns Dock",
+  "62b5074f3ec4e0f2": [["subtitle"], " · ", ["slot"]],
+  "0e72fe65ba24bab0": ["Flytta ", ["action"], " upp"],
+  "fb50af25f84af6d9": ["Flytta ", ["action"], " ned"],
+  "23dd5cd7d2d5f951": ["Ta bort ", ["action"]],
+  "9b34a93347b03a6e": "Välj vilka kaptener och genvägar som visas när du håller inne mobilens appikon (första 4 platserna). Datorns Dock visar alltid Ny chatt, Visa kvot och alla aktiva kaptener.",
+  "d133f1607e70beef": "Snabbåtgärder på appikonen",
+  "7bc5d66e0be43d7d": "appikon genvägar snabbåtgärder dock kaptener visa kvot"
 }

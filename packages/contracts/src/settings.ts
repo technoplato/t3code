@@ -1593,6 +1593,35 @@ export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string 
   return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
 }
 
+export const APP_QUICK_ACTION_BUILTIN_IDS = [
+  "usage",
+  "new-task",
+  "recents",
+  "unread-notifications",
+] as const;
+export const AppQuickActionBuiltinId = Schema.Literals(APP_QUICK_ACTION_BUILTIN_IDS);
+export type AppQuickActionBuiltinId = typeof AppQuickActionBuiltinId.Type;
+
+export const AppQuickActionSlot = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("builtin"),
+    id: AppQuickActionBuiltinId,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("captain"),
+    threadId: ThreadId,
+    environmentId: Schema.optionalKey(EnvironmentId),
+  }),
+]);
+export type AppQuickActionSlot = typeof AppQuickActionSlot.Type;
+
+export const MAX_APP_QUICK_ACTION_SLOTS = 12;
+export const AppQuickActionSlots = Schema.Array(AppQuickActionSlot).check(
+  Schema.isMaxLength(MAX_APP_QUICK_ACTION_SLOTS),
+);
+export type AppQuickActionSlots = typeof AppQuickActionSlots.Type;
+const decodeAppQuickActionSlotOption = Schema.decodeUnknownOption(AppQuickActionSlot);
+
 export const THREAD_NAVIGATION_HISTORY_LIMIT = 30;
 
 export const ThreadNavigationHistoryEntry = Schema.Struct({
@@ -1803,6 +1832,23 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Timestamp of the latest synced `readAloud` save (LWW guard so lagging clients never overwrite newer saves). */
   readAloudUpdatedAt: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  /**
+   * Pinned app-icon quick action slots in priority order (index 0 closest to the icon on iOS).
+   * Empty uses the default policy. Bad entries drop alone so a hand edit cannot reset settings.
+   */
+  appQuickActions: Schema.Array(Schema.Unknown).pipe(
+    Schema.decodeTo(
+      Schema.toType(AppQuickActionSlots),
+      SchemaTransformation.transform({
+        decode: (values): ReadonlyArray<AppQuickActionSlot> =>
+          values
+            .flatMap((value) => Option.toArray(decodeAppQuickActionSlotOption(value)))
+            .slice(0, MAX_APP_QUICK_ACTION_SLOTS),
+        encode: (values) => values,
+      }),
+    ),
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /** Recently visited threads, synced across all clients connected to this server. Bad entries drop alone so hand edits cannot reset settings. */
   threadNavigationHistory: Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
@@ -2655,6 +2701,7 @@ export const ServerSettingsPatch = Schema.Struct({
   // Replaces synced read-aloud settings unless a newer `readAloudUpdatedAt` is already stored.
   readAloud: Schema.optionalKey(ReadAloudSettings),
   readAloudUpdatedAt: Schema.optionalKey(Schema.Number),
+  appQuickActions: Schema.optionalKey(AppQuickActionSlots),
   threadNavigationHistory: Schema.optionalKey(ThreadNavigationHistory),
   recordThreadNavigationVisits: Schema.optionalKey(ThreadNavigationHistory),
   removeThreadNavigationVisit: Schema.optionalKey(

@@ -1728,9 +1728,13 @@ export const make = Effect.gen(function* () {
     const targetWindow = window.value;
     const send = Effect.sync(() => {
       if (targetWindow.isDestroyed()) return;
-      if (Option.isNone(existingWindow) && payload === "open-settings") {
+      if (
+        Option.isNone(existingWindow) &&
+        (payload === "open-settings" || payload === "open-usage")
+      ) {
         // A new window starts listening only after this load, so its address carries the request.
-        const url = `${getDesktopUrl(environment.isDevelopment)}#/settings`;
+        const route = payload === "open-usage" ? "/usage" : "/settings";
+        const url = `${getDesktopUrl(environment.isDevelopment)}#${route}`;
         void targetWindow.loadURL(url).catch(() => undefined);
         return;
       }

@@ -1,4 +1,5 @@
 import type { CaptainQuickAction } from "@t3tools/client-runtime/captain-quick-actions";
+import type { AppQuickActionSlot } from "@t3tools/contracts/settings";
 import type { AppShortcutItem } from "app-t3platform";
 import type * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -18,6 +19,7 @@ export interface AppShortcutsControllerDeps {
   readonly openLink: (link: AppLink) => void;
   readonly registry: Pick<AtomRegistry.AtomRegistry, "get" | "subscribe">;
   readonly captainsAtom: Atom.Atom<ReadonlyArray<CaptainQuickAction>>;
+  readonly configuredSlotsAtom?: Atom.Atom<ReadonlyArray<AppQuickActionSlot>> | undefined;
   readonly unreadCountAtom: Atom.Atom<number>;
   readonly readyAtom?: Atom.Atom<boolean> | undefined;
 }
@@ -29,12 +31,20 @@ export interface AppShortcutsController {
 
 /**
  * Pure runtime controller for Nitro app-icon quick actions: routes taps, defers publishing past
- * cold start and hydration, subscribes to captains + unread count, and dedupes unchanged payloads.
+ * cold start and hydration, subscribes to captains + configured slots + unread count, and dedupes.
  */
 export function createAppShortcutsController(
   deps: AppShortcutsControllerDeps,
 ): AppShortcutsController {
-  const { platform, openLink, registry, captainsAtom, unreadCountAtom, readyAtom } = deps;
+  const {
+    platform,
+    openLink,
+    registry,
+    captainsAtom,
+    configuredSlotsAtom,
+    unreadCountAtom,
+    readyAtom,
+  } = deps;
   try {
     platform.setAppShortcutListener((rawHref) => {
       const link = shortcutLink(rawHref);
@@ -45,23 +55,32 @@ export function createAppShortcutsController(
   let disposed = false;
   let lastPublishedItems: ReadonlyArray<AppShortcutItem> | null = null;
   let unsubscribeCaptains: (() => void) | null = null;
+  let unsubscribeConfigured: (() => void) | null = null;
   let unsubscribeReady: (() => void) | null = null;
   let unsubscribeUnread: (() => void) | null = null;
 
   const publish = (force = false) => {
     if (disposed) return;
     const captains = registry.get(captainsAtom);
+    const configuredSlots = configuredSlotsAtom ? registry.get(configuredSlotsAtom) : [];
     // Hold the initial empty publish until shells & Captain Mode settings hydrate, even on republish.
     if (
       lastPublishedItems === null &&
       captains.length === 0 &&
+      configuredSlots.length === 0 &&
       readyAtom !== undefined &&
       !registry.get(readyAtom)
     ) {
       return;
     }
     const normalizedCount = Math.max(0, Math.floor(registry.get(unreadCountAtom)));
-    const nextItems = buildAppShortcutItems(undefined, normalizedCount, captains);
+    const nextItems = buildAppShortcutItems(
+      undefined,
+      normalizedCount,
+      captains,
+      undefined,
+      configuredSlots,
+    );
     if (
       !force &&
       lastPublishedItems !== null &&
@@ -83,6 +102,9 @@ export function createAppShortcutsController(
     unsubscribeCaptains = registry.subscribe(captainsAtom, () => publish(), {
       immediate: true,
     });
+    if (configuredSlotsAtom !== undefined) {
+      unsubscribeConfigured = registry.subscribe(configuredSlotsAtom, () => publish());
+    }
     if (readyAtom !== undefined) {
       unsubscribeReady = registry.subscribe(readyAtom, () => publish());
     }
@@ -96,6 +118,8 @@ export function createAppShortcutsController(
       clearTimeout(initTimer);
       unsubscribeCaptains?.();
       unsubscribeCaptains = null;
+      unsubscribeConfigured?.();
+      unsubscribeConfigured = null;
       unsubscribeReady?.();
       unsubscribeReady = null;
       unsubscribeUnread?.();
