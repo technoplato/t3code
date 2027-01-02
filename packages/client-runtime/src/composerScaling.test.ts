@@ -303,6 +303,20 @@ describe("resolveMobileCollapsedComposerInlineLayout", () => {
     });
     expect(tightPhone.showInlineFullscreenToggle).toBe(false);
     expect(tightPhone.editorMinWidth).toBeLessThanOrEqual(tightPhone.remainingInlineWidth);
+    expect(tightPhone.forceExpandedForInlineOverflow).toBe(false);
+
+    // Extreme narrow-phone combo: 375pt iPhone with dictation + Tandem Listen + account badge
+    // + compact-before-send leaves < 72pt inline, so the composer expands above its toolbar.
+    const extremeNarrowPhone = resolveMobileCollapsedComposerInlineLayout({
+      ...basePhone,
+      availableComposerWidth: 267,
+      hasProviderBadge: true,
+      hasCompactControl: true,
+    });
+    expect(extremeNarrowPhone.showInlineFullscreenToggle).toBe(false);
+    expect(extremeNarrowPhone.remainingInlineWidth).toBeLessThan(72);
+    expect(extremeNarrowPhone.forceExpandedForInlineOverflow).toBe(true);
+    expect(extremeNarrowPhone.editorMinWidth).toBe(0);
   });
 
   it("shows the inline fullscreen toggle on landscape iPhone and iPad with ample room", () => {
@@ -312,6 +326,7 @@ describe("resolveMobileCollapsedComposerInlineLayout", () => {
     });
     expect(landscapePhone.showInlineFullscreenToggle).toBe(true);
     expect(landscapePhone.remainingInlineWidth).toBeGreaterThanOrEqual(160);
+    expect(landscapePhone.forceExpandedForInlineOverflow).toBe(false);
 
     const ipadSplit = resolveMobileCollapsedComposerInlineLayout({
       ...basePhone,
@@ -319,6 +334,16 @@ describe("resolveMobileCollapsedComposerInlineLayout", () => {
       availableComposerWidth: 482,
     });
     expect(ipadSplit.showInlineFullscreenToggle).toBe(true);
+
+    // Wide iPad keeps the inline fullscreen toggle even when compact-before-send is visible.
+    const wideIpadWithCompact = resolveMobileCollapsedComposerInlineLayout({
+      ...basePhone,
+      usesLargeControls: true,
+      hasCompactControl: true,
+      availableComposerWidth: 640,
+    });
+    expect(wideIpadWithCompact.showInlineFullscreenToggle).toBe(true);
+    expect(wideIpadWithCompact.forceExpandedForInlineOverflow).toBe(false);
 
     // Adding the compact-before-send pill on a tight iPad split drops the inline fullscreen toggle first.
     const ipadSplitWithCompact = resolveMobileCollapsedComposerInlineLayout({
@@ -329,6 +354,7 @@ describe("resolveMobileCollapsedComposerInlineLayout", () => {
     });
     expect(ipadSplitWithCompact.showInlineFullscreenToggle).toBe(false);
     expect(ipadSplitWithCompact.editorMinWidth).toBe(0);
+    expect(ipadSplitWithCompact.forceExpandedForInlineOverflow).toBe(false);
   });
 
   it("keeps editorMinWidth at 0 before layout or when compact attachments share the row", () => {
@@ -341,6 +367,7 @@ describe("resolveMobileCollapsedComposerInlineLayout", () => {
       showInlineFullscreenToggle: false,
       editorMinWidth: 0,
       remainingInlineWidth: 0,
+      forceExpandedForInlineOverflow: false,
     });
     const withAttachments = resolveMobileCollapsedComposerInlineLayout({
       ...basePhone,

@@ -911,15 +911,46 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     fullscreenEditorHeight !== undefined
       ? Math.min(220, Math.max(0, fullscreenEditorHeight - 44))
       : 0;
+  const [dockRowWidth, setDockRowWidth] = useState(0);
+  const composerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? dictationMetrics.triggerWidth + dictationMetrics.gap
+      : 0;
+  const effectiveRowWidth = dockRowWidth > 0 ? dockRowWidth : Math.max(0, windowWidth - 24);
+  const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
+  const currentModelOption =
+    modelOptions.find(
+      (option) =>
+        option.selection.instanceId === currentModelSelection.instanceId &&
+        option.selection.model === currentModelSelection.model,
+    ) ?? null;
+  const compactBeforeSend =
+    props.compactBeforeSend && !showResumeAction && queuedEdit === null
+      ? props.compactBeforeSend
+      : null;
+  const compactTokens = compactBeforeSend ? formatTokens(compactBeforeSend.tokens) : null;
+  const inlineCollapsedLayout = resolveMobileCollapsedComposerInlineLayout({
+    availableComposerWidth,
+    usesLargeControls,
+    isSpatialVision: IS_RUNNING_ON_VISION,
+    hasTandemListen: tandemListenState.visible,
+    hasCompactControl: compactBeforeSend !== null && compactTokens !== null,
+    hasProviderBadge: currentModelOption?.providerBadge?.showBadge === true,
+    hasCompactAttachments: stripAttachments.length > 0,
+    canShowFullscreenToggle: showFullscreenToggle && !isFullscreen,
+  });
   const hasDraftCitations = hasAssistantCitation(draftMessage);
   // Animate only while typing; a thread switch, restored draft, or fullscreen toggle lands in place.
-  // Expand for visible attachment strips and inline quote citations so the chip stays readable with typing room.
+  // Expand for attachment strips, inline quote citations, or crowded single-row chrome.
   const compactEditor = useCompactComposerEditor(
     bodyText,
     draftMessage.length > 0 || offeredPromptSuggestion !== null,
     Platform.OS === "ios" && isFocused && !isFullscreen,
     {
-      forceExpanded: hasEditingAttachments || hasDraftCitations,
+      forceExpanded:
+        hasEditingAttachments ||
+        hasDraftCitations ||
+        inlineCollapsedLayout.forceExpandedForInlineOverflow,
       middleInset: hasEditingAttachments ? attachmentStripHeight : 0,
       maxLines: composerMetrics.maxLines,
       fullscreenHeight: fullscreenEditorHeight,
@@ -949,13 +980,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     () => compactEditor.rowHeight.get(),
     (height) => rowHeight?.set(height),
   );
-  const [dockRowWidth, setDockRowWidth] = useState(0);
-  const composerReserveRight =
-    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
-      ? dictationMetrics.triggerWidth + dictationMetrics.gap
-      : 0;
-  const effectiveRowWidth = dockRowWidth > 0 ? dockRowWidth : Math.max(0, windowWidth - 24);
-  const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
   const openVoiceSettings = () => {
     if (voiceInput.state.errorAction === "settings") {
       voiceInput.cancel();
@@ -1119,12 +1143,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   };
   const submitDraft = isRecordingDictation ? handleDictationSend : handleSend;
 
-  const currentModelOption =
-    modelOptions.find(
-      (option) =>
-        option.selection.instanceId === currentModelSelection.instanceId &&
-        option.selection.model === currentModelSelection.model,
-    ) ?? null;
   const openSettings = () => {
     settingsSheetPresentation.open();
   };
@@ -1215,11 +1233,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </View>
   );
 
-  const compactBeforeSend =
-    props.compactBeforeSend && !showResumeAction && queuedEdit === null
-      ? props.compactBeforeSend
-      : null;
-  const compactTokens = compactBeforeSend ? formatTokens(compactBeforeSend.tokens) : null;
   const compactControl =
     compactBeforeSend && compactTokens !== null ? (
       <ComposerInlineControl
@@ -1240,16 +1253,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         onPress={compactBeforeSend.toggleKeepFullHistory}
       />
     ) : null;
-  const inlineCollapsedLayout = resolveMobileCollapsedComposerInlineLayout({
-    availableComposerWidth,
-    usesLargeControls,
-    isSpatialVision: IS_RUNNING_ON_VISION,
-    hasTandemListen: tandemListenState.visible,
-    hasCompactControl: compactControl !== null,
-    hasProviderBadge: currentModelOption?.providerBadge?.showBadge === true,
-    hasCompactAttachments: stripAttachments.length > 0,
-    canShowFullscreenToggle: showFullscreenToggle && !isFullscreen,
-  });
 
   const isHiddenAsOrb = shouldHideMobileComposerUntilNeeded({
     effectiveTextScale: composerMetrics.effectiveTextScale,

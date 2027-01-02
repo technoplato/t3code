@@ -234,8 +234,8 @@ do {
   check(view.text == "hi ok", "Redo did not cut again: \(view.text)")
 }
 
-// Truncated chips (such as assistant quote citations) reflow when the editor widens from collapsed
-// to expanded or narrows again, while untruncated chips avoid needless rebuilds on widening.
+// Truncated chips (such as assistant quote citations) coalesce animated width changes into a
+// settled reflow, preserve moved chips before JS echoes, and avoid rebuilding untruncated chips.
 do {
   let longLabel = "reopen Tandem's settings page to let it confirm, allow the local VPN prompt"
   let source = "[Assistant quote](t3-citation://v1/e/t/m?text=quote&start=0&end=5&prefix=&suffix=)"
@@ -244,18 +244,42 @@ do {
   view.frame = CGRect(x: 0, y: 0, width: 117, height: 36)
   view.layoutIfNeeded()
   view.setControlledDocumentJson(document("\(source) ", revision: 0, tokensJson: tokens))
-  let narrowWidth = view.chip(at: 0)?.bounds.width ?? 0
+  let narrowChip = view.chip(at: 0)
+  let narrowWidth = narrowChip?.bounds.width ?? 0
   check(narrowWidth > 0 && narrowWidth <= 110, "Narrow chip must fit with caret clearance: \(narrowWidth)")
 
-  view.frame = CGRect(x: 0, y: 0, width: 260, height: 60)
-  view.layoutSubviews()
+  // Simulate rapid animation width steps: intermediate frames must not rebuild synchronously.
+  for width in [CGFloat(150), CGFloat(190), CGFloat(260)] {
+    view.frame = CGRect(x: 0, y: 0, width: width, height: 60)
+    view.layoutSubviews()
+    check(view.chip(at: 0) === narrowChip, "Animated width step \(width) should coalesce instead of rebuilding mid-frame")
+  }
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
   let expandedWidth = view.chip(at: 0)?.bounds.width ?? 0
-  check(expandedWidth > narrowWidth + 100 && expandedWidth <= 253, "Truncated chip must widen when editor expands: \(expandedWidth)")
+  check(expandedWidth > narrowWidth + 100 && expandedWidth <= 253, "Truncated chip must widen after layout settles: \(expandedWidth)")
 
   view.frame = CGRect(x: 0, y: 0, width: 140, height: 36)
   view.layoutSubviews()
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
   let shrunkenWidth = view.chip(at: 0)?.bounds.width ?? 0
-  check(shrunkenWidth <= 133 && shrunkenWidth < expandedWidth, "Chip must re-truncate when editor narrows: \(shrunkenWidth)")
+  check(shrunkenWidth <= 133 && shrunkenWidth < expandedWidth, "Chip must re-truncate after narrowing settles: \(shrunkenWidth)")
+
+  // Typing before a chip + width change before JS echoes must keep the chip rendered (no raw markup flash).
+  let shiftView = T3ComposerEditorView()
+  shiftView.frame = CGRect(x: 0, y: 0, width: 117, height: 36)
+  shiftView.layoutIfNeeded()
+  shiftView.setControlledDocumentJson(document("\(source) ", revision: 0, tokensJson: tokens))
+  let shiftNarrowWidth = shiftView.chip(at: 0)?.bounds.width ?? 0
+  shiftView.editor.selectedRange = NSRange(location: 0, length: 0)
+  shiftView.editor.insertText("hi ")
+  shiftView.frame = CGRect(x: 0, y: 0, width: 260, height: 60)
+  shiftView.layoutSubviews()
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+  let shiftedChip = shiftView.chip(at: 3)
+  check(shiftedChip is ComposerTextAttachment, "Typing before a chip then widening before JS echo dropped the chip into raw text")
+  let shiftedExpandedWidth = shiftedChip?.bounds.width ?? 0
+  check(shiftedExpandedWidth > shiftNarrowWidth + 100 && shiftedExpandedWidth <= 253, "Shifted chip must widen cleanly: \(shiftedExpandedWidth)")
+  check(shiftView.text == "hi \(source) ", "Shifted chip serialization corrupted text: \(shiftView.text)")
 
   // Short untruncated chip is not rebuilt when the editor widens further.
   let shortView = makeEditor("@a.ts ", tokensJson: mention("a.ts", at: 0, source: "@a.ts"))
@@ -263,6 +287,7 @@ do {
   check(originalChip != nil, "Short chip did not render")
   shortView.frame = CGRect(x: 0, y: 0, width: 420, height: 200)
   shortView.layoutSubviews()
+  RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
   check(shortView.chip(at: 0) === originalChip, "Untruncated chip should not rebuild on widening")
 }
 

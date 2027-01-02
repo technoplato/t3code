@@ -40,4 +40,35 @@ describe("nextComposerTextSize", () => {
       ).expanded,
     ).toBe(true);
   });
+
+  it("preserves inlineWidth while forced expanded so deleting a citation does not flicker", () => {
+    const inlineMeasured = nextComposerTextSize(
+      { height: 23, expanded: false, inlineWidth: 0 },
+      { width: 0, height: 23, viewWidth: 116 },
+      "",
+      metrics,
+    );
+    expect(inlineMeasured).toEqual({ height: 23, expanded: false, inlineWidth: 116 });
+
+    // Citation forces expansion to a 260pt row; inlineWidth must stay 116pt, not become 260pt.
+    const withCitationAndText = nextComposerTextSize(
+      inlineMeasured,
+      { width: 200, height: 23, viewWidth: 260 },
+      "remaining reply text after citation",
+      metrics,
+      true,
+    );
+    expect(withCitationAndText).toEqual({ height: 23, expanded: true, inlineWidth: 116 });
+
+    // Once the citation is removed, 200pt of text still exceeds 116 - 8 so it stays expanded.
+    const afterRemovingCitation = nextComposerTextSize(
+      withCitationAndText,
+      { width: 200, height: 23, viewWidth: 260 },
+      "remaining reply text",
+      metrics,
+      false,
+    );
+    expect(afterRemovingCitation.expanded).toBe(true);
+    expect(afterRemovingCitation.inlineWidth).toBe(116);
+  });
 });

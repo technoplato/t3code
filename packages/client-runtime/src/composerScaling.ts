@@ -280,6 +280,8 @@ export function resolveMobileFullscreenComposerHeight(
 const MOBILE_INLINE_FULLSCREEN_TOGGLE_WIDTH = 44;
 // Minimum inline typing slot kept when the single-row pill also carries the fullscreen expand icon.
 const MOBILE_INLINE_MIN_EDITOR_WIDTH_FOR_FULLSCREEN = 160;
+// Below this inline width, expand above the toolbar rather than squeezing typing into a tiny sliver.
+const MOBILE_INLINE_MIN_COMFORTABLE_EDITOR_WIDTH = 72;
 const MOBILE_INLINE_MAX_EDITOR_SHARE = 0.4;
 
 export interface MobileCollapsedComposerInlineLayoutInput {
@@ -305,6 +307,12 @@ export interface MobileCollapsedComposerInlineLayout {
   readonly editorMinWidth: number;
   /** Remaining inline width left for the editor slot after fixed controls. */
   readonly remainingInlineWidth: number;
+  /**
+   * True when the single-row chrome (e.g. narrow phone + dictation + Tandem Listen + account badge
+   * + compact-before-send) leaves less than a comfortable typing slot, so the composer should
+   * expand above its toolbar instead of overflowing or cramping.
+   */
+  readonly forceExpandedForInlineOverflow: boolean;
 }
 
 /**
@@ -326,7 +334,7 @@ export function resolveMobileCollapsedComposerInlineLayout(
   const actionWidth = isVision ? 52 : input.usesLargeControls ? 62 : 44;
   const modelWidth = (input.usesLargeControls ? 58 : 50) + (input.hasProviderBadge ? 18 : 0);
   const tandemListenWidth = input.hasTandemListen ? (isVision ? 52 : 44) : 0;
-  const compactControlWidth = input.hasCompactControl ? (input.usesLargeControls ? 82 : 72) : 0;
+  const compactControlWidth = input.hasCompactControl ? (input.usesLargeControls ? 90 : 80) : 0;
   const rowChromePadding = input.usesLargeControls ? 18 : 4;
   const baseChromeWidth =
     attachWidth +
@@ -347,6 +355,8 @@ export function resolveMobileCollapsedComposerInlineLayout(
   const totalChromeWidth =
     baseChromeWidth + (showInlineFullscreenToggle ? MOBILE_INLINE_FULLSCREEN_TOGGLE_WIDTH : 0);
   const remainingInlineWidth = Math.max(0, Math.floor(availableWidth - totalChromeWidth));
+  const forceExpandedForInlineOverflow =
+    availableWidth > 0 && remainingInlineWidth < MOBILE_INLINE_MIN_COMFORTABLE_EDITOR_WIDTH;
   const editorMinWidth =
     availableWidth <= 0 || input.hasCompactAttachments || input.hasCompactControl
       ? 0
@@ -356,5 +366,6 @@ export function resolveMobileCollapsedComposerInlineLayout(
     showInlineFullscreenToggle,
     editorMinWidth,
     remainingInlineWidth,
+    forceExpandedForInlineOverflow,
   };
 }

@@ -1851,12 +1851,34 @@ export const Composer = memo(function Composer(props: {
     }
     return false;
   });
+  const composerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? dictationMetrics.triggerWidth + dictationMetrics.gap
+      : 0;
+  const availableComposerWidth = Math.max(
+    0,
+    Math.max(0, sides.contentWidth - 24) - composerReserveRight,
+  );
+  const inlineCollapsedLayout = resolveMobileCollapsedComposerInlineLayout({
+    availableComposerWidth,
+    usesLargeControls,
+    isSpatialVision: onVision,
+    hasTandemListen: tandemListenState.visible,
+    hasCompactControl: compaction.tokens !== null,
+    hasProviderBadge: summary.badge?.showBadge === true,
+    hasCompactAttachments: attachments.length > 0,
+    canShowFullscreenToggle: editable && !isFullscreen,
+  });
   const hasDraftCitations = hasAssistantCitation(draft);
-  // apps/mobile's expanded editor: multi-line drafts, quote citations, or fullscreen take the row above controls.
+  const forceExpanded =
+    isFullscreen || hasDraftCitations || inlineCollapsedLayout.forceExpandedForInlineOverflow;
+  const forceExpandedRef = useRef(forceExpanded);
+  useLayoutEffect(() => {
+    forceExpandedRef.current = forceExpanded;
+  });
+  // apps/mobile's expanded editor: multi-line drafts, quote citations, crowded chrome, or fullscreen take the row above controls.
   const expanded =
-    isFullscreen ||
-    hasDraftCitations ||
-    (textSize.expanded && (draft !== "" || offeredPromptSuggestion !== null));
+    forceExpanded || (textSize.expanded && (draft !== "" || offeredPromptSuggestion !== null));
   const suggestionHint = m(msg("Space to use"));
   // A new offer is sized from a native measure before it draws. The editor's own report lands
   // frames later, so the offer would wrap in the one-row composer, then grow and shrink.
@@ -2061,25 +2083,6 @@ export const Composer = memo(function Composer(props: {
         enabled={canOperate}
       />
     );
-  const hasCompactAttachments = attachments.length > 0 || compactControl !== null;
-  const composerReserveRight =
-    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
-      ? dictationMetrics.triggerWidth + dictationMetrics.gap
-      : 0;
-  const availableComposerWidth = Math.max(
-    0,
-    Math.max(0, sides.contentWidth - 24) - composerReserveRight,
-  );
-  const inlineCollapsedLayout = resolveMobileCollapsedComposerInlineLayout({
-    availableComposerWidth,
-    usesLargeControls,
-    isSpatialVision: onVision,
-    hasTandemListen: tandemListenState.visible,
-    hasCompactControl: compactControl !== null,
-    hasProviderBadge: summary.badge?.showBadge === true,
-    hasCompactAttachments,
-    canShowFullscreenToggle: editable && !isFullscreen,
-  });
   const trailingControls = (
     <>
       {compactControl}
@@ -2679,6 +2682,7 @@ export const Composer = memo(function Composer(props: {
                             lineHeight,
                             minMeasurableWidth,
                           },
+                          forceExpandedRef.current,
                         ),
                       );
                     }}

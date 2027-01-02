@@ -5783,7 +5783,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     type="button"
                     data-chat-composer-transition-prompt="true"
                     className={cn(
-                      "min-h-9 min-w-0 flex-1 truncate bg-transparent py-1 text-left text-sm leading-5 focus:outline-none",
+                      "min-h-11 min-w-0 flex-1 truncate bg-transparent py-1 text-left text-sm leading-5 focus:outline-none",
                       prompt.trim() ? "text-foreground" : "text-placeholder",
                     )}
                     onPointerDown={(event) => event.preventDefault()}
