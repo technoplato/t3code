@@ -40,12 +40,13 @@ const RawLiveSnapshotSchema = Schema.Struct({
   updatedAt: Schema.optional(Schema.NullOr(Schema.String)),
   updatedAtMs: Schema.Number,
   staleAfterSeconds: Schema.Number,
-  recordings: Schema.Array(RawLiveRecordingSchema),
+  recordings: Schema.Array(Schema.Unknown),
 });
 
 const decodeRawLiveSnapshot = Schema.decodeUnknownOption(
   Schema.fromJsonString(RawLiveSnapshotSchema),
 );
+const decodeRawLiveRecording = Schema.decodeUnknownOption(RawLiveRecordingSchema);
 const decodeHttpsUrl = Schema.decodeUnknownOption(HttpsUrl);
 
 export interface TandemLiveRecording {
@@ -87,9 +88,9 @@ function toNullableTrimmedString(value: string | null | undefined): string | nul
 }
 
 /**
- * Parses and validates the `#5204` `~/Scribe/live.json` payload (`schemaVersion: 1`).
- * Each recording's URL resolves `deepLink ?? recordingLink` and is strictly validated
- * against `HttpsUrl`; invalid or non-`https:` recordings are dropped cleanly.
+ * Parses and validates the `~/Scribe/live.json` payload (`schemaVersion: 1`).
+ * Each recording is decoded independently so an unknown status or invalid URL on one entry
+ * never drops valid sibling recordings.
  */
 export function decodeTandemLiveSnapshot(rawJson: string): TandemLiveSnapshot | null {
   const decoded = decodeRawLiveSnapshot(rawJson);
@@ -105,7 +106,10 @@ export function decodeTandemLiveSnapshot(rawJson: string): TandemLiveSnapshot | 
 
   const recordings: TandemLiveRecording[] = [];
   const seenIds = new Set<string>();
-  for (const item of snap.recordings) {
+  for (const rawItem of snap.recordings) {
+    const decodedItem = decodeRawLiveRecording(rawItem);
+    if (decodedItem._tag === "None") continue;
+    const item = decodedItem.value;
     const recordingId = item.recordingId.trim();
     if (recordingId.length === 0 || seenIds.has(recordingId)) continue;
     const candidateUrl =
@@ -183,16 +187,7 @@ const readLiveSnapshotFromDisk = (
         ? ({ _tag: "ok", snapshot: parsed } as const)
         : ({ _tag: "invalid" } as const);
     }),
-    Effect.catch((error) => {
-      const reasonTag =
-        typeof error === "object" && error !== null && "reason" in error
-          ? (error as { readonly reason?: { readonly _tag?: string } }).reason?._tag
-          : undefined;
-      if (reasonTag === "NotFound") {
-        return Effect.succeed({ _tag: "missing" } as const);
-      }
-      return Effect.succeed({ _tag: "missing" } as const);
-    }),
+    Effect.orElseSucceed(() => ({ _tag: "missing" }) as const),
   );
 
 const make = Effect.fn("TandemLive.make")(function* (options?: TandemLiveOptions) {
@@ -221,7 +216,7 @@ const make = Effect.fn("TandemLive.make")(function* (options?: TandemLiveOptions
     const second = yield* readLiveSnapshotFromDisk(fileSystem, liveJsonPath);
     if (second._tag === "ok") {
       yield* SubscriptionRef.set(snapshotRef, second.snapshot);
-    } else if (second._tag === "missing") {
+    } else {
       yield* SubscriptionRef.set(snapshotRef, null);
     }
   });

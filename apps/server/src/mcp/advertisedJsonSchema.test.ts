@@ -134,7 +134,7 @@ it("advertises clean JSON schema for t3_provenance_moments", () => {
     type: "object",
     properties: {
       threadId: { type: "string" },
-      messageIds: { type: "array", items: { type: "string" } },
+      messageIds: { type: "array", items: { type: "string" }, maxItems: 500 },
     },
   });
 });

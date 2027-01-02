@@ -19,6 +19,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -406,5 +407,180 @@ describe("MessageMomentReactor", () => {
         }).pipe(Effect.provide(makeTestLayer(live.layer, events)));
       }),
     ),
+  );
+
+  it.effect(
+    "never stamps live recordings onto imported, handed-off, cleanup, or stale replayed messages",
+    () =>
+      Effect.gen(function* () {
+        const nowMs = Date.parse("2027-01-02T03:00:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const now = DateTime.makeUnsafe(nowMs);
+        const staleTime = DateTime.makeUnsafe(nowMs - 5 * 60_000);
+        const live = TandemLive.layerMemory(makeSnapshot(nowMs));
+
+        yield* Effect.gen(function* () {
+          const reactor = yield* MessageMomentReactor.MessageMomentReactor;
+          const store = yield* ProvenanceStore.ProvenanceStore;
+
+          // 1. Imported event ID prefixes (legacy migration, thread handoff, agent session import).
+          for (const prefix of [
+            "migration:v1:msg-1",
+            "thread-import:v1:msg-2",
+            "agent-session-import:v2:msg-3",
+          ]) {
+            const base = makeMessageEvent(now, {
+              id: MessageId.make(`msg-${prefix}`),
+              role: "user",
+              text: "Old imported prompt",
+            });
+            yield* reactor.handleEvent({
+              ...base,
+              id: EventId.make(prefix),
+            });
+          }
+
+          // 2. Runless server-created imported user & assistant messages (importedHistory.ts shape).
+          yield* reactor.handleEvent(
+            makeMessageEvent(now, {
+              id: MessageId.make("msg-imported-user"),
+              role: "user",
+              createdBy: "user",
+              creationSource: "server",
+              runId: null,
+            }),
+          );
+          yield* reactor.handleEvent(
+            makeMessageEvent(now, {
+              id: MessageId.make("msg-imported-asst"),
+              role: "assistant",
+              createdBy: "agent",
+              creationSource: "server",
+              runId: null,
+              streaming: false,
+            }),
+          );
+
+          // 3. Recovery cleanup events.
+          const cleanupEvent = makeMessageEvent(now, {
+            id: MessageId.make("msg-cleanup-asst"),
+            role: "assistant",
+            streaming: false,
+          });
+          yield* reactor.handleEvent({
+            ...cleanupEvent,
+            cleanup: true,
+          });
+
+          // 4. Stale user message edit / promotion (created 5 minutes ago).
+          yield* reactor.handleEvent(
+            makeMessageEvent(now, {
+              id: MessageId.make("msg-stale-user"),
+              role: "user",
+              createdAt: staleTime,
+              updatedAt: now,
+            }),
+          );
+
+          // 5. Long-streaming assistant reply that started 5 minutes ago and JUST finished now IS captured!
+          const longReplyId = MessageId.make("msg-long-reply-finished-now");
+          yield* reactor.handleEvent(
+            makeMessageEvent(now, {
+              id: longReplyId,
+              role: "assistant",
+              createdBy: "agent",
+              creationSource: "provider",
+              createdAt: staleTime,
+              updatedAt: now,
+              streaming: false,
+            }),
+          );
+
+          const rows = yield* store.findMomentsByThread({ threadId: THREAD_ID });
+          assert.strictEqual(rows.length, 2);
+          assert.isTrue(rows.every((r) => r.messageId === longReplyId));
+        }).pipe(Effect.provide(makeTestLayer(live.layer)));
+      }),
+  );
+
+  it.effect(
+    "does not attach a different later recording_id when a message event replays after restart",
+    () =>
+      Effect.gen(function* () {
+        const nowMs = Date.parse("2027-01-02T03:10:00.000Z");
+        yield* TestClock.setTime(nowMs);
+        const now = DateTime.makeUnsafe(nowMs);
+        const msgId = MessageId.make("msg-restart-replay");
+        const dbLayer = SqlitePersistence.layerMemory;
+        const storeLayer = ProvenanceStore.layer.pipe(Layer.provideMerge(dbLayer));
+        const live = TandemLive.layerMemory(makeSnapshot(nowMs));
+        const orchestratorLayer = Layer.succeed(Orchestrator.OrchestratorV2, {
+          streamDomainEvents: Stream.empty,
+        } as unknown as Orchestrator.OrchestratorV2["Service"]);
+
+        yield* Effect.gen(function* () {
+          const store = yield* ProvenanceStore.ProvenanceStore;
+
+          // First reactor captures R657 + R655.
+          yield* MessageMomentReactor.MessageMomentReactor.pipe(
+            Effect.flatMap((reactor) =>
+              reactor.handleEvent(makeMessageEvent(now, { id: msgId, role: "user" })),
+            ),
+            Effect.provide(
+              MessageMomentReactor.layer.pipe(
+                Layer.provide(Layer.succeed(ProvenanceStore.ProvenanceStore, store)),
+                Layer.provide(live.layer),
+                Layer.provide(orchestratorLayer),
+              ),
+            ),
+          );
+
+          // Simulate restart with a brand-new recording ID and empty in-memory seenKeys.
+          yield* live.setSnapshot({
+            schemaVersion: PROVENANCE_SCHEMA_VERSION,
+            updatedAtMs: nowMs + 5_000,
+            staleAfterSeconds: 120,
+            recordings: [
+              {
+                recordingId: "brand-new-recording-after-restart",
+                recordingNumber: 701,
+                device: "phone",
+                status: "recording",
+                startedAt: null,
+                updatedAt: null,
+                segmentId: "seg-new",
+                segmentNumber: 1,
+                offsetSeconds: 1,
+                segmentCreatedAt: null,
+                deepLink: HttpsUrl.make(
+                  "https://og.pisspoursoftware.xyz/recording/brand-new-recording-after-restart/section/seg-new?t=1",
+                ),
+              },
+            ],
+          });
+
+          yield* MessageMomentReactor.MessageMomentReactor.pipe(
+            Effect.flatMap((reactor) =>
+              reactor.handleEvent(makeMessageEvent(now, { id: msgId, role: "user" })),
+            ),
+            Effect.provide(
+              MessageMomentReactor.layer.pipe(
+                Layer.provide(Layer.succeed(ProvenanceStore.ProvenanceStore, store)),
+                Layer.provide(live.layer),
+                Layer.provide(orchestratorLayer),
+              ),
+            ),
+          );
+
+          const stored = yield* store.findMomentsByThread({
+            threadId: THREAD_ID,
+            messageIds: [msgId],
+          });
+          assert.deepStrictEqual(
+            stored.map((m) => m.recordingNumber),
+            [655, 657],
+          );
+        }).pipe(Effect.provide(storeLayer));
+      }),
   );
 });

@@ -1,9 +1,10 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   EMPTY_MESSAGE_MOMENTS_MAP,
-  groupMessageMomentsByMessageId,
   type SafeMessageMoment,
 } from "@t3tools/client-runtime/provenance";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useGT } from "gt-react-native";
 import { createContext, useContext, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
@@ -12,7 +13,6 @@ import { AppText } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { provenanceEnvironment } from "../../state/provenance";
-import { useEnvironmentQuery } from "../../state/query";
 
 export const MessageMomentsContext =
   createContext<ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>>>(EMPTY_MESSAGE_MOMENTS_MAP);
@@ -20,33 +20,22 @@ export const MessageMomentsContext =
 export function useThreadMessageMoments(
   environmentId: EnvironmentId,
   threadId: ThreadId,
-  messageIds: ReadonlyArray<string>,
 ): ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>> {
-  const query = useEnvironmentQuery(
-    messageIds.length > 0
-      ? provenanceEnvironment.messageMoments({
-          environmentId,
-          input: {
-            threadId,
-            messageIds,
-          },
-        })
-      : null,
+  const result = useAtomValue(
+    provenanceEnvironment.messageMomentsLive({
+      environmentId,
+      input: { threadId },
+    }),
   );
-  return groupMessageMomentsByMessageId(query.data?.moments);
+  return AsyncResult.getOrElse(result, () => EMPTY_MESSAGE_MOMENTS_MAP);
 }
 
 export function MessageMomentsProvider(props: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
-  readonly messageIds: ReadonlyArray<string>;
   readonly children: ReactNode;
 }) {
-  const momentsByMessageId = useThreadMessageMoments(
-    props.environmentId,
-    props.threadId,
-    props.messageIds,
-  );
+  const momentsByMessageId = useThreadMessageMoments(props.environmentId, props.threadId);
 
   return (
     <MessageMomentsContext.Provider value={momentsByMessageId}>
@@ -57,7 +46,7 @@ export function MessageMomentsProvider(props: {
 
 /**
  * Compact tappable chips listing every ongoing Tandem recording captured when a message
- * was sent or received (`#5205`). Hidden when a message has zero captured moments.
+ * was sent or received. Hidden when a message has zero captured moments.
  */
 export function MessageMomentsChips(props: {
   readonly messageId: string;

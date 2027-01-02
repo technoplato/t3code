@@ -18,6 +18,8 @@ import {
   type ProvenanceLookupResult,
   type ProvenanceMessageMomentsInput,
   type ProvenanceMessageMomentsResult,
+  type ProvenanceMessageMomentsStreamEvent,
+  type ProvenanceSubscribeMessageMomentsInput,
   type Span,
   type TurnProvenance,
 } from "@t3tools/contracts/provenance";
@@ -30,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -308,6 +311,9 @@ export class ProvenanceService extends Context.Service<
     readonly messageMoments: (
       input: ProvenanceMessageMomentsInput,
     ) => Effect.Effect<ProvenanceMessageMomentsResult, ProvenanceError>;
+    readonly subscribeMessageMoments: (
+      input: ProvenanceSubscribeMessageMomentsInput,
+    ) => Stream.Stream<ProvenanceMessageMomentsStreamEvent, ProvenanceError>;
     readonly momentsForMessage: (
       messageId: string,
     ) => Effect.Effect<ReadonlyArray<MessageMoment>, ProvenanceError>;
@@ -1435,6 +1441,30 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const subscribeMessageMoments: ProvenanceService["Service"]["subscribeMessageMoments"] = (
+    input,
+  ) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribe before reading the snapshot so post-commit writes during the read are never missed.
+        const deltas = yield* store.openThreadMomentsSubscription(input.threadId);
+        const initial = yield* store.findMomentsByThread({ threadId: input.threadId });
+        const snapshotEvent: ProvenanceMessageMomentsStreamEvent = {
+          kind: "snapshot",
+          schemaVersion: PROVENANCE_SCHEMA_VERSION,
+          moments: initial,
+        };
+        const deltaStream = deltas.pipe(
+          Stream.map((moments): ProvenanceMessageMomentsStreamEvent => ({
+            kind: "delta",
+            schemaVersion: PROVENANCE_SCHEMA_VERSION,
+            moments,
+          })),
+        );
+        return Stream.concat(Stream.make(snapshotEvent), deltaStream);
+      }),
+    );
+
   const momentsForMessage: ProvenanceService["Service"]["momentsForMessage"] = Effect.fn(
     "ProvenanceService.momentsForMessage",
   )(function* (messageId) {
@@ -1459,6 +1489,7 @@ const make = Effect.gen(function* () {
     lookup,
     filesWithProvenance,
     messageMoments,
+    subscribeMessageMoments,
     momentsForMessage,
     installHook,
     hookStatus,

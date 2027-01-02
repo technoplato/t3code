@@ -312,7 +312,6 @@ import {
   useReviewCommentColors,
   type ReviewCommentColors,
 } from "../review/ReviewCommentCard";
-import { collectSettledMomentMessageIds } from "@t3tools/client-runtime/provenance";
 import {
   MessageMomentsChips,
   MessageMomentsContext,
@@ -5701,20 +5700,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const captainSeparatorsKey =
     captainMessageSeparators.size === 0 ? "" : JSON.stringify([...captainMessageSeparators]);
   const historyLoading = props.historyControls?.loading ?? false;
-  const momentCandidates: Array<{ readonly id: string; readonly streaming?: boolean }> = [];
-  for (const entry of props.feed) {
-    if (entry.type === "message") {
-      momentCandidates.push({ id: entry.message.id, streaming: entry.message.streaming });
-    } else if (entry.type === "sent-message") {
-      momentCandidates.push({ id: entry.itemId });
-    }
-  }
-  const momentMessageIds = collectSettledMomentMessageIds(momentCandidates);
-  const momentsByMessageId = useThreadMessageMoments(
-    props.environmentId,
-    props.threadId,
-    momentMessageIds,
-  );
+  const momentsByMessageId = useThreadMessageMoments(props.environmentId, props.threadId);
   const listExtraData = {
     appearance: listAppearanceData,
     momentsByMessageId,

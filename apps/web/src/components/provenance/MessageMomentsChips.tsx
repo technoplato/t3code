@@ -1,10 +1,12 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   EMPTY_MESSAGE_MOMENTS_MAP,
   formatProvenanceTimestamp,
-  groupMessageMomentsByMessageId,
   type SafeMessageMoment,
 } from "@t3tools/client-runtime/provenance";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useGT } from "gt-react";
 import { AudioLinesIcon } from "lucide-react";
 import { createContext, use, type ReactNode } from "react";
@@ -12,44 +14,44 @@ import { createContext, use, type ReactNode } from "react";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { cn } from "~/lib/utils";
 import { provenanceEnvironment } from "~/state/provenance";
-import { useEnvironmentQuery } from "~/state/query";
 import { TimelineRowCtx } from "../chat/timelineRowContext";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export const MessageMomentsContext =
   createContext<ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>>>(EMPTY_MESSAGE_MOMENTS_MAP);
 
+const EMPTY_MOMENTS_RESULT_ATOM = Atom.make<
+  AsyncResult.AsyncResult<ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>>, unknown>
+>(AsyncResult.initial()).pipe(Atom.withLabel("web-message-moments:empty"));
+
 export function useThreadMessageMoments(
   threadRef: ScopedThreadRef | null,
-  messageIds: ReadonlyArray<string>,
 ): ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>> {
-  const query = useEnvironmentQuery(
-    threadRef !== null && messageIds.length > 0
-      ? provenanceEnvironment.messageMoments({
+  const result = useAtomValue(
+    threadRef === null
+      ? EMPTY_MOMENTS_RESULT_ATOM
+      : (provenanceEnvironment.messageMomentsLive({
           environmentId: threadRef.environmentId,
-          input: {
-            threadId: threadRef.threadId,
-            messageIds,
-          },
-        })
-      : null,
+          input: { threadId: threadRef.threadId },
+        }) as Atom.Atom<
+          AsyncResult.AsyncResult<ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>>, unknown>
+        >),
   );
-  return groupMessageMomentsByMessageId(query.data?.moments);
+  return AsyncResult.getOrElse(result, () => EMPTY_MESSAGE_MOMENTS_MAP);
 }
 
 export function MessageMomentsProvider(props: {
   readonly threadRef: ScopedThreadRef | null;
-  readonly messageIds: ReadonlyArray<string>;
   readonly children: ReactNode;
 }) {
-  const momentsByMessageId = useThreadMessageMoments(props.threadRef, props.messageIds);
+  const momentsByMessageId = useThreadMessageMoments(props.threadRef);
 
   return <MessageMomentsContext value={momentsByMessageId}>{props.children}</MessageMomentsContext>;
 }
 
 /**
  * Compact, subtle clickable chips listing every ongoing Tandem recording captured when a message
- * was sent or received (`#5205`). Renders nothing when the message has zero captured moments.
+ * was sent or received. Renders nothing when the message has zero captured moments.
  */
 export function MessageMomentsChips(props: {
   readonly messageId: string;

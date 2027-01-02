@@ -1,13 +1,12 @@
 import {
   EMPTY_MESSAGE_MOMENTS_MAP,
-  groupMessageMomentsByMessageId,
   type SafeMessageMoment,
 } from "@t3tools/client-runtime/provenance";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { openUrl } from "../../platform/native.ts";
@@ -50,22 +49,20 @@ const CHIP_LAYOUT = {
 
 export function MessageMomentsProvider(props: {
   readonly threadRef: ScopedThreadRef | null;
-  readonly messageIds: ReadonlyArray<string>;
   readonly children: ReactNode;
 }) {
   const result = useOptionalAtomValue(
-    props.threadRef !== null && props.messageIds.length > 0
-      ? provenanceEnvironment.messageMoments({
+    props.threadRef !== null
+      ? provenanceEnvironment.messageMomentsLive({
           environmentId: props.threadRef.environmentId,
-          input: {
-            threadId: props.threadRef.threadId,
-            messageIds: props.messageIds,
-          },
+          input: { threadId: props.threadRef.threadId },
         })
       : null,
   );
-  const data = result === null ? null : AsyncResult.getOrElse(result, () => null);
-  const momentsByMessageId = groupMessageMomentsByMessageId(data?.moments);
+  const momentsByMessageId =
+    result === null
+      ? EMPTY_MESSAGE_MOMENTS_MAP
+      : AsyncResult.getOrElse(result, () => EMPTY_MESSAGE_MOMENTS_MAP);
 
   return (
     <MessageMomentsContext.Provider value={momentsByMessageId}>
@@ -76,7 +73,7 @@ export function MessageMomentsProvider(props: {
 
 /**
  * Compact tappable chips listing every ongoing Tandem recording captured when a message
- * was sent or received (`#5205`). Hidden when a message has zero captured moments.
+ * was sent or received. Hidden when a message has zero captured moments.
  */
 export function MessageMomentsChips(props: {
   readonly messageId: string;
@@ -85,6 +82,13 @@ export function MessageMomentsChips(props: {
   const momentsByMessageId = useContext(MessageMomentsContext);
   const m = useMessages();
   const theme = useTheme();
+  const chipStyle = useMemo(
+    () => ({
+      background: theme.subtle,
+      cornerRadius: 10,
+    }),
+    [theme.subtle],
+  );
   const moments = momentsByMessageId.get(props.messageId);
   if (!moments || moments.length === 0) return null;
 
@@ -98,10 +102,7 @@ export function MessageMomentsChips(props: {
           onPress={() => openUrl(item.safeUrl)}
           accessibilityTitle={`${recordingLabel}: ${item.label}`}
           layout={CHIP_LAYOUT}
-          style={{
-            background: theme.subtle,
-            cornerRadius: 10,
-          }}
+          style={chipStyle}
         >
           <Icon name="waveform" size={11} color={theme.secondary} />
           <Text

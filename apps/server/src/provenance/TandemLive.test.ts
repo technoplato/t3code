@@ -242,4 +242,78 @@ describe("TandemLive", () => {
       "https://og.pisspoursoftware.xyz/recording/good-fallback",
     );
   });
+
+  it("isolates unknown future recording statuses without dropping valid sibling recordings", () => {
+    const parsed = TandemLive.decodeTandemLiveSnapshot(
+      JSON.stringify({
+        schemaVersion: 1,
+        updatedAtMs: 1_800_000_000_000,
+        staleAfterSeconds: 120,
+        recordings: [
+          {
+            recordingId: "future-status-rec",
+            recordingNumber: 700,
+            device: "watch",
+            status: "uploading",
+            deepLink: "https://og.pisspoursoftware.xyz/recording/future-status-rec",
+            recordingLink: "https://og.pisspoursoftware.xyz/recording/future-status-rec",
+          },
+          {
+            recordingId: "valid-desktop-rec",
+            recordingNumber: 657,
+            device: "desktop",
+            status: "recording",
+            segmentId: "seg-1",
+            segmentNumber: 1,
+            offsetSeconds: 12.5,
+            deepLink:
+              "https://og.pisspoursoftware.xyz/recording/valid-desktop-rec/section/seg-1?t=12.5",
+            recordingLink: "https://og.pisspoursoftware.xyz/recording/valid-desktop-rec",
+          },
+        ],
+      }),
+    );
+
+    assert.isNotNull(parsed);
+    assert.strictEqual(parsed!.recordings.length, 1);
+    assert.strictEqual(parsed!.recordings[0]?.recordingId, "valid-desktop-rec");
+  });
+
+  it.live("clears cached recordings when live.json becomes persistently invalid JSON", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-tandem-invalid-" });
+        const livePath = path.join(dir, "live.json");
+        const nowMs = yield* Clock.currentTimeMillis;
+
+        yield* writeAtomic(livePath, {
+          schemaVersion: 1,
+          updatedAtMs: nowMs,
+          staleAfterSeconds: 120,
+          recordings: [
+            {
+              recordingId: "rec-valid-initial",
+              recordingNumber: 657,
+              device: "desktop",
+              status: "recording",
+              deepLink: "https://og.pisspoursoftware.xyz/recording/rec-valid-initial",
+              recordingLink: "https://og.pisspoursoftware.xyz/recording/rec-valid-initial",
+            },
+          ],
+        });
+
+        yield* Effect.gen(function* () {
+          const live = yield* TandemLive.TandemLive;
+          assert.strictEqual((yield* live.currentRecordings).length, 1);
+
+          yield* fs.writeFileString(livePath, "{corrupt json");
+          yield* live.refresh;
+
+          assert.deepStrictEqual(yield* live.currentRecordings, []);
+        }).pipe(Effect.provide(TandemLive.layerWithOptions({ liveJsonPath: livePath })));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

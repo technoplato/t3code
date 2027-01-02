@@ -75,6 +75,9 @@ describe("RPC authorization scopes", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.provenanceMessageMoments)).toBe(
       AuthOrchestrationReadScope,
     );
+    expect(requiredScopeForRpcMethod(WS_METHODS.provenanceSubscribeMessageMoments)).toBe(
+      AuthOrchestrationReadScope,
+    );
   });
 
   it("separates passive terminal observation from operations that can change a shell", () => {

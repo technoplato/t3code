@@ -1,4 +1,3 @@
-import { collectSettledMomentMessageIds } from "@t3tools/client-runtime/provenance";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { useReadAloudSettings } from "../../hooks/useReadAloudSettings";
 import { readAloudController } from "../../speech/readAloud";
@@ -3170,18 +3169,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             />
           ))
       : null;
-  const momentMessageIds = collectSettledMomentMessageIds(
-    timelineEntries.flatMap((entry) => {
-      if (entry.kind === "message") {
-        return [{ id: entry.message.id, streaming: entry.message.streaming }];
-      }
-      if (entry.kind === "sent-message") {
-        return [{ id: entry.id }];
-      }
-      return [];
-    }),
-  );
-  const momentsByMessageId = useThreadMessageMoments(citationThreadRef, momentMessageIds);
+  const momentsByMessageId = useThreadMessageMoments(citationThreadRef);
 
   const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
     <MessageMomentsContext value={momentsByMessageId}>

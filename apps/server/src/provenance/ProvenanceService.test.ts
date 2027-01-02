@@ -14,11 +14,14 @@ import {
 } from "@t3tools/contracts/provenance";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -1773,6 +1776,145 @@ describe("ProvenanceService", () => {
 
         const byMessage = yield* service.momentsForMessage(promptMsgId);
         assert.strictEqual(byMessage.length, 1);
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "subscribeMessageMoments emits initial snapshot then live delta after insertMessageMoments commits",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ProvenanceService.ProvenanceService;
+        const store = yield* ProvenanceStore.ProvenanceStore;
+        const threadId = ThreadId.make("thread-live-moments-stream");
+        const otherThreadId = ThreadId.make("thread-live-moments-other");
+
+        const initialMoment = {
+          id: "moment:sent:m-init:rec-657",
+          schemaVersion: PROVENANCE_SCHEMA_VERSION,
+          kind: "sent" as const,
+          threadId,
+          messageId: "m-init",
+          recordingId: "rec-657",
+          recordingNumber: 657,
+          segmentId: "seg-1",
+          segmentNumber: 1,
+          offsetSeconds: 10,
+          device: "desktop",
+          status: "recording" as const,
+          url: HttpsUrl.make(
+            "https://og.pisspoursoftware.xyz/recording/rec-657/section/seg-1?t=10",
+          ),
+          capturedAt: "2027-01-02T05:00:00.000Z",
+        };
+        yield* store.insertMessageMoments([initialMoment]);
+
+        // Start collecting 2 stream events (snapshot + next delta) before inserting the live moment.
+        const snapshotSeen = yield* Deferred.make<void>();
+        const fiber = yield* Effect.forkScoped(
+          service.subscribeMessageMoments({ threadId }).pipe(
+            Stream.tap((event) =>
+              event.kind === "snapshot" ? Deferred.succeed(snapshotSeen, undefined) : Effect.void,
+            ),
+            Stream.take(2),
+            Stream.runCollect,
+          ),
+        );
+        yield* Deferred.await(snapshotSeen);
+
+        // Unrelated thread write must not leak into this thread's stream.
+        yield* store.insertMessageMoments([
+          {
+            ...initialMoment,
+            id: "moment:sent:m-other:rec-657",
+            threadId: otherThreadId,
+            messageId: "m-other",
+          },
+        ]);
+
+        // Live write for our thread arrives as a `delta` event.
+        const liveMoment = {
+          ...initialMoment,
+          id: "moment:received:m-live:rec-655",
+          kind: "received" as const,
+          messageId: "m-live",
+          recordingId: "rec-655",
+          recordingNumber: 655,
+          device: "phone",
+          url: HttpsUrl.make(
+            "https://og.pisspoursoftware.xyz/recording/rec-655/section/seg-1?t=10",
+          ),
+          capturedAt: "2027-01-02T05:01:00.000Z",
+        };
+        yield* store.insertMessageMoments([liveMoment]);
+
+        const events = Array.from(yield* Fiber.join(fiber));
+        assert.strictEqual(events.length, 2);
+        assert.strictEqual(events[0]?.kind, "snapshot");
+        assert.deepStrictEqual(
+          events[0]?.moments.map((m) => m.messageId),
+          ["m-init"],
+        );
+        assert.strictEqual(events[1]?.kind, "delta");
+        assert.deepStrictEqual(
+          events[1]?.moments.map((m) => m.messageId),
+          ["m-live"],
+        );
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "findMomentsByThread orders newest-first and returns [] cleanly when moment table is absent",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const store = yield* ProvenanceStore.ProvenanceStore;
+        const threadId = ThreadId.make("thread-ordering-and-missing");
+
+        yield* store.insertMessageMoments([
+          {
+            id: "moment:sent:m-older:rec-1",
+            schemaVersion: PROVENANCE_SCHEMA_VERSION,
+            kind: "sent",
+            threadId,
+            messageId: "m-older",
+            recordingId: "rec-1",
+            recordingNumber: 650,
+            segmentId: null,
+            segmentNumber: null,
+            offsetSeconds: null,
+            device: "desktop",
+            status: "recording",
+            url: HttpsUrl.make("https://og.pisspoursoftware.xyz/recording/rec-1"),
+            capturedAt: "2027-01-02T04:00:00.000Z",
+          },
+          {
+            id: "moment:sent:m-newer:rec-2",
+            schemaVersion: PROVENANCE_SCHEMA_VERSION,
+            kind: "sent",
+            threadId,
+            messageId: "m-newer",
+            recordingId: "rec-2",
+            recordingNumber: 657,
+            segmentId: null,
+            segmentNumber: null,
+            offsetSeconds: null,
+            device: "phone",
+            status: "recording",
+            url: HttpsUrl.make("https://og.pisspoursoftware.xyz/recording/rec-2"),
+            capturedAt: "2027-01-02T05:00:00.000Z",
+          },
+        ]);
+
+        const ordered = yield* store.findMomentsByThread({ threadId });
+        assert.deepStrictEqual(
+          ordered.map((m) => m.messageId),
+          ["m-newer", "m-older"],
+        );
+
+        // Simulate a pre-195 database where the `moment` table does not exist yet.
+        yield* sql`DROP TABLE moment`;
+        assert.deepStrictEqual(yield* store.findMomentsByThread({ threadId }), []);
+        assert.deepStrictEqual(yield* store.findMomentsByMessageIds(["m-newer"]), []);
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
 });

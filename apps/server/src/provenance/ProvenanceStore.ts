@@ -13,12 +13,35 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { normalizeRepoRelativePath } from "./diffSpans.ts";
 
 export const MAX_ATTRIBUTION_SPANS_PER_ENTRY = 500;
+const MOMENT_IN_CHUNK_SIZE = 500;
+
+function isMissingMomentTableError(cause: unknown): boolean {
+  let cursor: unknown = cause;
+  for (let depth = 0; depth < 6 && cursor !== null && cursor !== undefined; depth += 1) {
+    if (typeof cursor === "object") {
+      if ("message" in cursor && typeof cursor.message === "string") {
+        if (cursor.message.toLowerCase().includes("no such table")) {
+          return true;
+        }
+      }
+      if ("cause" in cursor) {
+        cursor = cursor.cause;
+        continue;
+      }
+    }
+    break;
+  }
+  return false;
+}
 
 const decodeProvenanceJson = Schema.decodeUnknownOption(ProvenanceJson);
 const encodeProvenanceJson = Schema.encodeEffect(ProvenanceJson);
@@ -148,7 +171,8 @@ export class ProvenanceStore extends Context.Service<
     }) => Effect.Effect<ReadonlyArray<Provenance>, ProvenanceError>;
     readonly insertMessageMoments: (
       moments: ReadonlyArray<MessageMoment>,
-    ) => Effect.Effect<void, ProvenanceError>;
+      options?: { readonly onlyIfUnrecorded?: boolean | undefined },
+    ) => Effect.Effect<ReadonlyArray<MessageMoment>, ProvenanceError>;
     readonly findMomentsByThread: (input: {
       readonly threadId: ThreadId;
       readonly messageIds?: ReadonlyArray<string> | undefined;
@@ -156,11 +180,18 @@ export class ProvenanceStore extends Context.Service<
     readonly findMomentsByMessageIds: (
       messageIds: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyArray<MessageMoment>, ProvenanceError>;
+    readonly openThreadMomentsSubscription: (
+      threadId: ThreadId,
+    ) => Effect.Effect<Stream.Stream<ReadonlyArray<MessageMoment>>, never, Scope.Scope>;
   }
 >()("t3/provenance/ProvenanceStore") {}
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const momentUpdates = yield* PubSub.unbounded<{
+    readonly threadId: ThreadId;
+    readonly moments: ReadonlyArray<MessageMoment>;
+  }>();
 
   const mapStoreError =
     (operation: string) =>
@@ -474,8 +505,8 @@ const make = Effect.gen(function* () {
 
   const insertMessageMoments: ProvenanceStore["Service"]["insertMessageMoments"] = Effect.fn(
     "ProvenanceStore.insertMessageMoments",
-  )(function* (moments) {
-    if (moments.length === 0) return;
+  )(function* (moments, options) {
+    if (moments.length === 0) return [];
     const validated: MessageMoment[] = [];
     for (const candidate of moments) {
       const parsed = yield* decodeMessageMomentEffect(candidate).pipe(
@@ -490,58 +521,108 @@ const make = Effect.gen(function* () {
       );
       validated.push(parsed);
     }
-    yield* sql
+
+    const groupedByMessageKind = new Map<string, MessageMoment[]>();
+    for (const moment of validated) {
+      const key = `${moment.messageId}\0${moment.kind}`;
+      const existing = groupedByMessageKind.get(key);
+      if (existing) {
+        existing.push(moment);
+      } else {
+        groupedByMessageKind.set(key, [moment]);
+      }
+    }
+
+    const insertedMoments = yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          for (const moment of validated) {
-            yield* sql`
-              INSERT OR IGNORE INTO moment (
-                id,
-                schema_version,
-                kind,
-                thread_id,
-                message_id,
-                recording_id,
-                recording_number,
-                segment_id,
-                segment_number,
-                offset_seconds,
-                device,
-                status,
-                url,
-                captured_at
-              ) VALUES (
-                ${moment.id},
-                ${moment.schemaVersion},
-                ${moment.kind},
-                ${moment.threadId},
-                ${moment.messageId},
-                ${moment.recordingId},
-                ${moment.recordingNumber},
-                ${moment.segmentId},
-                ${moment.segmentNumber},
-                ${moment.offsetSeconds},
-                ${moment.device},
-                ${moment.status},
-                ${moment.url},
-                ${moment.capturedAt}
-              )
-            `;
+          const inserted: MessageMoment[] = [];
+          for (const group of groupedByMessageKind.values()) {
+            const first = group[0]!;
+            if (options?.onlyIfUnrecorded) {
+              const existing = yield* sql<{ readonly present: number }>`
+                SELECT 1 AS present
+                FROM moment
+                WHERE message_id = ${first.messageId}
+                  AND kind = ${first.kind}
+                LIMIT 1
+              `;
+              if (existing.length > 0) continue;
+            }
+            for (const moment of group) {
+              const rows = yield* sql<{ readonly id: string }>`
+                INSERT OR IGNORE INTO moment (
+                  id,
+                  schema_version,
+                  kind,
+                  thread_id,
+                  message_id,
+                  recording_id,
+                  recording_number,
+                  segment_id,
+                  segment_number,
+                  offset_seconds,
+                  device,
+                  status,
+                  url,
+                  captured_at
+                ) VALUES (
+                  ${moment.id},
+                  ${moment.schemaVersion},
+                  ${moment.kind},
+                  ${moment.threadId},
+                  ${moment.messageId},
+                  ${moment.recordingId},
+                  ${moment.recordingNumber},
+                  ${moment.segmentId},
+                  ${moment.segmentNumber},
+                  ${moment.offsetSeconds},
+                  ${moment.device},
+                  ${moment.status},
+                  ${moment.url},
+                  ${moment.capturedAt}
+                )
+                RETURNING id
+              `;
+              if (rows.length > 0) {
+                inserted.push(moment);
+              }
+            }
           }
+          return inserted;
         }),
       )
       .pipe(Effect.mapError(mapStoreError("insertMessageMoments")));
+
+    if (insertedMoments.length > 0) {
+      const byThread = new Map<ThreadId, MessageMoment[]>();
+      for (const moment of insertedMoments) {
+        const list = byThread.get(moment.threadId);
+        if (list) {
+          list.push(moment);
+        } else {
+          byThread.set(moment.threadId, [moment]);
+        }
+      }
+      for (const [threadId, threadMoments] of byThread.entries()) {
+        yield* PubSub.publish(momentUpdates, { threadId, moments: threadMoments });
+      }
+    }
+
+    return insertedMoments;
   });
 
   const findMomentsByThread: ProvenanceStore["Service"]["findMomentsByThread"] = Effect.fn(
     "ProvenanceStore.findMomentsByThread",
-  )(
-    function* (input) {
-      if (input.messageIds !== undefined) {
-        const uniqueIds = Array.from(
-          new Set(input.messageIds.map((id) => id.trim()).filter((id) => id.length > 0)),
-        );
-        if (uniqueIds.length === 0) return [];
+  )(function* (input) {
+    if (input.messageIds !== undefined) {
+      const uniqueIds = Array.from(
+        new Set(input.messageIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+      );
+      if (uniqueIds.length === 0) return [];
+      const collected: MomentRow[] = [];
+      for (let offset = 0; offset < uniqueIds.length; offset += MOMENT_IN_CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(offset, offset + MOMENT_IN_CHUNK_SIZE);
         const rows = yield* sql<MomentRow>`
           SELECT
             id,
@@ -560,46 +641,21 @@ const make = Effect.gen(function* () {
             captured_at
           FROM moment
           WHERE thread_id = ${input.threadId}
-            AND ${sql.in("message_id", uniqueIds)}
-          ORDER BY captured_at ASC, recording_number ASC, recording_id ASC
+            AND ${sql.in("message_id", chunk)}
+          ORDER BY captured_at DESC, recording_number ASC, recording_id ASC
           LIMIT 2000
-        `;
-        return decodeMomentRows(rows);
+        `.pipe(
+          Effect.catch((error) =>
+            isMissingMomentTableError(error)
+              ? Effect.succeed([] as ReadonlyArray<MomentRow>)
+              : Effect.fail(mapStoreError("findMomentsByThread")(error)),
+          ),
+        );
+        collected.push(...rows);
       }
+      return decodeMomentRows(collected.slice(0, 2000));
+    }
 
-      const rows = yield* sql<MomentRow>`
-        SELECT
-          id,
-          schema_version,
-          kind,
-          thread_id,
-          message_id,
-          recording_id,
-          recording_number,
-          segment_id,
-          segment_number,
-          offset_seconds,
-          device,
-          status,
-          url,
-          captured_at
-        FROM moment
-        WHERE thread_id = ${input.threadId}
-        ORDER BY captured_at ASC, recording_number ASC, recording_id ASC
-        LIMIT 2000
-      `;
-      return decodeMomentRows(rows);
-    },
-    Effect.mapError(mapStoreError("findMomentsByThread")),
-  );
-
-  const findMomentsByMessageIds: ProvenanceStore["Service"]["findMomentsByMessageIds"] = Effect.fn(
-    "ProvenanceStore.findMomentsByMessageIds",
-  )(function* (messageIds) {
-    const uniqueIds = Array.from(
-      new Set(messageIds.map((id) => id.trim()).filter((id) => id.length > 0)),
-    );
-    if (uniqueIds.length === 0) return [];
     const rows = yield* sql<MomentRow>`
       SELECT
         id,
@@ -617,12 +673,69 @@ const make = Effect.gen(function* () {
         url,
         captured_at
       FROM moment
-      WHERE ${sql.in("message_id", uniqueIds)}
-      ORDER BY captured_at ASC, recording_number ASC, recording_id ASC
-      LIMIT 500
-    `.pipe(Effect.mapError(mapStoreError("findMomentsByMessageIds")));
+      WHERE thread_id = ${input.threadId}
+      ORDER BY captured_at DESC, recording_number ASC, recording_id ASC
+      LIMIT 2000
+    `.pipe(
+      Effect.catch((error) =>
+        isMissingMomentTableError(error)
+          ? Effect.succeed([] as ReadonlyArray<MomentRow>)
+          : Effect.fail(mapStoreError("findMomentsByThread")(error)),
+      ),
+    );
     return decodeMomentRows(rows);
   });
+
+  const findMomentsByMessageIds: ProvenanceStore["Service"]["findMomentsByMessageIds"] = Effect.fn(
+    "ProvenanceStore.findMomentsByMessageIds",
+  )(function* (messageIds) {
+    const uniqueIds = Array.from(
+      new Set(messageIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+    );
+    if (uniqueIds.length === 0) return [];
+    const collected: MomentRow[] = [];
+    for (let offset = 0; offset < uniqueIds.length; offset += MOMENT_IN_CHUNK_SIZE) {
+      const chunk = uniqueIds.slice(offset, offset + MOMENT_IN_CHUNK_SIZE);
+      const rows = yield* sql<MomentRow>`
+        SELECT
+          id,
+          schema_version,
+          kind,
+          thread_id,
+          message_id,
+          recording_id,
+          recording_number,
+          segment_id,
+          segment_number,
+          offset_seconds,
+          device,
+          status,
+          url,
+          captured_at
+        FROM moment
+        WHERE ${sql.in("message_id", chunk)}
+        ORDER BY captured_at DESC, recording_number ASC, recording_id ASC
+        LIMIT 500
+      `.pipe(
+        Effect.catch((error) =>
+          isMissingMomentTableError(error)
+            ? Effect.succeed([] as ReadonlyArray<MomentRow>)
+            : Effect.fail(mapStoreError("findMomentsByMessageIds")(error)),
+        ),
+      );
+      collected.push(...rows);
+    }
+    return decodeMomentRows(collected.slice(0, 500));
+  });
+
+  const openThreadMomentsSubscription: ProvenanceStore["Service"]["openThreadMomentsSubscription"] =
+    Effect.fn("ProvenanceStore.openThreadMomentsSubscription")(function* (threadId) {
+      const subscription = yield* PubSub.subscribe(momentUpdates);
+      return Stream.fromSubscription(subscription).pipe(
+        Stream.filter((update) => update.threadId === threadId && update.moments.length > 0),
+        Stream.map((update) => update.moments),
+      );
+    });
 
   return ProvenanceStore.of({
     upsert,
@@ -636,6 +749,7 @@ const make = Effect.gen(function* () {
     insertMessageMoments,
     findMomentsByThread,
     findMomentsByMessageIds,
+    openThreadMomentsSubscription,
   });
 });
 

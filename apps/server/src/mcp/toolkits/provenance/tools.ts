@@ -2,7 +2,6 @@ import { ThreadId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas"
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { ProvenanceMessageMomentsResult } from "@t3tools/contracts/provenance";
 import * as Schema from "effect/Schema";
-import * as McpSchema from "effect/ai/McpSchema";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 
@@ -14,7 +13,7 @@ const ProvenanceMomentsTool = Tool.make("t3_provenance_moments", {
     "List captured ongoing Tandem recording deep links for messages in a thread. Omit `threadId` for this thread.",
   parameters: Schema.Struct({
     threadId: Schema.optional(ThreadId),
-    messageIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    messageIds: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(500))),
   }),
   success: ProvenanceMessageMomentsResult,
   failure: OrchestratorMcpFailure,
@@ -28,7 +27,6 @@ const ProvenanceMomentsTool = Tool.make("t3_provenance_moments", {
   .annotate(Tool.Strict, true)
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Idempotent, true)
-  .annotate(Tool.Destructive, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(Tool.Destructive, false);
 
 export const ProvenanceToolkit = Toolkit.make(ProvenanceMomentsTool);

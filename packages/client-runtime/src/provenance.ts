@@ -1,4 +1,10 @@
-import type { MessageMoment, Moment, Provenance, Span } from "@t3tools/contracts/provenance";
+import type {
+  MessageMoment,
+  Moment,
+  Provenance,
+  ProvenanceMessageMomentsStreamEvent,
+  Span,
+} from "@t3tools/contracts/provenance";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 
 export const REDACTED_PROVENANCE_THREAD_LINK = "t3-thread://redacted";
@@ -164,7 +170,7 @@ export const EMPTY_MESSAGE_MOMENTS_MAP: ReadonlyMap<
 > = new Map();
 
 /**
- * Compact label for an ongoing Tandem recording chip on a sent/received message (`#5205`),
+ * Compact label for an ongoing Tandem recording chip on a sent/received message,
  * e.g. `R657 #187 · desktop` or `R655 · phone` (when captured before the first spoken line).
  */
 export function formatMessageMomentChipLabel(moment: MessageMoment): string {
@@ -180,6 +186,32 @@ export function formatMessageMomentChipLabel(moment: MessageMoment): string {
   return moment.recordingId.slice(0, 8);
 }
 
+function compareSafeMessageMoments(left: SafeMessageMoment, right: SafeMessageMoment): number {
+  const leftNum = left.moment.recordingNumber ?? Number.MAX_SAFE_INTEGER;
+  const rightNum = right.moment.recordingNumber ?? Number.MAX_SAFE_INTEGER;
+  if (leftNum !== rightNum) return leftNum - rightNum;
+  const leftDevice = left.moment.device ?? "";
+  const rightDevice = right.moment.device ?? "";
+  if (leftDevice !== rightDevice) return leftDevice.localeCompare(rightDevice);
+  return left.moment.recordingId.localeCompare(right.moment.recordingId);
+}
+
+function areMessageMomentMapsEqual(
+  left: ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>>,
+  right: ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>>,
+): boolean {
+  if (left === right) return true;
+  if (left.size !== right.size) return false;
+  for (const [messageId, leftList] of left.entries()) {
+    const rightList = right.get(messageId);
+    if (!rightList || leftList.length !== rightList.length) return false;
+    for (let index = 0; index < leftList.length; index += 1) {
+      if (leftList[index]!.key !== rightList[index]!.key) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Validates URLs strictly (`https:` only), deduplicates, orders deterministically, and groups
  * captured `MessageMoment` rows by `messageId` so Web, Desktop, Mobile, and Mobile-Nitro share
@@ -192,17 +224,8 @@ export function groupMessageMomentsByMessageId(
 
   const byMessage = new Map<string, SafeMessageMoment[]>();
   const seen = new Set<string>();
-  const sorted = [...moments].sort((left, right) => {
-    const leftNum = left.recordingNumber ?? Number.MAX_SAFE_INTEGER;
-    const rightNum = right.recordingNumber ?? Number.MAX_SAFE_INTEGER;
-    if (leftNum !== rightNum) return leftNum - rightNum;
-    const leftDevice = left.device ?? "";
-    const rightDevice = right.device ?? "";
-    if (leftDevice !== rightDevice) return leftDevice.localeCompare(rightDevice);
-    return left.recordingId.localeCompare(right.recordingId);
-  });
 
-  for (const moment of sorted) {
+  for (const moment of moments) {
     const safeUrl = safeProvenanceExternalUrl(moment.url);
     if (safeUrl === null) continue;
     const dedupeKey = `${moment.messageId}:${moment.recordingId}:${safeUrl}`;
@@ -219,7 +242,85 @@ export function groupMessageMomentsByMessageId(
     byMessage.set(moment.messageId, list);
   }
 
+  for (const list of byMessage.values()) {
+    list.sort(compareSafeMessageMoments);
+  }
+
   return byMessage.size > 0 ? byMessage : EMPTY_MESSAGE_MOMENTS_MAP;
+}
+
+/**
+ * Incrementally merges newly captured `MessageMoment` rows into an existing per-thread map.
+ * Returns `prev` untouched when no valid unseen moment is added so subscribers keep referential
+ * stability and skip redundant list/chip re-renders.
+ */
+export function mergeMessageMomentsMap(
+  prev: ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>>,
+  incoming: ReadonlyArray<MessageMoment> | null | undefined,
+): ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>> {
+  if (!incoming || incoming.length === 0) return prev;
+
+  let next: Map<string, SafeMessageMoment[]> | null = null;
+  const touchedMessageIds = new Set<string>();
+
+  for (const moment of incoming) {
+    const safeUrl = safeProvenanceExternalUrl(moment.url);
+    if (safeUrl === null) continue;
+
+    const existing = next !== null ? next.get(moment.messageId) : prev.get(moment.messageId);
+    if (
+      existing !== undefined &&
+      existing.some(
+        (entry) => entry.moment.recordingId === moment.recordingId && entry.safeUrl === safeUrl,
+      )
+    ) {
+      continue;
+    }
+
+    if (next === null) {
+      next = new Map();
+      for (const [messageId, entries] of prev.entries()) {
+        next.set(messageId, [...entries]);
+      }
+    }
+
+    const list = next.get(moment.messageId) ?? [];
+    list.push({
+      moment,
+      safeUrl,
+      label: formatMessageMomentChipLabel(moment),
+      key: `${moment.id}:${safeUrl}`,
+    });
+    next.set(moment.messageId, list);
+    touchedMessageIds.add(moment.messageId);
+  }
+
+  if (next === null) return prev;
+
+  for (const messageId of touchedMessageIds) {
+    const list = next.get(messageId);
+    if (list) {
+      list.sort(compareSafeMessageMoments);
+    }
+  }
+
+  return next;
+}
+
+/**
+ * Folds a `provenance.subscribeMessageMoments` stream event (`snapshot` or `delta`) into the
+ * thread's persistent per-message moments map without blanking existing chips or allocating on
+ * no-op reconnects/duplicates.
+ */
+export function applyMessageMomentsStreamEvent(
+  prev: ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>>,
+  event: ProvenanceMessageMomentsStreamEvent,
+): ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>> {
+  if (event.kind === "snapshot") {
+    const next = groupMessageMomentsByMessageId(event.moments);
+    return areMessageMomentMapsEqual(prev, next) ? prev : next;
+  }
+  return mergeMessageMomentsMap(prev, event.moments);
 }
 
 const MAX_MESSAGE_MOMENT_QUERY_IDS = 500;

@@ -17,6 +17,8 @@ import {
   ProvenanceLookupResult,
   ProvenanceMessageMomentsInput,
   ProvenanceMessageMomentsResult,
+  ProvenanceMessageMomentsStreamEvent,
+  ProvenanceSubscribeMessageMomentsInput,
   ScrubbedNote,
   ScrubbedNoteJson,
 } from "./provenance.ts";
@@ -245,5 +247,28 @@ describe("Provenance versioned ADT contracts", () => {
       moments: [moment],
     });
     expect(momentsResult.moments).toHaveLength(1);
+
+    const decodeSubInput = Schema.decodeUnknownSync(ProvenanceSubscribeMessageMomentsInput);
+    const decodeStreamEvent = Schema.decodeUnknownSync(ProvenanceMessageMomentsStreamEvent);
+    expect(decodeSubInput({ threadId: ThreadId.make("thread-1") }).threadId).toBe("thread-1");
+    const snapshot = decodeStreamEvent({
+      kind: "snapshot",
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      moments: [moment],
+    });
+    expect(snapshot.kind).toBe("snapshot");
+    const delta = decodeStreamEvent({
+      kind: "delta",
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      moments: [moment],
+    });
+    expect(delta.kind).toBe("delta");
+    expect(() =>
+      decodeStreamEvent({
+        kind: "unknown",
+        schemaVersion: PROVENANCE_SCHEMA_VERSION,
+        moments: [],
+      }),
+    ).toThrow();
   });
 });

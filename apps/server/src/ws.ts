@@ -4304,6 +4304,16 @@ const layerWsRpc = (
                 }),
               onSome: (service) => service.messageMoments(input),
             }),
+          [WS_METHODS.provenanceSubscribeMessageMoments]: (input) =>
+            Option.match(provenance, {
+              onNone: () =>
+                Stream.make({
+                  schemaVersion: PROVENANCE_SCHEMA_VERSION,
+                  kind: "snapshot" as const,
+                  moments: [],
+                }),
+              onSome: (service) => service.subscribeMessageMoments(input),
+            }),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),

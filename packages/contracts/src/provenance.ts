@@ -120,6 +120,26 @@ export const ProvenanceMessageMomentsResult = Schema.Struct({
 });
 export type ProvenanceMessageMomentsResult = typeof ProvenanceMessageMomentsResult.Type;
 
+export const ProvenanceSubscribeMessageMomentsInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type ProvenanceSubscribeMessageMomentsInput =
+  typeof ProvenanceSubscribeMessageMomentsInput.Type;
+
+export const ProvenanceMessageMomentsStreamEvent = Schema.Union([
+  Schema.Struct({
+    schemaVersion: ProvenanceSchemaVersion,
+    kind: Schema.Literal("snapshot"),
+    moments: Schema.Array(MessageMoment),
+  }),
+  Schema.Struct({
+    schemaVersion: ProvenanceSchemaVersion,
+    kind: Schema.Literal("delta"),
+    moments: Schema.Array(MessageMoment),
+  }),
+]);
+export type ProvenanceMessageMomentsStreamEvent = typeof ProvenanceMessageMomentsStreamEvent.Type;
+
 export const Prompt = Schema.Struct({
   messageId: Schema.optional(MessageId),
   threadId: ThreadId,
