@@ -150,6 +150,8 @@ const makeSpeechService = (overrides: Partial<SpeechService.SpeechService["Servi
       transcribe: () => Effect.succeed(""),
       startStream: () => Effect.die("not used"),
       removeModel: () => Effect.succeed({ models: [] }),
+      activeTranscriptions: Effect.succeed(0),
+      activeTranscriptionsChanges: Stream.empty,
       ...overrides,
     }),
   );

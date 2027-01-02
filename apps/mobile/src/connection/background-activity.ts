@@ -1,4 +1,8 @@
-import { type ConnectionTarget, EnvironmentRegistry } from "@t3tools/client-runtime/connection";
+import {
+  type ConnectionTarget,
+  EnvironmentRegistry,
+  setBackgroundUse,
+} from "@t3tools/client-runtime/connection";
 import {
   BackgroundActivity,
   EnvironmentRpcSubscriptionObserver,
@@ -47,6 +51,9 @@ interface RetainedScope {
 
 const retainedScopes = new Map<string, RetainedScope>();
 const scopeListeners = new Set<() => void>();
+const mobileVoiceInputActivity = BackgroundActivity.createVoiceInputActivityBridge();
+
+export const setMobileVoiceInputActivity = mobileVoiceInputActivity.update;
 
 function notifyScopeListeners(): void {
   for (const listener of scopeListeners) {
@@ -143,6 +150,7 @@ function createActivityReport(input: {
 }): ClientActivityReportInput {
   const active = input.appState === "active";
   const view = clientViewFor(input.environmentId);
+  const voiceInput = mobileVoiceInputActivity.current();
   return {
     environmentId: input.environmentId,
     clientId: input.clientId,
@@ -156,6 +164,7 @@ function createActivityReport(input: {
     observedAt: DateTime.makeUnsafe(input.observedAtMs),
     identity: clientViewIdentity(input.target),
     ...(view === undefined ? {} : { view }),
+    ...(voiceInput === undefined ? {} : { voiceInput }),
   };
 }
 
@@ -183,7 +192,27 @@ export const layerReporter = Layer.effectDiscard(
     cachedMobileClientId = clientId;
     const reportRequests = yield* Queue.sliding<void>(1);
     const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
+    // Voice dictation transitions bypass the 250ms debounce so the server records active=true/false immediately.
+    const immediateReports = yield* Queue.sliding<void>(1);
+    const requestImmediateReport = () => Queue.offerUnsafe(immediateReports, undefined);
     let appState = AppState.currentState;
+    let enabledEnvironmentIds: ReadonlyArray<EnvironmentId> = [];
+
+    const syncVoiceBackgroundUse = () => {
+      setBackgroundUse(
+        "voice-input",
+        mobileVoiceInputActivity.current()?.active === true ? enabledEnvironmentIds : [],
+      );
+    };
+    const updateEnabledEnvironments = (
+      entries: ReadonlyMap<EnvironmentId, { readonly enabled: boolean }>,
+    ) => {
+      enabledEnvironmentIds = [...entries.entries()]
+        .filter(([, entry]) => entry.enabled)
+        .map(([environmentId]) => environmentId);
+      syncVoiceBackgroundUse();
+    };
+    updateEnabledEnvironments(yield* SubscriptionRef.get(registry.entries));
 
     const report = Effect.gen(function* () {
       const observedAtMs = yield* Clock.currentTimeMillis;
@@ -216,6 +245,10 @@ export const layerReporter = Layer.effectDiscard(
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         const removeScopeListener = onRetainedMobileBackgroundScopesChange(requestReport);
+        const removeVoiceListener = mobileVoiceInputActivity.onChange(() => {
+          syncVoiceBackgroundUse();
+          requestImmediateReport();
+        });
         const clientView = observeClientView({
           windowId: uuidv4(),
           nowMs: () => clock.currentTimeMillisUnsafe(),
@@ -233,19 +266,34 @@ export const layerReporter = Layer.effectDiscard(
         const subscription = AppState.addEventListener("change", (nextState) => {
           appState = nextState;
           clientView.refresh();
-          requestReport();
+          if (mobileVoiceInputActivity.current()?.active === true) {
+            requestImmediateReport();
+          } else {
+            requestReport();
+          }
         });
-        return { removeScopeListener, clientView, subscription };
+        return { removeScopeListener, removeVoiceListener, clientView, subscription };
       }),
-      ({ removeScopeListener, clientView, subscription }) =>
+      ({ removeScopeListener, removeVoiceListener, clientView, subscription }) =>
         Effect.sync(() => {
+          setBackgroundUse("voice-input", []);
           removeScopeListener();
+          removeVoiceListener();
           clientView.stop();
           subscription.remove();
         }),
     );
     yield* SubscriptionRef.changes(registry.entries).pipe(
-      Stream.runForEach(() => Effect.sync(requestReport)),
+      Stream.runForEach((entries) =>
+        Effect.sync(() => {
+          updateEnabledEnvironments(entries);
+          if (mobileVoiceInputActivity.current()?.active === true) {
+            requestImmediateReport();
+          } else {
+            requestReport();
+          }
+        }),
+      ),
       Effect.forkScoped,
     );
     yield* Stream.fromQueue(reportRequests).pipe(
@@ -253,8 +301,22 @@ export const layerReporter = Layer.effectDiscard(
       Stream.runForEach(() => report),
       Effect.forkScoped,
     );
+    yield* Stream.fromQueue(immediateReports).pipe(
+      Stream.runForEach(() => report),
+      Effect.forkScoped,
+    );
     yield* Effect.sync(requestReport).pipe(
       Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)),
+      Effect.forkScoped,
+    );
+    yield* Effect.sync(() => {
+      if (mobileVoiceInputActivity.current()?.active === true) {
+        requestImmediateReport();
+      }
+    }).pipe(
+      Effect.repeat(
+        Schedule.spaced(`${BackgroundActivity.VOICE_INPUT_HEARTBEAT_INTERVAL_MS} millis`),
+      ),
       Effect.forkScoped,
     );
   }),

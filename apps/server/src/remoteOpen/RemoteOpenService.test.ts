@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -366,6 +367,135 @@ describe("RemoteOpenService.openThread", () => {
           expect(events).toHaveLength(1);
           expect(events[0]?.targetClientIds).toEqual(["mobile-apns-iphone-1"]);
           expect(events[0]?.threadId).toBe(THREAD_ID);
+        }).pipe(Effect.provide(testLayer));
+      }),
+  );
+
+  it.effect(
+    "writes atomic 0600 active-dictation.json per canonical fleet device ID, tracks server speech streams, and expires stale leases",
+    () =>
+      Effect.gen(function* () {
+        const rootDir = makeTempDir();
+        const stateDir = NodePath.join(rootDir, "userdata");
+        NodeFS.mkdirSync(stateDir, { recursive: true });
+        const dictationPath = NodePath.join(stateDir, RemoteOpenService.ACTIVE_DICTATION_FILE_NAME);
+
+        const testLayer = RemoteOpenService.layer.pipe(
+          Layer.provide(
+            Layer.succeed(ServerConfig.ServerConfig, {
+              stateDir,
+            } as ServerConfig.ServerConfig["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ServerEnvironment.ServerEnvironment, {
+              getEnvironmentId: Effect.succeed(ENV_ID),
+            } as ServerEnvironment.ServerEnvironment["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ProcessRunner.ProcessRunner, {
+              run: () => Effect.die("unused"),
+            } as unknown as ProcessRunner.ProcessRunner["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(DirectPushService.DirectPushService, {
+              getStatus: Effect.succeed({
+                apnsConfigured: false,
+                environmentId: ENV_ID,
+                teamId: "TEAM",
+                keyId: "KEY",
+                activeAlertCount: 0,
+                devices: [],
+              }),
+              sendOpenThreadAlert: () => Effect.die("unused"),
+            } as unknown as DirectPushService.DirectPushService["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ThreadManagement.ThreadManagementService, {
+              getThreadShell: () => Effect.succeed(null),
+            } as unknown as ThreadManagement.ThreadManagementService["Service"]),
+          ),
+          Layer.provide(
+            Layer.succeed(ProjectService.ProjectService, {
+              snapshot: Effect.succeed({ projects: [] }),
+            } as unknown as ProjectService.ProjectService["Service"]),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
+
+          // 1. iPhone client reports active dictation -> immediately written to 0600 active-dictation.json.
+          yield* remoteOpen.reportClientActivity(
+            AuthSessionId.make("sess-iphone"),
+            RpcClientId.make(1),
+            {
+              clientId: "mobile-iphone-1",
+              clientKind: "mobile",
+              visible: true,
+              focused: true,
+              recentlyInteracted: true,
+              appState: "active",
+              scopes: [],
+              observedAt: yield* DateTime.now,
+              identity: { formFactor: "phone", os: "iOS", deviceName: "Michael's iPhone" },
+              voiceInput: {
+                active: true,
+                phase: "recording",
+                startedAtMs: 1_000,
+                ownerKey: "thread:iphone",
+              },
+            },
+          );
+
+          expect(NodeFS.existsSync(dictationPath)).toBe(true);
+          const mode = NodeFS.statSync(dictationPath).mode & 0o777;
+          expect(mode).toBe(0o600);
+          const onDisk = JSON.parse(NodeFS.readFileSync(dictationPath, "utf8"));
+          expect(onDisk.version).toBe(1);
+          expect(onDisk.devices.iphone).toMatchObject({
+            active: true,
+            phase: "recording",
+            clientId: "mobile-iphone-1",
+            startedAtMs: 1_000,
+            ownerKey: "thread:iphone",
+          });
+
+          // 2. Active server speech stream attributes to connected client's canonical device ID even when client voiceInput is off.
+          yield* remoteOpen.reportClientActivity(
+            AuthSessionId.make("sess-m5"),
+            RpcClientId.make(2),
+            {
+              clientId: "desktop-m5-1",
+              clientKind: "desktop-renderer",
+              visible: true,
+              focused: true,
+              recentlyInteracted: true,
+              appState: "active",
+              scopes: [],
+              observedAt: yield* DateTime.now,
+              identity: { os: "macOS", connection: "local" },
+            },
+          );
+          yield* remoteOpen.trackSpeechStream(
+            AuthSessionId.make("sess-m5"),
+            Effect.gen(function* () {
+              const duringStream = yield* remoteOpen.getDictationStatus;
+              expect(duringStream.activeSpeechStreams).toBe(1);
+              expect(duringStream.devices.m5).toMatchObject({
+                active: true,
+                phase: "transcribing",
+                clientId: "desktop-m5-1",
+              });
+            }),
+          );
+          const afterStream = yield* remoteOpen.getDictationStatus;
+          expect(afterStream.activeSpeechStreams).toBe(0);
+          expect(afterStream.devices.m5).toBeUndefined();
+
+          // 3. Lease expires after 45s if client stops heartbeating without disconnecting.
+          yield* TestClock.adjust(`${RemoteOpenService.DICTATION_LEASE_TTL_MS + 1_000} millis`);
+          const afterExpiry = yield* remoteOpen.getDictationStatus;
+          expect(afterExpiry.devices.iphone).toBeUndefined();
         }).pipe(Effect.provide(testLayer));
       }),
   );

@@ -25,6 +25,7 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -210,6 +211,8 @@ export class SpeechService extends Context.Service<
     readonly updateModelUnloadTimeout: (
       timeout: SpeechModelUnloadTimeout,
     ) => Effect.Effect<EnvironmentSpeechStatus, SpeechError>;
+    readonly activeTranscriptions: Effect.Effect<number>;
+    readonly activeTranscriptionsChanges: Stream.Stream<number>;
   }
 >()("t3/speech/SpeechService") {}
 
@@ -263,6 +266,15 @@ const make = Effect.gen(function* () {
       }
     | undefined;
   let activeTranscriptions = 0;
+  const activeTranscriptionsRef = yield* SubscriptionRef.make(0);
+  const incrementActiveTranscriptions = () => {
+    activeTranscriptions += 1;
+    return SubscriptionRef.set(activeTranscriptionsRef, activeTranscriptions);
+  };
+  const decrementActiveTranscriptions = () => {
+    activeTranscriptions = Math.max(0, activeTranscriptions - 1);
+    return SubscriptionRef.set(activeTranscriptionsRef, activeTranscriptions);
+  };
   // One native request at a time; the slot is a promise so unload waits for it.
   let activeOperation: Promise<unknown> | undefined;
   let closing = false;
@@ -759,7 +771,7 @@ const make = Effect.gen(function* () {
             catch: (cause) => speechError("transcription", cause),
           });
           if (pcm.length === 0) return "";
-          activeTranscriptions += 1;
+          yield* incrementActiveTranscriptions();
           return yield* Effect.gen(function* () {
             const language = effectiveSpeechLanguage(definition, options.speechLanguage);
             const translateToEnglish =
@@ -843,13 +855,7 @@ const make = Effect.gen(function* () {
               definition.id,
               customWords,
             );
-          }).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                activeTranscriptions -= 1;
-              }),
-            ),
-          );
+          }).pipe(Effect.ensuring(decrementActiveTranscriptions()));
         }),
         () => downloading?.modelId === selectedModel(settings).id,
       );
@@ -875,16 +881,18 @@ const make = Effect.gen(function* () {
       Effect.suspend(() => {
         if (closing || activeOperation) return Effect.fail(new SpeechBusyError({ operation }));
         activeOperation = released.promise;
-        activeTranscriptions += 1;
-        return Effect.void;
+        return incrementActiveTranscriptions();
       }),
       () =>
-        Effect.sync(() => {
-          activeTranscriptions -= 1;
-          if (activeOperation === released.promise) activeOperation = undefined;
-          scheduleUnload();
-          released.resolve();
-        }),
+        decrementActiveTranscriptions().pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              if (activeOperation === released.promise) activeOperation = undefined;
+              scheduleUnload();
+              released.resolve();
+            }),
+          ),
+        ),
     );
     yield* Effect.addFinalizer(() => releaseIfUnloaded);
     yield* Effect.addFinalizer(() =>
@@ -1196,6 +1204,8 @@ const make = Effect.gen(function* () {
         Effect.andThen(freshStatus("model unload timeout update")),
       ),
     ),
+    activeTranscriptions: SubscriptionRef.get(activeTranscriptionsRef),
+    activeTranscriptionsChanges: SubscriptionRef.changes(activeTranscriptionsRef),
   });
 });
 

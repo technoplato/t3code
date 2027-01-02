@@ -10,6 +10,7 @@ import {
   ANTIGRAVITY_STRIPPED_ENV_PREFIXES,
 } from "../../packages/shared/src/antigravityEnv.mjs";
 import { sendControlRequest } from "../t3-control.mjs";
+import { checkDeviceDictationGate } from "./dictation-gate.mjs";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 25_000;
 const DEFAULT_STALL_QUIT_WAIT_MS = 5_000;
@@ -922,6 +923,40 @@ export function recordM5InstalledInFleetState(
   }
 }
 
+function recordM5DeferredBusyInFleetState(
+  fleetStatePath,
+  { buildId = null, stagedAppPath = null, gate, now = () => Date.now() },
+) {
+  if (!fleetStatePath || !NodeFS.existsSync(fleetStatePath)) {
+    return false;
+  }
+  try {
+    const state = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+    if (!state || typeof state !== "object") return false;
+    state.devices = state.devices ?? {};
+    const prev = state.devices.m5 ?? {};
+    const nowIso = new Date(now()).toISOString();
+    const nextM5 = {
+      ...prev,
+      status: "pending-busy",
+      pendingBuildId: buildId ?? prev.pendingBuildId ?? state.desiredBuildId ?? null,
+      stagedAppPath: stagedAppPath ?? prev.stagedAppPath ?? state.artifacts?.macos?.path ?? null,
+      busySignal: gate?.signal ?? null,
+      busyPhase: gate?.phase ?? null,
+      lastAttemptAt: nowIso,
+      updatedAt: nowIso,
+      detail: `deferred (${gate?.reason ?? "active dictation"}); staged build awaits --sync --swap-m5`,
+    };
+    delete nextM5.restartHelperPid;
+    state.devices.m5 = nextM5;
+    state.updatedAt = nowIso;
+    writeJsonFileAtomic(fleetStatePath, state);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function recordM5SwapFailureInFleetState(
   fleetStatePath,
   { buildId = null, stagedAppPath = null, errorMessage, now = () => Date.now() },
@@ -968,6 +1003,7 @@ export async function restartInstalledMacApp(options) {
     productName,
     stateDir,
     force = false,
+    forceWhileDictating = false,
     delayMs = 0,
     shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
     stallQuitWaitMs = DEFAULT_STALL_QUIT_WAIT_MS,
@@ -1031,6 +1067,51 @@ export async function restartInstalledMacApp(options) {
       });
     }
   };
+  const runDictationGate = async () => {
+    if (forceWhileDictating) {
+      return {
+        busy: false,
+        bypassed: true,
+        signal: null,
+        source: null,
+        phase: null,
+        clientId: null,
+        reason: "bypassed (--force-while-dictating)",
+      };
+    }
+    if (typeof deps.checkDictationGate === "function") {
+      return deps.checkDictationGate();
+    }
+    if (!stateDir && deps.listProcesses) {
+      return {
+        busy: false,
+        bypassed: false,
+        signal: null,
+        source: null,
+        phase: null,
+        clientId: null,
+        reason: "clear",
+      };
+    }
+    return checkDeviceDictationGate({
+      device: {
+        id: "m5",
+        label: "This M5",
+        role: "macos-local",
+        platform: "macos",
+        productName,
+      },
+      stateDir,
+      forceWhileDictating,
+      nowMs: now(),
+      skipHostProcessProbes: Boolean(deps.listProcesses),
+      deps: {
+        queryControl,
+        checkPidAlive: isPidAlive,
+        ...(deps.listProcesses ? { fetchFn: null } : {}),
+      },
+    });
+  };
 
   if (delayMs > 0) {
     log(`[restart:mac] Waiting ${delayMs}ms before graceful restart...`);
@@ -1075,6 +1156,35 @@ export async function restartInstalledMacApp(options) {
         `[restart:mac] ${productName} (pid ${decision.pids.join(", ")}) is already running the installed build; no restart needed.`,
       );
     }
+    return receipt;
+  }
+
+  const dictationGate = await runDictationGate();
+  if (dictationGate?.busy) {
+    if (fleetStatePath) {
+      recordM5DeferredBusyInFleetState(fleetStatePath, {
+        buildId,
+        stagedAppPath,
+        gate: dictationGate,
+        now,
+      });
+    }
+    const receipt = {
+      status: "deferred-busy",
+      reason: dictationGate.reason,
+      dictationGate,
+      installedAppPath,
+      ...(stagedAppPath ? { stagedAppPath } : {}),
+      swapped: false,
+      oldPids: decision.pids,
+      newPid: decision.pids[0] ?? null,
+      autoResume,
+      completedAt: new Date(now()).toISOString(),
+    };
+    writeStatusReceipt(statusPath, receipt);
+    log(
+      `[restart:mac] Deferred ${productName} swap/restart: ${dictationGate.reason} (signal=${dictationGate.signal}, phase=${dictationGate.phase}).`,
+    );
     return receipt;
   }
 
@@ -1454,6 +1564,7 @@ export async function recoverPendingM5Swap({
   installedAppPath,
   productName,
   stateDir,
+  forceWhileDictating = false,
   delayMs = DEFAULT_DETACHED_DELAY_MS,
   skipCodesignVerify = false,
   skipLaunchServices = false,
@@ -1465,7 +1576,7 @@ export async function recoverPendingM5Swap({
   }
   const state = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
   const m5Record = state?.devices?.m5;
-  if (!m5Record || m5Record.status !== "pending-swap") {
+  if (!m5Record || (m5Record.status !== "pending-swap" && m5Record.status !== "pending-busy")) {
     return { status: "not-pending" };
   }
 
@@ -1492,6 +1603,49 @@ export async function recoverPendingM5Swap({
   const scheduleDetached = deps.scheduleDetached ?? scheduleDetachedMacAppRestart;
   const now = deps.now ?? (() => Date.now());
 
+  if (!forceWhileDictating) {
+    const gate =
+      typeof deps.checkDictationGate === "function"
+        ? await deps.checkDictationGate()
+        : stateDir || !deps.listProcesses
+          ? await checkDeviceDictationGate({
+              device: {
+                id: "m5",
+                label: "This M5",
+                role: "macos-local",
+                platform: "macos",
+                productName,
+              },
+              stateDir,
+              forceWhileDictating,
+              nowMs: now(),
+              skipHostProcessProbes: Boolean(deps.listProcesses),
+              deps: {
+                checkPidAlive: isPidAlive,
+                ...(deps.listProcesses ? { fetchFn: null } : {}),
+              },
+            })
+          : null;
+    if (gate?.busy) {
+      recordM5DeferredBusyInFleetState(fleetStatePath, {
+        buildId: targetBuildId,
+        stagedAppPath,
+        gate,
+        now,
+      });
+      log(
+        `[restart:mac] Deferred pending M5 swap: ${gate.reason} (signal=${gate.signal}, phase=${gate.phase}).`,
+      );
+      return {
+        status: "deferred-busy",
+        reason: gate.reason,
+        signal: gate.signal,
+        phase: gate.phase,
+        stagedAppPath,
+      };
+    }
+  }
+
   const running = listProcesses();
   if (running.length > 0 && isInsideMacApp(running)) {
     const scheduled = scheduleDetached({
@@ -1502,10 +1656,12 @@ export async function recoverPendingM5Swap({
       productName,
       stateDir,
       force: true,
+      forceWhileDictating,
       delayMs,
     });
     state.devices.m5 = {
       ...m5Record,
+      status: "pending-swap",
       restartHelperPid: scheduled.pid,
       updatedAt: new Date(now()).toISOString(),
       detail: `swap & restart scheduled (helper pid ${scheduled.pid})`,
@@ -1527,6 +1683,7 @@ export async function recoverPendingM5Swap({
     productName,
     stateDir,
     force: true,
+    forceWhileDictating,
     skipCodesignVerify,
     skipLaunchServices,
     log,
@@ -1546,6 +1703,7 @@ export function scheduleDetachedMacAppRestart({
   productName,
   stateDir,
   force = true,
+  forceWhileDictating = false,
   delayMs = DEFAULT_DETACHED_DELAY_MS,
   logPath = stateDir
     ? NodePath.join(stateDir, "logs", "install-restart.log")
@@ -1572,6 +1730,7 @@ export function scheduleDetachedMacAppRestart({
     ...(buildId ? ["--build-id", buildId] : []),
     ...(stateDir ? ["--state-dir", stateDir] : []),
     ...(force ? ["--force"] : []),
+    ...(forceWhileDictating ? ["--force-while-dictating"] : []),
   ];
   try {
     const childEnv = sanitizeMacLaunchEnv(process.env);

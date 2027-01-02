@@ -27,10 +27,16 @@ import {
   failEnvironmentInternal,
   failEnvironmentScopeRequired,
 } from "../auth/http.ts";
-import { deriveAuthClientMetadata, isDirectRouteRequest } from "../auth/utils.ts";
+import {
+  deriveAuthClientMetadata,
+  isDirectLoopbackRequest,
+  isDirectRouteRequest,
+} from "../auth/utils.ts";
 import * as ServerConfig from "../config.ts";
+import * as RemoteOpenService from "../remoteOpen/RemoteOpenService.ts";
 
 const REMOTE_CONTROL_STATUS_PATH = "/api/remote-control/status";
+const REMOTE_CONTROL_DICTATION_STATUS_PATH = "/api/remote-control/dictation-status";
 const REMOTE_CONTROL_T3_PATH = "/api/remote-control/t3";
 const REMOTE_CONTROL_CUA_TOOLS_PATH = "/api/remote-control/cua/tools";
 const REMOTE_CONTROL_CUA_CALL_PATH = "/api/remote-control/cua/call";
@@ -892,8 +898,38 @@ const layerCuaScreenshotRoute = HttpRouter.add(
   ).pipe(HttpMiddleware.decompression({ maxDecompressedSize: MAX_REMOTE_CONTROL_BODY_BYTES })),
 );
 
+const layerDictationStatusRoute = HttpRouter.add(
+  "GET",
+  REMOTE_CONTROL_DICTATION_STATUS_PATH,
+  wrapAuthErrors(
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      if (!isDirectRouteRequest(request)) {
+        return forbiddenNonDirectResponse();
+      }
+      const isTrustedLoopback =
+        isDirectLoopbackRequest(request) &&
+        request.headers["origin"] === undefined &&
+        request.headers["sec-fetch-site"] === undefined;
+      if (!isTrustedLoopback) {
+        yield* authenticateTailnetOperateRoute();
+      }
+      const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
+      const snapshot = yield* remoteOpen.getDictationStatus;
+      return HttpServerResponse.jsonUnsafe(
+        {
+          ok: true,
+          ...snapshot,
+        },
+        { status: 200, headers: { "cache-control": "no-store" } },
+      );
+    }),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   layerStatusRoute,
+  layerDictationStatusRoute,
   layerT3ControlRoute,
   layerCuaToolsRoute,
   layerCuaCallRoute,

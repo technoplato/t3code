@@ -6,6 +6,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
+import { checkDeviceDictationGate } from "./lib/dictation-gate.mjs";
 import {
   APPLE_SIGNING_CONFIG,
   buildFleetWatchLaunchAgentPlist,
@@ -13,6 +14,7 @@ import {
   createFleetDevices,
   evaluateFleetSyncPlan,
   formatFleetSummaryTable,
+  isPendingFleetStatus,
   isProfileCoveringDevices,
   parseDevicectlAppsJson,
   parseDevicectlDevicesJson,
@@ -88,6 +90,7 @@ function parseCliArgs(argv) {
     noRestart: argv.includes("--no-restart") || process.env.T3CODE_DESKTOP_NO_RESTART === "1",
     noM5Restart: argv.includes("--no-m5-restart"),
     swapM5: argv.includes("--swap-m5"),
+    forceWhileDictating: argv.includes("--force-while-dictating"),
     allowPending: argv.includes("--allow-pending"),
     noM5q: argv.includes("--no-m5q"),
     only,
@@ -126,9 +129,10 @@ Options:
   --clean-prebuild      Run expo prebuild --clean + pod install before Xcode build
   --no-restart          Skip restarting remote Macs and M5
   --no-m5-restart       Restart remote Macs normally, skip restarting M5
-  --swap-m5             With --sync: also swap in the staged M5 build and restart T3 Code
-  --restart-delay <ms>  Detached M5 restart delay (default: 3000)
-  --allow-pending       Exit 0 when sleeping/offline devices are recorded pending-offline
+  --swap-m5                 With --sync: also swap in the staged M5 build and restart T3 Code
+  --force-while-dictating   Manual-only escape hatch: install/restart even if dictation is active
+  --restart-delay <ms>      Detached M5 restart delay (default: 3000)
+  --allow-pending           Exit 0 when sleeping/busy devices are recorded pending-offline/pending-busy
   --no-m5q              Do not wrap heavy builds with m5q
   --json                Output machine-readable JSON (with --status)
 `);
@@ -981,37 +985,54 @@ async function runStatusMode(devices, paths, { asJson }) {
           : "no"
         : `unknown (${scanError})`;
       const isPendingSwap = saved?.status === "pending-swap";
+      const isPendingBusy = saved?.status === "pending-busy";
       rows.push({
         id: device.id,
         label: device.label,
         target: appPath,
-        status: isPendingSwap
-          ? "pending-swap"
-          : exists
-            ? saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
-              ? "installed"
-              : "present"
-            : "missing",
-        build: isPendingSwap
-          ? (saved?.pendingBuildId ?? saved?.installedBuildId ?? "-")
-          : (saved?.installedBuildId ??
-            (mtimeMs ? new Date(mtimeMs).toISOString().slice(0, 16) : "-")),
-        detail: isPendingSwap
-          ? `${saved?.detail || "staged; awaiting swap"} (running=${runningLabel})`
-          : exists
-            ? `running=${runningLabel}${restartDecision ? ` (${restartDecision.reason})` : ""}`
-            : "app missing",
+        status: isPendingBusy
+          ? "pending-busy"
+          : isPendingSwap
+            ? "pending-swap"
+            : exists
+              ? saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
+                ? "installed"
+                : "present"
+              : "missing",
+        build:
+          isPendingBusy || isPendingSwap
+            ? (saved?.pendingBuildId ?? saved?.installedBuildId ?? "-")
+            : (saved?.installedBuildId ??
+              (mtimeMs ? new Date(mtimeMs).toISOString().slice(0, 16) : "-")),
+        detail: isPendingBusy
+          ? `${saved?.detail || "deferred while dictating"} (running=${runningLabel})`
+          : isPendingSwap
+            ? `${saved?.detail || "staged; awaiting swap"} (running=${runningLabel})`
+            : exists
+              ? `running=${runningLabel}${restartDecision ? ` (${restartDecision.reason})` : ""}`
+              : "app missing",
       });
     } else if (device.role === "macos-remote") {
       const reachable = resolveReachableSshHost(device.sshHosts);
+      const isPendingBusy =
+        saved?.status === "pending-busy" &&
+        (!state?.desiredBuildId || saved?.installedBuildId !== state.desiredBuildId);
       if (!reachable) {
         rows.push({
           id: device.id,
           label: device.label,
           target: device.sshHosts.join("/"),
-          status: saved?.status === "pending-offline" ? "pending-offline" : "offline",
+          status:
+            saved?.status === "pending-busy"
+              ? "pending-busy"
+              : saved?.status === "pending-offline"
+                ? "pending-offline"
+                : "offline",
           build: saved?.installedBuildId ?? "-",
-          detail: "SSH unreachable",
+          detail:
+            saved?.status === "pending-busy"
+              ? saved.detail || "deferred while dictating"
+              : "SSH unreachable",
         });
       } else {
         const remoteInfo = readRemoteMacAppInfo(reachable.host, device.productName);
@@ -1019,8 +1040,9 @@ async function runStatusMode(devices, paths, { asJson }) {
           id: device.id,
           label: device.label,
           target: `${reachable.host} (${reachable.hostname})`,
-          status:
-            saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
+          status: isPendingBusy
+            ? "pending-busy"
+            : saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
               ? "installed"
               : remoteInfo?.installed
                 ? "online"
@@ -1030,11 +1052,16 @@ async function runStatusMode(devices, paths, { asJson }) {
             (remoteInfo?.mtimeEpochSec
               ? new Date(remoteInfo.mtimeEpochSec * 1000).toISOString().slice(0, 16)
               : "-"),
-          detail: remoteInfo?.signatureSummary || "reachable",
+          detail: isPendingBusy
+            ? saved?.detail || "deferred while dictating"
+            : remoteInfo?.signatureSummary || "reachable",
         });
       }
     } else {
       const live = physicalMap.get(device.udid.toUpperCase());
+      const isPendingBusy =
+        saved?.status === "pending-busy" &&
+        (!state?.desiredBuildId || saved?.installedBuildId !== state.desiredBuildId);
       if (!live) {
         rows.push({
           id: device.id,
@@ -1049,7 +1076,12 @@ async function runStatusMode(devices, paths, { asJson }) {
           id: device.id,
           label: device.label,
           target: device.udid,
-          status: saved?.status === "pending-offline" ? "pending-offline" : "offline",
+          status:
+            saved?.status === "pending-busy"
+              ? "pending-busy"
+              : saved?.status === "pending-offline"
+                ? "pending-offline"
+                : "offline",
           build: saved?.observedVersion ?? "-",
           detail: `tunnel=${live.tunnelState}, boot=${live.bootState}, lastSeen=${live.lastConnectionDate ?? "unknown"}`,
         });
@@ -1060,18 +1092,21 @@ async function runStatusMode(devices, paths, { asJson }) {
           id: device.id,
           label: device.label,
           target: device.udid,
-          status:
-            saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
+          status: isPendingBusy
+            ? "pending-busy"
+            : saved?.installedBuildId === state?.desiredBuildId && state?.desiredBuildId
               ? "installed"
               : app
                 ? "online"
                 : "not-installed",
           build: app ? `${app.version} (${app.bundleVersion})` : "-",
-          detail: app
-            ? `tunnel=${live.tunnelState}, slot=${device.artifactSlot}`
-            : appInfo.ok
-              ? `no ${device.bundleId} installed (tunnel=${live.tunnelState})`
-              : `unread: ${appInfo.error}`,
+          detail: isPendingBusy
+            ? saved?.detail || "deferred while dictating"
+            : app
+              ? `tunnel=${live.tunnelState}, slot=${device.artifactSlot}`
+              : appInfo.ok
+                ? `no ${device.bundleId} installed (tunnel=${live.tunnelState})`
+                : `unread: ${appInfo.error}`,
         });
       }
     }
@@ -1089,7 +1124,7 @@ async function runStatusMode(devices, paths, { asJson }) {
   console.log(formatFleetSummaryTable(rows));
 }
 
-async function runSyncMode(allDevices, paths, { swapM5 }) {
+async function runSyncMode(allDevices, paths, { swapM5, forceWhileDictating = false }) {
   // Restarting M5 interrupts every agent running on it, so the unattended fleet-watch job
   // (plain --sync) must never do it; a staged M5 build waits for an explicit --swap-m5.
   const devices = swapM5 ? allDevices : allDevices.filter((d) => d.role !== "macos-local");
@@ -1161,6 +1196,15 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
             device.id,
             `fleet-watch syncing ${state.desiredBuildId}`,
             async () => {
+              const gate = await checkDeviceDictationGate({
+                device,
+                stateDir: paths.stateDir,
+                sshHost: reachable.host,
+                forceWhileDictating,
+              });
+              if (gate.busy) {
+                return { deferredBusy: true, gate };
+              }
               await deployMacAppToRemoteHost({
                 host: reachable.host,
                 sourceAppPath: macArtifact,
@@ -1168,9 +1212,39 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
                 restart: true,
                 paths,
               });
+              return { deferredBusy: false };
             },
           );
           if (!lockResult.locked) continue;
+
+          if (lockResult.value?.deferredBusy) {
+            const { gate } = lockResult.value;
+            console.log(
+              `[fleet] Deferring ${device.label} (${device.id}): ${gate.reason} -> pending-busy.`,
+            );
+            state.devices[device.id] = {
+              ...state.devices[device.id],
+              status: "pending-busy",
+              pendingBuildId: state.desiredBuildId,
+              target: reachable.host,
+              hostname: reachable.hostname,
+              busySignal: gate.signal,
+              busyPhase: gate.phase,
+              lastAttemptAt: new Date().toISOString(),
+              detail: gate.reason,
+            };
+            changed = true;
+            appendJournal(paths.watchJournalPath, {
+              event: "pending-busy",
+              deviceId: device.id,
+              buildId: state.desiredBuildId,
+              host: reachable.host,
+              signal: gate.signal,
+              phase: gate.phase,
+              detail: gate.reason,
+            });
+            continue;
+          }
 
           state.devices[device.id] = {
             status: "installed",
@@ -1222,12 +1296,25 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
             paths.locksDir,
             device.id,
             `fleet-watch syncing ${state.desiredBuildId}`,
-            async () =>
-              installAppleAppOnDevice({
+            async () => {
+              const gate = await checkDeviceDictationGate({
+                device,
+                stateDir: paths.stateDir,
+                forceWhileDictating,
+              });
+              if (gate.busy) {
+                return {
+                  status: "pending-busy",
+                  gate,
+                  detail: gate.reason,
+                };
+              }
+              return installAppleAppOnDevice({
                 device,
                 appPath: artifact.path,
                 expectedBuildNumber: artifact.bundleVersion ?? state.mobileBuildNumber,
-              }),
+              });
+            },
           );
           if (!lockResult.locked) continue;
 
@@ -1238,6 +1325,20 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
               installedBuildId: state.desiredBuildId,
               observedVersion: outcome.observedVersion,
               updatedAt: new Date().toISOString(),
+              detail: outcome.detail,
+            };
+            changed = true;
+          } else if (outcome.status === "pending-busy") {
+            console.log(
+              `[fleet] Deferring ${device.label} (${device.id}): ${outcome.detail} -> pending-busy.`,
+            );
+            state.devices[device.id] = {
+              ...state.devices[device.id],
+              status: "pending-busy",
+              pendingBuildId: state.desiredBuildId,
+              busySignal: outcome.gate?.signal ?? null,
+              busyPhase: outcome.gate?.phase ?? null,
+              lastAttemptAt: new Date().toISOString(),
               detail: outcome.detail,
             };
             changed = true;
@@ -1254,6 +1355,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
             event: outcome.status === "installed" ? "synced" : outcome.status,
             deviceId: device.id,
             buildId: state.desiredBuildId,
+            ...(outcome.gate ? { signal: outcome.gate.signal, phase: outcome.gate.phase } : {}),
             detail: outcome.detail,
           });
         } catch (error) {
@@ -1296,6 +1398,7 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
                 installedAppPath: `/Applications/${device.productName}.app`,
                 productName: device.productName,
                 stateDir: paths.stateDir,
+                forceWhileDictating,
               }),
           );
           if (!lockResult.locked) continue;
@@ -1305,7 +1408,16 @@ async function runSyncMode(allDevices, paths, { swapM5 }) {
           if (refreshed?.devices?.m5) {
             state.devices.m5 = refreshed.devices.m5;
           }
-          if (
+          if (outcome.status === "deferred-busy") {
+            appendJournal(paths.watchJournalPath, {
+              event: "pending-busy",
+              deviceId: device.id,
+              buildId: state.devices?.m5?.pendingBuildId ?? state.desiredBuildId,
+              signal: outcome.signal ?? null,
+              phase: outcome.phase ?? null,
+              detail: outcome.reason ?? "active dictation",
+            });
+          } else if (
             outcome.status === "swapped" ||
             outcome.status === "restarted" ||
             outcome.status === "scheduled-detached"
@@ -1571,6 +1683,15 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
           remoteMac.id,
           `install-fleet ${buildId}`,
           async () => {
+            const gate = await checkDeviceDictationGate({
+              device: remoteMac,
+              stateDir: paths.stateDir,
+              sshHost: reachable.host,
+              forceWhileDictating: opts.forceWhileDictating,
+            });
+            if (gate.busy) {
+              return { deferredBusy: true, gate };
+            }
             await deployMacAppToRemoteHost({
               host: reachable.host,
               sourceAppPath: sourceMacApp,
@@ -1578,10 +1699,37 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
               restart: !opts.noRestart,
               paths,
             });
+            return { deferredBusy: false };
           },
         );
         if (!lockResult.locked) {
           throw new Error(`${remoteMac.id} deploy lock busy (${lockResult.holder})`);
+        }
+        if (lockResult.value?.deferredBusy) {
+          const { gate } = lockResult.value;
+          console.log(
+            `[fleet] Deferring ${remoteMac.label} (${remoteMac.id}): ${gate.reason} -> pending-busy.`,
+          );
+          nextState.devices[remoteMac.id] = {
+            ...nextState.devices[remoteMac.id],
+            status: "pending-busy",
+            pendingBuildId: buildId,
+            target: reachable.host,
+            hostname: reachable.hostname,
+            busySignal: gate.signal,
+            busyPhase: gate.phase,
+            lastAttemptAt: new Date().toISOString(),
+            detail: gate.reason,
+          };
+          summaryRows.push({
+            id: remoteMac.id,
+            label: remoteMac.label,
+            target: `${reachable.host} (${reachable.hostname})`,
+            status: "pending-busy",
+            build: revision,
+            detail: `${gate.reason}; queued for fleet-watch --sync`,
+          });
+          continue;
         }
         nextState.devices[remoteMac.id] = {
           status: "installed",
@@ -1716,12 +1864,25 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
         paths.locksDir,
         device.id,
         `install-fleet ${buildId}`,
-        async () =>
-          installAppleAppOnDevice({
+        async () => {
+          const gate = await checkDeviceDictationGate({
+            device,
+            stateDir: paths.stateDir,
+            forceWhileDictating: opts.forceWhileDictating,
+          });
+          if (gate.busy) {
+            return {
+              status: "pending-busy",
+              gate,
+              detail: gate.reason,
+            };
+          }
+          return installAppleAppOnDevice({
             device,
             appPath: slotArtifact.path,
             expectedBuildNumber: slotArtifact.bundleVersion,
-          }),
+          });
+        },
       );
       if (!lockResult.locked) {
         nextState.devices[device.id] = {
@@ -1743,13 +1904,26 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
       }
 
       const outcome = lockResult.value;
+      if (outcome.status === "pending-busy") {
+        console.log(
+          `[fleet] Deferring ${device.label} (${device.id}): ${outcome.detail} -> pending-busy.`,
+        );
+      }
       nextState.devices[device.id] = {
         ...nextState.devices[device.id],
         status: outcome.status,
         ...(outcome.status === "installed"
           ? { installedBuildId: buildId }
           : { pendingBuildId: buildId }),
-        observedVersion: outcome.observedVersion ?? null,
+        ...(outcome.status === "pending-busy"
+          ? {
+              busySignal: outcome.gate?.signal ?? null,
+              busyPhase: outcome.gate?.phase ?? null,
+              lastAttemptAt: new Date().toISOString(),
+            }
+          : {}),
+        observedVersion:
+          outcome.observedVersion ?? nextState.devices[device.id]?.observedVersion ?? null,
         updatedAt: new Date().toISOString(),
         detail: outcome.detail,
       };
@@ -1759,7 +1933,10 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
         target: device.udid,
         status: outcome.status,
         build: `${slotArtifact.shortVersion} (${outcome.observedVersion ?? slotArtifact.bundleVersion})`,
-        detail: outcome.detail,
+        detail:
+          outcome.status === "pending-busy"
+            ? `${outcome.detail}; queued for fleet-watch --sync`
+            : outcome.detail,
       });
     }
   }
@@ -1793,85 +1970,142 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
     } else {
       const productName = APPLE_SIGNING_CONFIG.macProductName;
       const stagedForSwap = nextState.artifacts.macos?.path ?? stagedMacAppPath;
-      const running = listRunningMacAppProcesses(m5InstalledAppPath, productName);
-      const bundleMtimeMs = resolveInstalledBundleMtimeMs(m5InstalledAppPath);
-      const decision = evaluateRestartNeed({
-        runningProcesses: running,
-        bundleMtimeMs,
-        force: true,
-        hasPendingSwap: true,
-      });
-      if (decision.reason === "pending-swap-not-running") {
-        await restartInstalledMacApp({
-          installedAppPath: m5InstalledAppPath,
+      const m5Device = allDevices.find((d) => d.id === "m5") ?? {
+        id: "m5",
+        label: "This M5",
+        role: "macos-local",
+        platform: "macos",
+        bundleId: APPLE_SIGNING_CONFIG.macBundleId,
+        productName,
+      };
+      const markM5DeferredBusy = (gate) => {
+        const reason = gate?.reason ?? "active dictation on M5";
+        console.log(`[fleet] Deferring local M5 swap & restart: ${reason} -> pending-busy.`);
+        nextState.devices.m5 = {
+          ...nextState.devices.m5,
+          status: "pending-busy",
+          pendingBuildId: buildId,
           stagedAppPath: stagedForSwap,
-          fleetStatePath: paths.statePath,
-          buildId,
-          productName,
-          stateDir: paths.stateDir,
-          force: true,
-        });
-      } else if (decision.needed) {
-        const autoResume = readAutoResumeReadiness(paths.stateDir);
-        if (!autoResume.enabled) {
-          console.warn(
-            `[fleet] WARNING: Auto-resume disabled (${autoResume.reason}) in ${autoResume.settingsPath}.`,
-          );
+          busySignal: gate?.signal ?? null,
+          busyPhase: gate?.phase ?? null,
+          lastAttemptAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          detail: `deferred (${reason}); staged build awaits --sync --swap-m5`,
+        };
+        delete nextState.devices.m5.restartHelperPid;
+        const m5Row = summaryRows.find((row) => row.id === "m5");
+        if (m5Row) {
+          m5Row.status = "pending-busy";
+          m5Row.detail = nextState.devices.m5.detail;
         }
-        if (isRunningInsideMacApp(running)) {
-          if (!opts.skipMobileVerify && !summaryRows.some((r) => r.status === "failed")) {
-            ranPostInstallMobileVerify = true;
-            const pinnedIosPath =
-              mobileArtifact?.appPath ?? NodePath.join(paths.latestDir, "ios", "T3Code.app");
-            const ok = runPostInstallMobileVerify({
-              appPath: pinnedIosPath,
-              skipDevices: appleTargets.length === 0,
-              waitServerMs: 10_000,
-            });
-            if (!ok) {
-              summaryRows.push({
-                id: "mobile-verify",
-                label: "Post-install mobile verify",
-                target: "tailnet+local",
-                status: "failed",
-                build: mobileArtifact
-                  ? `${mobileArtifact.shortVersion} (${mobileArtifact.bundleVersion})`
-                  : "-",
-                detail: "verify-mobile-post-install failed before detached M5 restart",
+        saveFleetState(paths, allDevices, nextState);
+        appendJournal(paths.watchJournalPath, {
+          event: "pending-busy",
+          deviceId: "m5",
+          buildId,
+          signal: gate?.signal ?? null,
+          phase: gate?.phase ?? null,
+          detail: reason,
+        });
+      };
+
+      const m5Gate = await checkDeviceDictationGate({
+        device: m5Device,
+        stateDir: paths.stateDir,
+        forceWhileDictating: opts.forceWhileDictating,
+      });
+      if (m5Gate.busy) {
+        markM5DeferredBusy(m5Gate);
+      } else {
+        const running = listRunningMacAppProcesses(m5InstalledAppPath, productName);
+        const bundleMtimeMs = resolveInstalledBundleMtimeMs(m5InstalledAppPath);
+        const decision = evaluateRestartNeed({
+          runningProcesses: running,
+          bundleMtimeMs,
+          force: true,
+          hasPendingSwap: true,
+        });
+        if (decision.reason === "pending-swap-not-running") {
+          const receipt = await restartInstalledMacApp({
+            installedAppPath: m5InstalledAppPath,
+            stagedAppPath: stagedForSwap,
+            fleetStatePath: paths.statePath,
+            buildId,
+            productName,
+            stateDir: paths.stateDir,
+            force: true,
+            forceWhileDictating: opts.forceWhileDictating,
+          });
+          if (receipt.status === "deferred-busy") {
+            markM5DeferredBusy(receipt.dictationGate ?? { reason: receipt.reason });
+          }
+        } else if (decision.needed) {
+          const autoResume = readAutoResumeReadiness(paths.stateDir);
+          if (!autoResume.enabled) {
+            console.warn(
+              `[fleet] WARNING: Auto-resume disabled (${autoResume.reason}) in ${autoResume.settingsPath}.`,
+            );
+          }
+          if (isRunningInsideMacApp(running)) {
+            if (!opts.skipMobileVerify && !summaryRows.some((r) => r.status === "failed")) {
+              ranPostInstallMobileVerify = true;
+              const pinnedIosPath =
+                mobileArtifact?.appPath ?? NodePath.join(paths.latestDir, "ios", "T3Code.app");
+              const ok = runPostInstallMobileVerify({
+                appPath: pinnedIosPath,
+                skipDevices: appleTargets.length === 0,
+                waitServerMs: 10_000,
               });
+              if (!ok) {
+                summaryRows.push({
+                  id: "mobile-verify",
+                  label: "Post-install mobile verify",
+                  target: "tailnet+local",
+                  status: "failed",
+                  build: mobileArtifact
+                    ? `${mobileArtifact.shortVersion} (${mobileArtifact.bundleVersion})`
+                    : "-",
+                  detail: "verify-mobile-post-install failed before detached M5 restart",
+                });
+              }
+            }
+            const scheduled = scheduleDetachedMacAppRestart({
+              installedAppPath: m5InstalledAppPath,
+              stagedAppPath: stagedForSwap,
+              fleetStatePath: paths.statePath,
+              buildId,
+              productName,
+              stateDir: paths.stateDir,
+              force: true,
+              forceWhileDictating: opts.forceWhileDictating,
+              delayMs: opts.restartDelayMs,
+            });
+            nextState.devices.m5 = {
+              ...nextState.devices.m5,
+              restartHelperPid: scheduled.pid,
+              updatedAt: new Date().toISOString(),
+              detail: `staged (swap & restart scheduled in ${opts.restartDelayMs}ms, helper pid ${scheduled.pid})`,
+            };
+            saveFleetState(paths, allDevices, nextState);
+            console.log(
+              `[fleet] Running inside ${productName}; scheduled detached graceful M5 swap & restart in ${opts.restartDelayMs}ms (helper pid ${scheduled.pid}).`,
+            );
+            console.log(`[fleet] Restart log: ${scheduled.logPath}`);
+          } else {
+            const receipt = await restartInstalledMacApp({
+              installedAppPath: m5InstalledAppPath,
+              stagedAppPath: stagedForSwap,
+              fleetStatePath: paths.statePath,
+              buildId,
+              productName,
+              stateDir: paths.stateDir,
+              force: true,
+              forceWhileDictating: opts.forceWhileDictating,
+            });
+            if (receipt.status === "deferred-busy") {
+              markM5DeferredBusy(receipt.dictationGate ?? { reason: receipt.reason });
             }
           }
-          const scheduled = scheduleDetachedMacAppRestart({
-            installedAppPath: m5InstalledAppPath,
-            stagedAppPath: stagedForSwap,
-            fleetStatePath: paths.statePath,
-            buildId,
-            productName,
-            stateDir: paths.stateDir,
-            force: true,
-            delayMs: opts.restartDelayMs,
-          });
-          nextState.devices.m5 = {
-            ...nextState.devices.m5,
-            restartHelperPid: scheduled.pid,
-            updatedAt: new Date().toISOString(),
-            detail: `staged (swap & restart scheduled in ${opts.restartDelayMs}ms, helper pid ${scheduled.pid})`,
-          };
-          saveFleetState(paths, allDevices, nextState);
-          console.log(
-            `[fleet] Running inside ${productName}; scheduled detached graceful M5 swap & restart in ${opts.restartDelayMs}ms (helper pid ${scheduled.pid}).`,
-          );
-          console.log(`[fleet] Restart log: ${scheduled.logPath}`);
-        } else {
-          await restartInstalledMacApp({
-            installedAppPath: m5InstalledAppPath,
-            stagedAppPath: stagedForSwap,
-            fleetStatePath: paths.statePath,
-            buildId,
-            productName,
-            stateDir: paths.stateDir,
-            force: true,
-          });
         }
       }
     }
@@ -1910,12 +2144,12 @@ async function runDeployModeLocked(allDevices, selectedDevices, paths, opts) {
   }
 
   const hasFailure = summaryRows.some((r) => r.status === "failed");
-  const hasPending = summaryRows.some((r) => r.status === "pending-offline");
+  const hasPending = summaryRows.some((r) => isPendingFleetStatus(r.status));
   if (hasFailure) {
     process.exitCode = 1;
   } else if (hasPending && !opts.allowPending) {
     console.warn(
-      "[fleet] One or more sleeping devices are marked pending-offline (exit 2). Run `vp run install:fleet:sync` or enable com.t3code.fleet-watch to install when they wake.",
+      "[fleet] One or more devices are marked pending-offline or pending-busy (exit 2). Run `vp run install:fleet:sync` or enable com.t3code.fleet-watch to install when they are ready.",
     );
     process.exitCode = 2;
   }
@@ -1948,7 +2182,10 @@ async function main() {
   }
 
   if (opts.sync) {
-    await runSyncMode(allDevices, paths, { swapM5: opts.swapM5 });
+    await runSyncMode(allDevices, paths, {
+      swapM5: opts.swapM5,
+      forceWhileDictating: opts.forceWhileDictating,
+    });
     return;
   }
 

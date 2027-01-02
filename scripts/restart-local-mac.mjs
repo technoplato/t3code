@@ -22,6 +22,7 @@ function parseArgs(argv) {
   let sharedHome = process.env.T3CODE_DESKTOP_SHARED_HOME === "1";
   let stateDir = "";
   let force = false;
+  let forceWhileDictating = false;
   let checkOnly = false;
   let mode = "auto"; // "auto" | "sync" | "detached"
   let delayMs = 3_000;
@@ -29,6 +30,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--force") force = true;
+    else if (arg === "--force-while-dictating") forceWhileDictating = true;
     else if (arg === "--check") checkOnly = true;
     else if (arg === "--sync") mode = "sync";
     else if (arg === "--detached") mode = "detached";
@@ -75,6 +77,7 @@ function parseArgs(argv) {
     buildId: buildId || null,
     stateDir: resolvedStateDir,
     force,
+    forceWhileDictating,
     checkOnly,
     mode,
     delayMs,
@@ -90,6 +93,7 @@ Usage:
 Options:
   --check                     Check whether restart is needed (exit 2 if needed, 0 otherwise)
   --force                     Restart even if running process appears newer than app.asar
+  --force-while-dictating     Manual-only escape hatch: restart even if dictation is active
   --sync                      Wait synchronously for quit, swap, relaunch, and readiness
   --detached                  Schedule restart in a detached helper process
   --delay-ms <ms>             Delay before quitting (default: 3000 when detached, 0 when sync)
@@ -168,6 +172,7 @@ async function main() {
       productName: opts.productName,
       stateDir: opts.stateDir,
       force: opts.force,
+      forceWhileDictating: opts.forceWhileDictating,
       delayMs: opts.delayMs,
     });
     console.log(
@@ -185,6 +190,7 @@ async function main() {
     productName: opts.productName,
     stateDir: opts.stateDir,
     force: opts.force,
+    forceWhileDictating: opts.forceWhileDictating,
     delayMs: opts.mode === "sync" && process.argv.includes("--delay-ms") ? opts.delayMs : 0,
   });
 }

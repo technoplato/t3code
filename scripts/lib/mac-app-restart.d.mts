@@ -1,3 +1,5 @@
+import type { DictationGateResult, DictationGateSignal } from "./dictation-gate.mjs";
+
 export interface MacAppProcess {
   readonly pid: number;
   readonly ppid: number;
@@ -28,8 +30,9 @@ export interface AutoResumeReadiness {
 }
 
 export interface RestartReceipt {
-  readonly status: "skipped" | "swapped" | "restarted" | "failed";
+  readonly status: "skipped" | "swapped" | "restarted" | "deferred-busy" | "failed";
   readonly reason: string;
+  readonly dictationGate?: DictationGateResult;
   readonly installedAppPath: string;
   readonly stagedAppPath?: string | null;
   readonly swapped?: boolean;
@@ -48,12 +51,16 @@ export interface RecoverPendingM5SwapResult {
   readonly status:
     | "not-pending"
     | "deferred-helper-alive"
+    | "deferred-busy"
     | "missing-staged-artifact"
     | "scheduled-detached"
     | "skipped"
     | "swapped"
     | "restarted"
     | "failed";
+  readonly reason?: string;
+  readonly signal?: DictationGateSignal | null;
+  readonly phase?: string | null;
   readonly helperPid?: number | null;
   readonly logPath?: string;
   readonly stagedAppPath?: string | null;
@@ -245,6 +252,7 @@ export function restartInstalledMacApp(options: {
   readonly productName: string;
   readonly stateDir?: string;
   readonly force?: boolean;
+  readonly forceWhileDictating?: boolean;
   readonly delayMs?: number;
   readonly shutdownTimeoutMs?: number;
   readonly stallQuitWaitMs?: number;
@@ -287,8 +295,11 @@ export function restartInstalledMacApp(options: {
       readonly data?: {
         readonly counts?: { readonly working?: number };
         readonly activeThread?: { readonly threadId?: string; readonly title?: string } | null;
+        readonly dictationActive?: boolean;
+        readonly dictation?: { readonly active?: boolean; readonly phase?: string };
       };
     }>;
+    readonly checkDictationGate?: () => DictationGateResult | Promise<DictationGateResult>;
     readonly sleep?: (ms: number) => Promise<void>;
     readonly now?: () => number;
   };
@@ -299,6 +310,7 @@ export function recoverPendingM5Swap(options: {
   readonly installedAppPath: string;
   readonly productName: string;
   readonly stateDir?: string;
+  readonly forceWhileDictating?: boolean;
   readonly delayMs?: number;
   readonly skipCodesignVerify?: boolean;
   readonly skipLaunchServices?: boolean;
@@ -310,6 +322,7 @@ export function recoverPendingM5Swap(options: {
     readonly sendSignal?: (pid: number, signal: string) => void;
     readonly launchApp?: () => void;
     readonly scheduleDetached?: typeof scheduleDetachedMacAppRestart;
+    readonly checkDictationGate?: () => DictationGateResult | Promise<DictationGateResult>;
     readonly sleep?: (ms: number) => Promise<void>;
     readonly now?: () => number;
   };
@@ -323,6 +336,7 @@ export function scheduleDetachedMacAppRestart(options: {
   readonly productName: string;
   readonly stateDir?: string;
   readonly force?: boolean;
+  readonly forceWhileDictating?: boolean;
   readonly delayMs?: number;
   readonly logPath?: string;
 }): { readonly pid: number | null; readonly logPath: string };

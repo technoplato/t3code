@@ -7,6 +7,7 @@ import {
   createFleetDevices,
   evaluateFleetSyncPlan,
   formatFleetSummaryTable,
+  isPendingFleetStatus,
   isProfileCoveringDevices,
   parseDevicectlAppsJson,
   parseDevicectlDevicesJson,
@@ -343,6 +344,35 @@ describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
     expect(pendingWithM5Swap.needsWork).toBe(true);
     // M5 must always be queued strictly LAST so its restart never interrupts other pending syncs.
     expect(pendingWithM5Swap.pendingIds).toEqual(["ipad", "m5"]);
+
+    const pendingBusyPlan = evaluateFleetSyncPlan(
+      {
+        desiredBuildId: "b4",
+        artifacts: {
+          macos: { path: "/Users/blackflag/.t3-custom/fleet/latest/macos/T3 Code (Custom).app" },
+        },
+        devices: {
+          m5: {
+            status: "pending-busy",
+            installedBuildId: "b3",
+            pendingBuildId: "b4",
+            stagedAppPath: "/Users/blackflag/.t3-custom/fleet/latest/macos/T3 Code (Custom).app",
+          },
+          oldmini: { status: "installed", installedBuildId: "b4" },
+          laptop: { status: "pending-busy", installedBuildId: "b3", pendingBuildId: "b4" },
+          "work-macbook": { status: "installed", installedBuildId: "b4" },
+          iphone: { status: "pending-busy", installedBuildId: "b3", pendingBuildId: "b4" },
+          ipad: { status: "installed", installedBuildId: "b4" },
+          "vision-pro": { status: "installed", installedBuildId: "b4" },
+        },
+      },
+      ids,
+    );
+    expect(pendingBusyPlan.needsWork).toBe(true);
+    expect(pendingBusyPlan.pendingIds).toEqual(["laptop", "iphone", "m5"]);
+    expect(isPendingFleetStatus("pending-busy")).toBe(true);
+    expect(isPendingFleetStatus("pending-offline")).toBe(true);
+    expect(isPendingFleetStatus("installed")).toBe(false);
   });
 
   it("generates a StartInterval LaunchAgent without KeepAlive and rejects ephemeral fnm paths", () => {

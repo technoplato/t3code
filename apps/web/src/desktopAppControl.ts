@@ -46,6 +46,13 @@ export interface DesktopControlSettingsSnapshot {
   readonly workLogScrollHeight: WorkLogScrollHeight;
 }
 
+export interface DesktopControlVoiceInputStatus {
+  readonly active: boolean;
+  readonly phase: string;
+  readonly startedAtMs: number | null;
+  readonly ownerKey: string | null;
+}
+
 export interface DesktopAppControlDependencies {
   readonly getPathname: () => string;
   readonly navigateToRoute: (to: string) => Promise<void>;
@@ -67,6 +74,7 @@ export interface DesktopAppControlDependencies {
   readonly updateSettings: (patch: Partial<DesktopControlSettingsSnapshot>) => Promise<void>;
   readonly getChatControl: () => DesktopChatControlHandle | null;
   readonly getSidebarControl: () => DesktopSidebarControlHandle | null;
+  readonly getVoiceInputStatus?: () => DesktopControlVoiceInputStatus;
 }
 
 const ROUTE_TARGETS: Readonly<Record<string, { readonly path: string; readonly label: string }>> = {
@@ -392,6 +400,12 @@ function buildStatusPayload(dependencies: DesktopAppControlDependencies) {
             thread.threadId === activeRef.threadId,
         ) ?? null);
   const settings = dependencies.getSettings();
+  const dictation = dependencies.getVoiceInputStatus?.() ?? {
+    active: false,
+    phase: "idle",
+    startedAtMs: null,
+    ownerKey: null,
+  };
   const counts = {
     total: summaries.length,
     active: summaries.filter((thread) => !thread.settled).length,
@@ -406,6 +420,8 @@ function buildStatusPayload(dependencies: DesktopAppControlDependencies) {
     activeThreadRef: activeRef,
     settings,
     counts,
+    dictationActive: dictation.active,
+    dictation,
   };
 }
 

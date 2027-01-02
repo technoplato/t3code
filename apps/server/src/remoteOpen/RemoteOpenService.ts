@@ -4,10 +4,14 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type {
-  ClientActivityIdentity,
-  ClientActivityReportInput,
-  ClientKind,
+import {
+  ACTIVE_DICTATION_SCHEMA_VERSION,
+  ActiveDictationSnapshot,
+  type ActiveDictationDeviceEntry,
+  type ClientActivityIdentity,
+  type ClientActivityReportInput,
+  type ClientActivityVoiceInput,
+  type ClientKind,
 } from "@t3tools/contracts/background";
 import type { AuthSessionId, RpcClientId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -25,10 +29,12 @@ import { threadLinkHref } from "@t3tools/shared/threadLinks";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -40,8 +46,12 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ProcessRunner from "../processRunner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as DirectPushService from "../push/DirectPushService.ts";
+import * as SpeechService from "../speech/SpeechService.ts";
 
 export const INSTALLED_DEVICES_FILE_NAME = "installed-devices.json";
+export const ACTIVE_DICTATION_FILE_NAME = "active-dictation.json";
+export const DICTATION_LEASE_TTL_MS = 45_000;
+const DICTATION_FILE_MODE = 0o600;
 
 const DEFAULT_APPLE_BUNDLE_ID = "xyz.pisspoursoftware.harness.t3";
 const DEFAULT_MAC_BUNDLE_ID = "com.technoplato.t3code";
@@ -49,6 +59,9 @@ const DEFAULT_MAC_PRODUCT_NAME = "T3 Code (Custom)";
 const SIMULATOR_NAME_PATTERN = /\bsimulator\b/i;
 
 const decodeInstalledDevicesManifest = Schema.decodeUnknownOption(InstalledDevicesManifest);
+const encodeActiveDictationSnapshot = Schema.encodeSync(
+  Schema.fromJsonString(ActiveDictationSnapshot),
+);
 
 export interface TrackedConnectedClient {
   readonly sessionId: AuthSessionId;
@@ -59,6 +72,8 @@ export interface TrackedConnectedClient {
   readonly focused: boolean;
   readonly appState: ClientActivityReportInput["appState"];
   readonly identity?: ClientActivityIdentity | undefined;
+  readonly voiceInput?: ClientActivityVoiceInput | undefined;
+  readonly voiceInputLeaseExpiresAtMs?: number | undefined;
   readonly updatedAtMs: number;
   readonly expiresAtMs: number;
 }
@@ -285,7 +300,15 @@ function inferClientPlatform(
   const os = (client.identity?.os ?? "").trim().toLowerCase();
   const formFactor = (client.identity?.formFactor ?? "").trim().toLowerCase();
   const name = (client.identity?.deviceName ?? "").trim().toLowerCase();
-  if (os.includes("vision") || name.includes("vision")) return "visionos";
+  const model = (client.identity?.deviceModel ?? "").trim().toLowerCase();
+  if (
+    os.includes("vision") ||
+    name.includes("vision") ||
+    model.includes("vision") ||
+    model.includes("reality")
+  ) {
+    return "visionos";
+  }
   if (os.includes("ipados") || formFactor === "tablet" || name.includes("ipad")) {
     return os.includes("android") ? "android" : "ipados";
   }
@@ -514,6 +537,148 @@ export function resolveRemoteOpenTargets(input: {
   return resolved;
 }
 
+function mergeFleetDevicesWithTemplates(
+  installedDevices: ReadonlyArray<InstalledDeviceRecord>,
+  localHostName: string,
+): ReadonlyArray<InstalledDeviceRecord> {
+  const merged = [...installedDevices];
+  const existingIds = new Set(installedDevices.map((device) => device.id));
+  for (const template of FLEET_FALLBACK_TEMPLATES) {
+    if (existingIds.has(template.id)) continue;
+    const hostnames = [
+      ...(template.role === "macos-local" ? [localHostName] : []),
+      ...(template.sshHosts ?? []),
+    ].filter((value, idx, arr) => value.length > 0 && arr.indexOf(value) === idx);
+    merged.push({
+      id: template.id,
+      label: template.label,
+      platform: template.platform,
+      role: template.role,
+      bundleId: template.bundleId,
+      ...(template.productName ? { productName: template.productName } : {}),
+      ...(template.udid ? { udid: template.udid } : {}),
+      ...(template.sshHosts ? { sshHosts: [...template.sshHosts] } : {}),
+      ...(hostnames.length > 0 ? { hostnames } : {}),
+      installed: true,
+      installedBuildId: null,
+      installedAt: null,
+      aliases: [...template.aliases],
+    });
+  }
+  return merged;
+}
+
+/**
+ * Computes the structured dictation presence snapshot keyed by canonical fleet device ID
+ * (`m5`, `oldmini`, `laptop`, `work-macbook`, `iphone`, `ipad`, `vision-pro`) from live
+ * client heartbeats and active server-side speech streams.
+ */
+function buildActiveDictationSnapshot(input: {
+  readonly nowMs: number;
+  readonly serverPid: number;
+  readonly activeSpeechStreams: number;
+  readonly activeSpeechSessionIds?: ReadonlySet<AuthSessionId>;
+  readonly installedDevices: ReadonlyArray<InstalledDeviceRecord>;
+  readonly connectedClients: ReadonlyArray<TrackedConnectedClient>;
+  readonly directPushDevices: ReadonlyArray<DirectPushDeviceSummary>;
+  readonly localHostName: string;
+}): ActiveDictationSnapshot {
+  const nonSimClients = input.connectedClients.filter((client) => !isSimulatorClient(client));
+  const usablePushDevices = input.directPushDevices.filter(isUsableDirectPushDevice);
+  const pushById = new Map(usablePushDevices.map((device) => [device.deviceId, device]));
+  const fleetRecords = mergeFleetDevicesWithTemplates(input.installedDevices, input.localHostName);
+  const devices: Record<string, ActiveDictationDeviceEntry> = {};
+
+  const recordDeviceEntry = (deviceId: string, entry: ActiveDictationDeviceEntry) => {
+    const existing = devices[deviceId];
+    if (!existing || entry.leaseExpiresAtMs >= existing.leaseExpiresAtMs) {
+      devices[deviceId] = entry;
+    }
+  };
+
+  for (const client of nonSimClients) {
+    const hasClientVoice =
+      client.voiceInput?.active === true &&
+      (client.voiceInputLeaseExpiresAtMs ?? client.expiresAtMs) > input.nowMs;
+    const hasSpeechSession =
+      input.activeSpeechSessionIds?.has(client.sessionId) === true &&
+      client.expiresAtMs > input.nowMs;
+    if (!hasClientVoice && !hasSpeechSession) continue;
+
+    const matchedRecord = fleetRecords.find((record) =>
+      matchesInstalledDevice(client, record, input.localHostName, pushById),
+    );
+    const deviceId = matchedRecord?.id ?? `client:${client.clientId}`;
+    const phase = hasClientVoice ? (client.voiceInput?.phase ?? "recording") : "transcribing";
+    const leaseExpiresAtMs = hasClientVoice
+      ? (client.voiceInputLeaseExpiresAtMs ??
+        Math.min(client.expiresAtMs, input.nowMs + DICTATION_LEASE_TTL_MS))
+      : input.nowMs + DICTATION_LEASE_TTL_MS;
+    const startedAtMs = client.voiceInput?.startedAtMs;
+    const ownerKey = client.voiceInput?.ownerKey;
+
+    recordDeviceEntry(deviceId, {
+      active: true,
+      phase,
+      clientId: client.clientId,
+      ...(startedAtMs === undefined ? {} : { startedAtMs }),
+      ...(ownerKey === undefined ? {} : { ownerKey }),
+      leaseExpiresAtMs,
+    });
+  }
+
+  return {
+    version: ACTIVE_DICTATION_SCHEMA_VERSION,
+    updatedAtMs: input.nowMs,
+    serverPid: input.serverPid,
+    activeSpeechStreams: Math.max(0, Math.trunc(input.activeSpeechStreams)),
+    devices,
+  };
+}
+
+function writeActiveDictationFileAtomically(
+  stateDir: string,
+  snapshot: ActiveDictationSnapshot,
+): void {
+  const filePath = NodePath.join(stateDir, ACTIVE_DICTATION_FILE_NAME);
+  const tmpPath = `${filePath}.tmp.${process.pid}.${NodeCrypto.randomBytes(4).toString("hex")}`;
+  try {
+    NodeFS.mkdirSync(stateDir, { recursive: true });
+    const serialized = `${encodeActiveDictationSnapshot(snapshot)}\n`;
+    NodeFS.writeFileSync(tmpPath, serialized, { encoding: "utf8", mode: DICTATION_FILE_MODE });
+    NodeFS.chmodSync(tmpPath, DICTATION_FILE_MODE);
+    NodeFS.renameSync(tmpPath, filePath);
+  } catch {
+    try {
+      NodeFS.rmSync(tmpPath, { force: true });
+    } catch {
+      // Best-effort cleanup
+    }
+  }
+}
+
+function nextDictationLeaseExpiryMs(
+  snapshot: ActiveDictationSnapshot,
+  nowMs: number,
+): number | null {
+  let earliest: number | null = null;
+  for (const entry of Object.values(snapshot.devices)) {
+    if (!entry.active) continue;
+    if (
+      entry.leaseExpiresAtMs > nowMs &&
+      (earliest === null || entry.leaseExpiresAtMs < earliest)
+    ) {
+      earliest = entry.leaseExpiresAtMs;
+    }
+  }
+  return earliest;
+}
+
+function activeDictationContentFingerprint(snapshot: ActiveDictationSnapshot): string {
+  const sortedEntries = Object.entries(snapshot.devices).toSorted(([a], [b]) => a.localeCompare(b));
+  return JSON.stringify([snapshot.serverPid, snapshot.activeSpeechStreams, sortedEntries]);
+}
+
 function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
@@ -548,6 +713,11 @@ export class RemoteOpenService extends Context.Reference<{
     input: RemoteOpenThreadInput,
   ) => Effect.Effect<RemoteOpenThreadResult, RemoteOpenError>;
   readonly streamEvents: Stream.Stream<RemoteOpenThreadEvent>;
+  readonly getDictationStatus: Effect.Effect<ActiveDictationSnapshot>;
+  readonly trackSpeechStream: <A, E, R>(
+    sessionId: AuthSessionId,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
 }>("t3/remoteOpen/RemoteOpenService", {
   defaultValue: () => ({
     reportClientActivity: () => Effect.void,
@@ -561,6 +731,14 @@ export class RemoteOpenService extends Context.Reference<{
         }),
       ),
     streamEvents: Stream.empty,
+    getDictationStatus: Effect.map(Clock.currentTimeMillis, (updatedAtMs) => ({
+      version: ACTIVE_DICTATION_SCHEMA_VERSION,
+      updatedAtMs,
+      serverPid: process.pid,
+      activeSpeechStreams: 0,
+      devices: {},
+    })),
+    trackSpeechStream: (_sessionId, effect) => effect,
   }),
 }) {}
 
@@ -571,12 +749,114 @@ const make = Effect.gen(function* () {
   const directPush = yield* DirectPushService.DirectPushService;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
+  const speechOption = yield* Effect.serviceOption(SpeechService.SpeechService);
 
   const clientsRef = yield* Ref.make(new Map<string, TrackedConnectedClient>());
+  const activeSpeechStreamsRef = yield* Ref.make(new Map<string, AuthSessionId>());
+  const speechServiceCountRef = yield* Ref.make(0);
   const eventsPubSub = yield* PubSub.unbounded<RemoteOpenThreadEvent>();
+  const dictationExpiryWake = yield* Queue.sliding<void>(1);
+  let lastExportedDictationFingerprint: string | null = null;
+  let lastExportedSnapshot: ActiveDictationSnapshot | null = null;
 
   const clientMapKey = (sessionId: AuthSessionId, rpcClientId: RpcClientId, clientId: string) =>
     JSON.stringify([sessionId, rpcClientId, clientId]);
+
+  const computeDictationSnapshot = Effect.fn("RemoteOpenService.computeDictationSnapshot")(
+    function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const rawClients = yield* Ref.get(clientsRef);
+      const connectedClients: TrackedConnectedClient[] = [];
+      for (const entry of rawClients.values()) {
+        if (entry.expiresAtMs > nowMs) {
+          connectedClients.push(entry);
+        }
+      }
+      const trackedStreams = yield* Ref.get(activeSpeechStreamsRef);
+      const speechServiceCount = yield* Ref.get(speechServiceCountRef);
+      const activeSpeechSessionIds = new Set(trackedStreams.values());
+      const activeSpeechStreams = Math.max(trackedStreams.size, speechServiceCount);
+      const localHostName = NodeOS.hostname();
+      const installedDevices = loadInstalledDevicesFromDisk(config.stateDir, localHostName);
+      const directPushStatus = yield* directPush.getStatus.pipe(Effect.orElseSucceed(() => null));
+      return buildActiveDictationSnapshot({
+        nowMs,
+        serverPid: process.pid,
+        activeSpeechStreams,
+        activeSpeechSessionIds,
+        installedDevices,
+        connectedClients,
+        directPushDevices: directPushStatus?.devices ?? [],
+        localHostName,
+      });
+    },
+  );
+
+  const syncDictationExport = Effect.fn("RemoteOpenService.syncDictationExport")(function* (
+    forceWrite = false,
+  ) {
+    const snapshot = yield* computeDictationSnapshot();
+    const fingerprint = activeDictationContentFingerprint(snapshot);
+    if (!forceWrite && fingerprint === lastExportedDictationFingerprint) {
+      return snapshot;
+    }
+    writeActiveDictationFileAtomically(config.stateDir, snapshot);
+    lastExportedDictationFingerprint = fingerprint;
+    lastExportedSnapshot = snapshot;
+    Queue.offerUnsafe(dictationExpiryWake, undefined);
+    return snapshot;
+  });
+
+  if (Option.isSome(speechOption)) {
+    const initialCount = yield* speechOption.value.activeTranscriptions.pipe(
+      Effect.orElseSucceed(() => 0),
+    );
+    yield* Ref.set(speechServiceCountRef, initialCount);
+    yield* speechOption.value.activeTranscriptionsChanges.pipe(
+      Stream.runForEach((count) =>
+        Ref.set(speechServiceCountRef, count).pipe(Effect.andThen(syncDictationExport())),
+      ),
+      Effect.ignoreCause,
+      Effect.forkScoped,
+    );
+  }
+
+  // Write a fresh clean snapshot at startup so stale files from a previous server PID never block installs.
+  yield* syncDictationExport(true);
+
+  // Prune expired dictation leases automatically even if a client stops heartbeating without closing its WS.
+  yield* Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const expiryMs =
+      lastExportedSnapshot === null
+        ? null
+        : nextDictationLeaseExpiryMs(lastExportedSnapshot, nowMs);
+    if (expiryMs === null) {
+      yield* Queue.take(dictationExpiryWake);
+    } else {
+      const waitMs = Math.max(10, expiryMs - nowMs + 50);
+      const woke = yield* Queue.take(dictationExpiryWake).pipe(
+        Effect.timeoutOption(Duration.millis(waitMs)),
+      );
+      if (Option.isNone(woke)) {
+        yield* syncDictationExport();
+      }
+    }
+  }).pipe(Effect.ignoreCause, Effect.forever, Effect.forkScoped);
+
+  yield* Effect.addFinalizer(() =>
+    Effect.flatMap(Clock.currentTimeMillis, (updatedAtMs) =>
+      Effect.sync(() => {
+        writeActiveDictationFileAtomically(config.stateDir, {
+          version: ACTIVE_DICTATION_SCHEMA_VERSION,
+          updatedAtMs,
+          serverPid: process.pid,
+          activeSpeechStreams: 0,
+          devices: {},
+        });
+      }),
+    ),
+  );
 
   const reportClientActivity = Effect.fn("RemoteOpenService.reportClientActivity")(function* (
     sessionId: AuthSessionId,
@@ -586,7 +866,10 @@ const make = Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const ttlMs = resolveLeaseTtlMs(input.ttlMs);
     const key = clientMapKey(sessionId, rpcClientId, input.clientId);
-    yield* Ref.update(clientsRef, (current) => {
+    const nextVoiceInput = input.voiceInput?.active === true ? input.voiceInput : undefined;
+    const nextVoiceLeaseExpiresAtMs =
+      nextVoiceInput === undefined ? undefined : nowMs + Math.min(ttlMs, DICTATION_LEASE_TTL_MS);
+    const voiceChanged = yield* Ref.modify(clientsRef, (current) => {
       const next = new Map<string, TrackedConnectedClient>();
       for (const [entryKey, entry] of current) {
         if (entry.expiresAtMs > nowMs) {
@@ -594,6 +877,9 @@ const make = Effect.gen(function* () {
         }
       }
       const existing = next.get(key);
+      const hadActiveVoice =
+        existing?.voiceInput?.active === true &&
+        (existing.voiceInputLeaseExpiresAtMs ?? existing.expiresAtMs) > nowMs;
       next.set(key, {
         sessionId,
         rpcClientId,
@@ -604,23 +890,65 @@ const make = Effect.gen(function* () {
         appState: input.appState,
         // Preserve previously reported identity when a follow-up heartbeat omits it.
         identity: input.identity ?? existing?.identity,
+        ...(nextVoiceInput === undefined
+          ? {}
+          : {
+              voiceInput: nextVoiceInput,
+              voiceInputLeaseExpiresAtMs: nextVoiceLeaseExpiresAtMs,
+            }),
         updatedAtMs: nowMs,
         expiresAtMs: nowMs + ttlMs,
       });
-      return next;
+      return [hadActiveVoice || nextVoiceInput !== undefined, next] as const;
     });
+    if (voiceChanged) {
+      yield* syncDictationExport();
+    }
   });
 
-  const removeRpcClient = (sessionId: AuthSessionId, rpcClientId: RpcClientId) =>
-    Ref.update(clientsRef, (current) => {
+  const removeRpcClient = Effect.fn("RemoteOpenService.removeRpcClient")(function* (
+    sessionId: AuthSessionId,
+    rpcClientId: RpcClientId,
+  ) {
+    const removedDictatingClient = yield* Ref.modify(clientsRef, (current) => {
       const next = new Map(current);
+      let hadVoice = false;
       for (const [key, entry] of next) {
         if (entry.sessionId === sessionId && entry.rpcClientId === rpcClientId) {
+          if (entry.voiceInput?.active === true) hadVoice = true;
           next.delete(key);
         }
       }
-      return next;
+      return [hadVoice, next] as const;
     });
+    if (removedDictatingClient) {
+      yield* syncDictationExport();
+    }
+  });
+
+  const trackSpeechStream = <A, E, R>(
+    sessionId: AuthSessionId,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.acquireUseRelease(
+      Effect.gen(function* () {
+        const streamId = NodeCrypto.randomUUID();
+        yield* Ref.update(activeSpeechStreamsRef, (current) => {
+          const next = new Map(current);
+          next.set(streamId, sessionId);
+          return next;
+        });
+        yield* syncDictationExport();
+        return streamId;
+      }),
+      () => effect,
+      (streamId) =>
+        Ref.update(activeSpeechStreamsRef, (current) => {
+          const next = new Map(current);
+          next.delete(streamId);
+          return next;
+        }).pipe(Effect.andThen(syncDictationExport()), Effect.ignoreCause),
+    );
 
   const loadResolvedTargets = Effect.fn("RemoteOpenService.loadResolvedTargets")(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
@@ -875,6 +1203,8 @@ const make = Effect.gen(function* () {
     listDevices,
     openThread,
     streamEvents,
+    getDictationStatus: computeDictationSnapshot(),
+    trackSpeechStream,
   });
 });
 

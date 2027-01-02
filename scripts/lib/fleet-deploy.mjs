@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { DictationBusyError } from "./dictation-gate.mjs";
 import { buildRemoteMacInstallAndRestartScript } from "./mac-app-restart.mjs";
 
 export const DEFAULT_REMOTE_DEPLOY_TIMEOUT_MS = 5 * 60 * 1000;
@@ -243,7 +244,14 @@ export async function deployMacAppToRemoteHost({
   spawnProducer,
   spawnConsumer,
   syncAnalytics,
+  checkDictationGate,
 }) {
+  if (restart !== false && typeof checkDictationGate === "function") {
+    const gate = await checkDictationGate();
+    if (gate?.busy) {
+      throw new DictationBusyError(gate, host);
+    }
+  }
   const remoteScript = buildRemoteMacInstallAndRestartScript({
     productName,
     defaultHomeDirName: ".t3-custom",

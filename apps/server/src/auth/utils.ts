@@ -204,6 +204,14 @@ export function isDirectRouteRequest(request: HttpServerRequest.HttpServerReques
   return isPrivateNetworkHost(address);
 }
 
+/** True only for a direct, non-forwarded loopback peer (never through a proxy or tunnel). */
+export function isDirectLoopbackRequest(request: HttpServerRequest.HttpServerRequest): boolean {
+  if (request.headers["cf-ray"] !== undefined) return false;
+  if (isForwarded(request)) return false;
+  const peer = readRemoteAddressFromSource(request.source);
+  return peer !== undefined && isLoopbackIpAddress(peer);
+}
+
 /**
  * Whether the peer itself has a Tailscale address and nothing forwarded the request. The client
  * is then on a direct Tailscale route whatever host name it dialed, such as a short MagicDNS name.

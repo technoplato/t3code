@@ -1,3 +1,4 @@
+import type { DictationGateResult } from "./dictation-gate.mjs";
 import type { FleetPaths } from "./fleet-config.mjs";
 
 export const DEFAULT_REMOTE_DEPLOY_TIMEOUT_MS: number;
@@ -71,6 +72,7 @@ export interface DeployMacAppToRemoteHostOptions {
     readonly productName: string;
   }) => SpawnedPipeChild;
   readonly syncAnalytics?: (input: { readonly host: string; readonly paths: FleetPaths }) => void;
+  readonly checkDictationGate?: () => DictationGateResult | Promise<DictationGateResult>;
 }
 
 export function deployMacAppToRemoteHost(options: DeployMacAppToRemoteHostOptions): Promise<void>;

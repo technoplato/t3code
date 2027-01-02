@@ -411,6 +411,10 @@ export function stampPlistBundleVersion(plistXml, buildNumber) {
   return { text, changed };
 }
 
+export function isPendingFleetStatus(status) {
+  return status === "pending-offline" || status === "pending-busy";
+}
+
 export function evaluateFleetSyncPlan(state, targetIds) {
   if (!state || !state.desiredBuildId) {
     return {
@@ -428,7 +432,9 @@ export function evaluateFleetSyncPlan(state, targetIds) {
     if (id === "m5") {
       const record = devicesState.m5;
       const hasStagedArtifact = Boolean(record?.stagedAppPath || state.artifacts?.macos?.path);
-      const isPendingSwap = record?.status === "pending-swap" && hasStagedArtifact;
+      const isPendingSwap =
+        (record?.status === "pending-swap" || record?.status === "pending-busy") &&
+        hasStagedArtifact;
       if (isPendingSwap) {
         m5Pending = true;
       } else {

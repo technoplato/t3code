@@ -139,6 +139,8 @@ export function stampPlistBundleVersion(
   buildNumber: string | number,
 ): { readonly text: string; readonly changed: boolean };
 
+export function isPendingFleetStatus(status: string | null | undefined): boolean;
+
 export function evaluateFleetSyncPlan(
   state: {
     readonly desiredBuildId?: string | null;

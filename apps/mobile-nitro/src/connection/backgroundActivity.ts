@@ -56,6 +56,10 @@ function nitroClientIdentity(target: Parameters<typeof clientViewConnection>[0])
   }
 }
 
+const nitroVoiceInputActivity = BackgroundActivity.createVoiceInputActivityBridge();
+
+export const setNitroVoiceInputActivity = nitroVoiceInputActivity.update;
+
 const activity = BackgroundActivity.makeBackgroundActivity({
   clientKind: "mobile",
   clientId: Effect.sync(() => {
@@ -67,6 +71,7 @@ const activity = BackgroundActivity.makeBackgroundActivity({
   }),
   appState: { current: currentAppState, onChange: onAppStateChange },
   identity: nitroClientIdentity,
+  voiceInput: nitroVoiceInputActivity,
 });
 
 export const layerObserver = activity.layerObserver;

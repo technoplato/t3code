@@ -133,6 +133,44 @@ export const ClientActivityIdentity = Schema.Struct({
 });
 export type ClientActivityIdentity = typeof ClientActivityIdentity.Type;
 
+export const ClientVoiceInputPhase = Schema.Literals([
+  "idle",
+  "preparing",
+  "recording",
+  "transcribing",
+  "post-processing",
+]);
+export type ClientVoiceInputPhase = typeof ClientVoiceInputPhase.Type;
+
+export const ClientActivityVoiceInput = Schema.Struct({
+  active: Schema.Boolean,
+  phase: Schema.optionalKey(ClientVoiceInputPhase),
+  startedAtMs: Schema.optionalKey(Schema.Number.check(Schema.isFinite())),
+  ownerKey: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+});
+export type ClientActivityVoiceInput = typeof ClientActivityVoiceInput.Type;
+
+export const ACTIVE_DICTATION_SCHEMA_VERSION = 1;
+
+export const ActiveDictationDeviceEntry = Schema.Struct({
+  active: Schema.Boolean,
+  phase: ClientVoiceInputPhase,
+  clientId: Schema.String,
+  startedAtMs: Schema.optionalKey(Schema.Number.check(Schema.isFinite())),
+  ownerKey: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  leaseExpiresAtMs: Schema.Number.check(Schema.isFinite()),
+});
+export type ActiveDictationDeviceEntry = typeof ActiveDictationDeviceEntry.Type;
+
+export const ActiveDictationSnapshot = Schema.Struct({
+  version: Schema.Literal(ACTIVE_DICTATION_SCHEMA_VERSION),
+  updatedAtMs: Schema.Number.check(Schema.isFinite()),
+  serverPid: Schema.Number.check(Schema.isInt()),
+  activeSpeechStreams: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+  devices: Schema.Record(Schema.String, ActiveDictationDeviceEntry),
+});
+export type ActiveDictationSnapshot = typeof ActiveDictationSnapshot.Type;
+
 export const ClientActivityReportInput = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),
   clientId: ClientActivityClientId,
@@ -148,6 +186,7 @@ export const ClientActivityReportInput = Schema.Struct({
   /** Top level, not a scope: scopes are filtered per server, and every server hears the view. */
   view: Schema.optionalKey(ClientView),
   identity: Schema.optionalKey(ClientActivityIdentity),
+  voiceInput: Schema.optionalKey(ClientActivityVoiceInput),
 });
 export type ClientActivityReportInput = typeof ClientActivityReportInput.Type;
 
