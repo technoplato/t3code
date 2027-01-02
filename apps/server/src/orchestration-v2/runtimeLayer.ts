@@ -1,5 +1,6 @@
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GoldStandardNodeEvalReactor from "./GoldStandardNodeEvalReactor.ts";
+import * as SettledExportQueueReactor from "./SettledExportQueueReactor.ts";
 import * as MessageMomentReactor from "../provenance/MessageMomentReactor.ts";
 import * as ProvenanceCommitReactor from "../provenance/ProvenanceCommitReactor.ts";
 import * as TandemLive from "../provenance/TandemLive.ts";
@@ -490,6 +491,18 @@ export const layerMessageMomentReactor = Layer.effectDiscard(
     yield* reactor.start();
   }),
 ).pipe(Layer.provide(MessageMomentReactor.layer), Layer.provide(TandemLive.layer));
+
+/**
+ * Starts the non-blocking SettledExportQueueReactor over post-commit lifecycle events so
+ * non-client `run.completed` and `thread.settled` notifications append to
+ * `<stateDir>/settled-export-queue.jsonl` (`0600`) for event-driven Tandem ingestion.
+ */
+export const layerSettledExportQueueReactor = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const reactor = yield* SettledExportQueueReactor.SettledExportQueueReactor;
+    yield* reactor.start();
+  }),
+).pipe(Layer.provide(SettledExportQueueReactor.layer), Layer.provide(ProjectionStore.layer));
 
 export const layerProduction = Layer.mergeAll(
   layerCommandReceiptStoreProvided,
