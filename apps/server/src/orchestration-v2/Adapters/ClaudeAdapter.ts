@@ -5548,6 +5548,15 @@ const decodeClaudeEnvSettings = Schema.decodeUnknownOption(
     ),
   ),
 );
+const decodeClaudeMcpPolicySettings = Schema.decodeUnknownOption(
+  fromLenientJson(Schema.Record(Schema.String, Schema.Unknown)),
+);
+const hasClaudeMcpPolicy = (source: Readonly<Record<string, unknown>>) =>
+  source.allowedMcpServers !== undefined ||
+  source.deniedMcpServers !== undefined ||
+  source.allowManagedMcpServersOnly !== undefined ||
+  source.managedMcpServers !== undefined ||
+  source.policyHelper !== undefined;
 
 /**
  * What a thread shows when it was asked for Auto and Claude is not running in it. The row shows
@@ -8443,14 +8452,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       ) {
         return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
       }
-      if (
-        input.launchArgSettings !== undefined &&
-        (input.launchArgSettings.allowedMcpServers !== undefined ||
-          input.launchArgSettings.deniedMcpServers !== undefined ||
-          input.launchArgSettings.allowManagedMcpServersOnly !== undefined ||
-          input.launchArgSettings.managedMcpServers !== undefined ||
-          input.launchArgSettings.policyHelper !== undefined)
-      ) {
+      if (input.launchArgSettings !== undefined && hasClaudeMcpPolicy(input.launchArgSettings)) {
         return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
       }
       const readEnv = (name: string) => {
@@ -8460,10 +8462,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           .find((candidate) => candidate.toUpperCase() === name);
         return key === undefined ? undefined : input.environment[key];
       };
+      const effectiveHome = readEnv("HOME")?.trim() || hostHome;
       const configDir = readEnv("CLAUDE_CONFIG_DIR")?.trim();
       const accountConfigPath = configDir
         ? path.resolve(input.cwd ?? ".", configDir, ".claude.json")
-        : path.join(hostHome, ".claude.json");
+        : path.join(effectiveHome, ".claude.json");
       const existingServerNames = new Set(Object.keys(input.existingMcpServers ?? {}));
       const existingServerCommands: Array<ReadonlyArray<string>> = [];
       for (const server of Object.values(input.existingMcpServers ?? {})) {
@@ -8481,7 +8484,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         }
       }
       const disabledServerNames = new Set(input.disabledAgentMcpServers ?? []);
-      return yield* resolveClaudeAccountLazyMcpOverrides({
+      const overrides = yield* resolveClaudeAccountLazyMcpOverrides({
         accountConfigPath,
         userHome: hostHome,
         baseEnv: { ...hostEnvironment, ...input.environment },
@@ -8491,6 +8494,78 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         existingServerCommands,
         disabledServerNames,
       });
+      if (Object.keys(overrides.mcpServers).length === 0) {
+        return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
+      }
+
+      // Bail out if managed, user, project, or local settings declare MCP allow/deny policies
+      // so command rewriting never conflicts with enterprise `allowedMcpServers`.
+      const configRoot = configDir
+        ? path.resolve(input.cwd ?? ".", configDir)
+        : path.join(effectiveHome, ".claude");
+      const managedFiles = claudeManagedSettingsPaths(path, hostPlatform, input.environment);
+      const settingsFiles = new Set<string>([
+        path.join(configRoot, "settings.json"),
+        path.join(configRoot, "remote-settings.json"),
+      ]);
+      for (const managed of managedFiles) {
+        if (
+          yield* fileSystem
+            .exists(path.join(path.dirname(managed), "managed-mcp.json"))
+            .pipe(Effect.orElseSucceed(() => false))
+        ) {
+          return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
+        }
+        settingsFiles.add(managed);
+        const dropIns = path.join(path.dirname(managed), "managed-settings.d");
+        const names = yield* fileSystem
+          .readDirectory(dropIns)
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+        for (const name of names) {
+          if (name.endsWith(".json")) settingsFiles.add(path.join(dropIns, name));
+        }
+      }
+      if (input.cwd !== null) {
+        const localDir = yield* claudeLocalSettingsDirectory(input.cwd).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+        settingsFiles.add(path.join(input.cwd, ".claude", "settings.json"));
+        settingsFiles.add(path.join(input.cwd, ".claude", "settings.local.json"));
+        settingsFiles.add(path.join(localDir, ".claude", "settings.json"));
+        settingsFiles.add(path.join(localDir, ".claude", "settings.local.json"));
+      }
+      const resolvedSettings = yield* Effect.tryPromise({
+        try: () =>
+          resolveClaudeSettings({
+            ...(input.cwd === null ? {} : { cwd: input.cwd }),
+            settingSources: ["project", "local"],
+          }),
+        catch: () => "settings" as const,
+      }).pipe(Effect.orElseSucceed(() => undefined));
+      if (
+        resolvedSettings === undefined ||
+        resolvedSettings.sources.some((source) => hasClaudeMcpPolicy(source.settings))
+      ) {
+        return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
+      }
+      const rawSettings = yield* Effect.forEach(
+        settingsFiles,
+        (file) =>
+          fileSystem.readFileString(file).pipe(
+            Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed("{}")),
+            Effect.orElseSucceed((): string | undefined => undefined),
+          ),
+        { concurrency: "unbounded" },
+      );
+      for (const raw of rawSettings) {
+        if (raw === undefined) return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
+        const parsedSettings = decodeClaudeMcpPolicySettings(raw);
+        if (Option.isNone(parsedSettings) || hasClaudeMcpPolicy(parsedSettings.value)) {
+          return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
+        }
+      }
+      return overrides;
     },
     Effect.timeoutOrElse({
       duration: "250 millis",

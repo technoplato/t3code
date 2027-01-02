@@ -149,6 +149,8 @@ export interface ClaudeLazyMcpStdioServer {
   readonly command: string;
   readonly args: Array<string>;
   readonly env?: Record<string, string>;
+  readonly timeout?: number;
+  readonly alwaysLoad?: boolean;
 }
 
 export interface ClaudeLazyMcpOverrides {
@@ -169,6 +171,8 @@ function parseUnwrappedClaudeStdioEntry(
       readonly command: string;
       readonly args: ReadonlyArray<string>;
       readonly env: Record<string, string> | undefined;
+      readonly timeout: number | undefined;
+      readonly alwaysLoad: boolean | undefined;
       readonly hasTemplates: boolean;
     }
   | undefined {
@@ -192,13 +196,16 @@ function parseUnwrappedClaudeStdioEntry(
   }
   const rawEnv = entry.env;
   if (rawEnv !== undefined && !isStringRecord(rawEnv)) return undefined;
+  const timeout =
+    typeof entry.timeout === "number" && Number.isFinite(entry.timeout) ? entry.timeout : undefined;
+  const alwaysLoad = typeof entry.alwaysLoad === "boolean" ? entry.alwaysLoad : undefined;
   const args = rawArgs ?? [];
   const hasTemplates =
     TEMPLATE_VARIABLE_PATTERN.test(command) ||
     args.some((arg) => TEMPLATE_VARIABLE_PATTERN.test(arg)) ||
     (rawEnv !== undefined &&
       Object.values(rawEnv).some((value) => TEMPLATE_VARIABLE_PATTERN.test(value)));
-  return { command, args, env: rawEnv, hasTemplates };
+  return { command, args, env: rawEnv, timeout, alwaysLoad, hasTemplates };
 }
 
 /**
@@ -227,6 +234,16 @@ export function planClaudeLazyMcpOverrides(input: {
   if (!isPlainRecord(parsed)) return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
 
   const effectiveEntries = new Map<string, unknown>();
+  const configDisabledServerNames = new Set<string>();
+  const collectDisabledNames = (value: unknown) => {
+    if (!Array.isArray(value)) return;
+    for (const entry of value) {
+      if (typeof entry === "string" && entry.length > 0) {
+        configDisabledServerNames.add(entry);
+      }
+    }
+  };
+  collectDisabledNames(parsed.disabledMcpServers);
   if (isPlainRecord(parsed.mcpServers)) {
     for (const [name, entry] of Object.entries(parsed.mcpServers)) {
       effectiveEntries.set(name, entry);
@@ -238,7 +255,9 @@ export function planClaudeLazyMcpOverrides(input: {
     if (input.realCwd !== undefined && input.realCwd !== null) projectKeys.add(input.realCwd);
     for (const projectKey of projectKeys) {
       const project = parsed.projects[projectKey];
-      if (!isPlainRecord(project) || !isPlainRecord(project.mcpServers)) continue;
+      if (!isPlainRecord(project)) continue;
+      collectDisabledNames(project.disabledMcpServers);
+      if (!isPlainRecord(project.mcpServers)) continue;
       for (const [name, entry] of Object.entries(project.mcpServers)) {
         effectiveEntries.set(name, entry);
       }
@@ -255,6 +274,8 @@ export function planClaudeLazyMcpOverrides(input: {
     readonly command: string;
     readonly args: ReadonlyArray<string>;
     readonly env: Record<string, string> | undefined;
+    readonly timeout: number | undefined;
+    readonly alwaysLoad: boolean | undefined;
     readonly commandTuple: readonly [string, ...Array<string>];
     readonly commandKey: string;
   }> = [];
@@ -264,14 +285,16 @@ export function planClaudeLazyMcpOverrides(input: {
     if (parsedEntry === undefined) continue;
     const commandTuple = [parsedEntry.command, ...parsedEntry.args] as const;
     const commandKey = JSON.stringify(commandTuple);
+    const isDisabled =
+      input.disabledServerNames?.has(name) === true || configDisabledServerNames.has(name);
     const blockedByCaller =
       name === "t3-code" ||
       !isSafeLazyMcpServerName(name) ||
       input.existingServerNames?.has(name) === true ||
-      input.disabledServerNames?.has(name) === true ||
+      isDisabled ||
       parsedEntry.hasTemplates;
     if (blockedByCaller) {
-      if (input.disabledServerNames?.has(name) !== true) {
+      if (!isDisabled) {
         protectedCommandKeys.add(commandKey);
       }
       continue;
@@ -281,6 +304,8 @@ export function planClaudeLazyMcpOverrides(input: {
       command: parsedEntry.command,
       args: parsedEntry.args,
       env: parsedEntry.env,
+      timeout: parsedEntry.timeout,
+      alwaysLoad: parsedEntry.alwaysLoad,
       commandTuple,
       commandKey,
     });
@@ -296,6 +321,8 @@ export function planClaudeLazyMcpOverrides(input: {
       command: input.lazyMcpPath,
       args: [candidate.name, "--", candidate.command, ...candidate.args],
       ...(candidate.env === undefined ? {} : { env: { ...candidate.env } }),
+      ...(candidate.timeout === undefined ? {} : { timeout: candidate.timeout }),
+      ...(candidate.alwaysLoad === undefined ? {} : { alwaysLoad: candidate.alwaysLoad }),
     };
     if (!seenDeniedKeys.has(candidate.commandKey)) {
       seenDeniedKeys.add(candidate.commandKey);

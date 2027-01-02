@@ -503,6 +503,9 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
     readonly hasJobsEndingWithProcessForSession?: (
       providerSessionId: ProviderSessionId,
     ) => Effect.Effect<boolean>;
+    readonly holdsSkillHooksForSession?: (
+      providerSessionId: ProviderSessionId,
+    ) => Effect.Effect<boolean>;
     readonly backgroundTasksEndWithProcess?: boolean;
     readonly canResumeAfterRestart?: boolean;
     readonly runtimeIdleTimeoutMs?: number;
@@ -663,6 +666,11 @@ const makeProviderAdapter = Effect.fnUntraced(function* (
             : options.hasJobsEndingWithProcess === undefined
               ? {}
               : { hasJobsEndingWithProcess: options.hasJobsEndingWithProcess }),
+          ...(options.holdsSkillHooksForSession === undefined
+            ? {}
+            : {
+                holdsSkillHooks: options.holdsSkillHooksForSession(input.providerSessionId),
+              }),
           ensureThread: () => unimplemented("ensureThread unused in test"),
           resumeThread: (threadInput) =>
             Ref.update(state, (current) => ({
@@ -788,6 +796,9 @@ function layerTest(input: {
   readonly hasJobsEndingWithProcessForSession?: (
     providerSessionId: ProviderSessionId,
   ) => Effect.Effect<boolean>;
+  readonly holdsSkillHooksForSession?: (
+    providerSessionId: ProviderSessionId,
+  ) => Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
   readonly canResumeAfterRestart?: boolean;
   readonly runtimeIdleTimeoutMs?: number;
@@ -865,6 +876,9 @@ function layerTest(input: {
       ...(input.hasJobsEndingWithProcessForSession === undefined
         ? {}
         : { hasJobsEndingWithProcessForSession: input.hasJobsEndingWithProcessForSession }),
+      ...(input.holdsSkillHooksForSession === undefined
+        ? {}
+        : { holdsSkillHooksForSession: input.holdsSkillHooksForSession }),
       ...(input.backgroundTasksEndWithProcess === undefined
         ? {}
         : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
@@ -3802,15 +3816,16 @@ it.effect(
     }),
 );
 
-// regression: #5249 LRU eviction reclaims settled sessions whose processBound pin expired past
-// maxSettledIdlePinMs while keeping unsettled dev-server and detached-job sessions resident.
+// regression: #5249 LRU eviction reclaims settled/archived sessions whose processBound pin
+// expired past maxSettledIdlePinMs (listeners and skill hooks) while keeping active ones pinned.
 it.effect(
-  "ProviderSessionManagerV2 LRU-evicts settled sessions whose processBound pin expired while keeping unsettled dev servers pinned",
+  "ProviderSessionManagerV2 LRU-evicts settled and archived sessions whose processBound pin expired while keeping active listeners and skill hooks pinned",
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
       const listeningThreads = new Set<ThreadId>();
+      const skillHookSessionIds = new Set<ProviderSessionId>();
 
       yield* Effect.gen(function* () {
         const eventSink = yield* EventSink.EventSinkV2;
@@ -3819,7 +3834,7 @@ it.effect(
         const start = yield* DateTime.now;
         const makeSession = Effect.fnUntraced(function* (
           slug: string,
-          settledAt: DateTime.Utc | null,
+          terminal: { readonly settledAt?: DateTime.Utc; readonly archivedAt?: DateTime.Utc } = {},
         ) {
           const threadId = ThreadId.make(`thread-5249-lru-${slug}`);
           const providerSessionId = yield* idAllocator.allocate.providerSession({
@@ -3829,42 +3844,68 @@ it.effect(
           const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now: start });
           yield* eventSink.write({
             events: [
-              settledAt === null
-                ? created
-                : {
-                    ...created,
-                    payload: {
-                      ...created.payload,
-                      settledOverride: "settled",
-                      settledAt,
-                    },
-                  },
+              {
+                ...created,
+                payload: {
+                  ...created.payload,
+                  ...(terminal.settledAt === undefined
+                    ? {}
+                    : { settledOverride: "settled", settledAt: terminal.settledAt }),
+                  ...(terminal.archivedAt === undefined ? {} : { archivedAt: terminal.archivedAt }),
+                },
+              },
             ],
           });
           return { threadId, providerSessionId };
         });
 
-        // Open 2 sessions with listening dev servers: #0 is settled, #1 is active/unsettled.
-        const settledListener = yield* makeSession("settled-listener", start);
-        const activeListener = yield* makeSession("active-listener", null);
+        // Open 5 processBound sessions: settled listener, archived listener (settledAt=null),
+        // settled skill-hooks session, plus active listener & active skill-hooks sessions.
+        const settledListener = yield* makeSession("settled-listener", { settledAt: start });
+        const archivedListener = yield* makeSession("archived-listener", { archivedAt: start });
+        const settledSkillHooks = yield* makeSession("settled-skill-hooks", { settledAt: start });
+        const activeListener = yield* makeSession("active-listener");
+        const activeSkillHooks = yield* makeSession("active-skill-hooks");
         listeningThreads.add(settledListener.threadId);
+        listeningThreads.add(archivedListener.threadId);
         listeningThreads.add(activeListener.threadId);
-        yield* manager.open({ ...settledListener, modelSelection, runtimePolicy });
-        yield* manager.open({ ...activeListener, modelSelection, runtimePolicy });
+        skillHookSessionIds.add(settledSkillHooks.providerSessionId);
+        skillHookSessionIds.add(activeSkillHooks.providerSessionId);
+        for (const session of [
+          settledListener,
+          archivedListener,
+          settledSkillHooks,
+          activeListener,
+          activeSkillHooks,
+        ]) {
+          yield* manager.open({ ...session, modelSelection, runtimePolicy });
+        }
 
         // Advance past maxSettledIdlePinMs (2m) while staying below idleTimeoutMs (30m).
         yield* TestClock.adjust("3 minutes");
 
-        // Opening 2 more idle sessions exceeds maxIdleResidentSessions=2: settledListener is
-        // reclaimed despite its listening server, while activeListener stays protected.
-        const newerA = yield* makeSession("newer-a", null);
-        const newerB = yield* makeSession("newer-b", null);
+        // Opening 2 more idle sessions exceeds maxIdleResidentSessions=2: all 3 settled/archived
+        // sessions are reclaimed despite listeners/skill hooks, while both active ones stay pinned.
+        const newerA = yield* makeSession("newer-a");
+        const newerB = yield* makeSession("newer-b");
         yield* manager.open({ ...newerA, modelSelection, runtimePolicy });
         yield* manager.open({ ...newerB, modelSelection, runtimePolicy });
 
-        assert.equal(yield* Queue.take(eventStreamsEnded), settledListener.providerSessionId);
+        const evicted = [
+          yield* Queue.take(eventStreamsEnded),
+          yield* Queue.take(eventStreamsEnded),
+          yield* Queue.take(eventStreamsEnded),
+        ];
+        assert.deepEqual(evicted, [
+          settledListener.providerSessionId,
+          archivedListener.providerSessionId,
+          settledSkillHooks.providerSessionId,
+        ]);
         assert.isFalse(yield* manager.isLive(settledListener.providerSessionId));
+        assert.isFalse(yield* manager.isLive(archivedListener.providerSessionId));
+        assert.isFalse(yield* manager.isLive(settledSkillHooks.providerSessionId));
         assert.isTrue(yield* manager.isLive(activeListener.providerSessionId));
+        assert.isTrue(yield* manager.isLive(activeSkillHooks.providerSessionId));
         assert.isTrue(yield* manager.isLive(newerA.providerSessionId));
         assert.isTrue(yield* manager.isLive(newerB.providerSessionId));
       }).pipe(
@@ -3877,6 +3918,7 @@ it.effect(
             maxIdlePinMs: 4 * 60_000,
             maxSettledIdlePinMs: 2 * 60_000,
             maxIdleResidentSessions: 2,
+            holdsSkillHooksForSession: (id) => Effect.succeed(skillHookSessionIds.has(id)),
             portDiscoveryLayer: PortScanner.layerTestWith({
               listAgentServerThreadIds: (threadIds) =>
                 Effect.succeed(

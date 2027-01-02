@@ -16,14 +16,23 @@ describe("lazyMcp (Claude runtime lazy-mcp wrapping)", () => {
 
   it("wraps eligible stdio servers (xcode, cua-driver), skips already-wrapped/HTTP/disabled/unsafe/templated entries, and honors project overrides", () => {
     const rawAccountConfig = JSON.stringify({
+      disabledMcpServers: ["top-disabled"],
       mcpServers: {
-        xcode: { type: "stdio", command: "xcrun", args: ["mcpbridge"] },
+        xcode: {
+          type: "stdio",
+          command: "xcrun",
+          args: ["mcpbridge"],
+          timeout: 45_000,
+          alwaysLoad: false,
+        },
         "cua-driver": {
           type: "stdio",
           command: "/opt/bin/cua-driver",
           args: ["mcp"],
           env: { CUA_MODE: "headless" },
         },
+        "top-disabled": { type: "stdio", command: "/opt/bin/cua-driver", args: ["mcp"] },
+        "proj-disabled-shared": { type: "stdio", command: "xcrun", args: ["mcpbridge"] },
         executor: {
           type: "stdio",
           command: lazyMcpPath,
@@ -56,6 +65,7 @@ describe("lazyMcp (Claude runtime lazy-mcp wrapping)", () => {
       },
       projects: {
         "/workspace/project-a": {
+          disabledMcpServers: ["proj-disabled-shared"],
           mcpServers: {
             "project-stdio": { command: "/opt/bin/proj-mcp", args: ["--stdio"] },
             // Project override disables a top-level server -> must not be re-enabled.
@@ -66,6 +76,9 @@ describe("lazyMcp (Claude runtime lazy-mcp wrapping)", () => {
               disabled: true,
             },
           },
+        },
+        "/workspace/project-disabled-only": {
+          disabledMcpServers: ["xcode", "proj-disabled-shared"],
         },
       },
     });
@@ -85,12 +98,19 @@ describe("lazyMcp (Claude runtime lazy-mcp wrapping)", () => {
           type: "stdio",
           command: lazyMcpPath,
           args: ["xcode", "--", "xcrun", "mcpbridge"],
+          timeout: 45_000,
+          alwaysLoad: false,
         },
         "cua-driver": {
           type: "stdio",
           command: lazyMcpPath,
           args: ["cua-driver", "--", "/opt/bin/cua-driver", "mcp"],
           env: { CUA_MODE: "headless" },
+        },
+        "proj-disabled-shared": {
+          type: "stdio",
+          command: lazyMcpPath,
+          args: ["proj-disabled-shared", "--", "xcrun", "mcpbridge"],
         },
       },
       deniedServerCommands: [
@@ -115,6 +135,8 @@ describe("lazyMcp (Claude runtime lazy-mcp wrapping)", () => {
           type: "stdio",
           command: lazyMcpPath,
           args: ["xcode", "--", "xcrun", "mcpbridge"],
+          timeout: 45_000,
+          alwaysLoad: false,
         },
         "project-stdio": {
           type: "stdio",
@@ -126,6 +148,28 @@ describe("lazyMcp (Claude runtime lazy-mcp wrapping)", () => {
         ["xcrun", "mcpbridge"],
         ["/opt/bin/proj-mcp", "--stdio"],
       ],
+    });
+
+    // Project with only `disabledMcpServers` (no `mcpServers` key) skips disabled entries cleanly.
+    const disabledOnlyPlan = planClaudeLazyMcpOverrides({
+      rawAccountConfig,
+      lazyMcpPath,
+      cwd: "/workspace/project-disabled-only",
+      existingServerNames: new Set(["owned-by-t3"]),
+      existingServerCommands: [["/opt/bin/eager-t3", "serve"]],
+      disabledServerNames: new Set(["disabled-by-t3"]),
+    });
+
+    assert.deepEqual(disabledOnlyPlan, {
+      mcpServers: {
+        "cua-driver": {
+          type: "stdio",
+          command: lazyMcpPath,
+          args: ["cua-driver", "--", "/opt/bin/cua-driver", "mcp"],
+          env: { CUA_MODE: "headless" },
+        },
+      },
+      deniedServerCommands: [["/opt/bin/cua-driver", "mcp"]],
     });
 
     // Idempotency: feeding already-wrapped entries back produces empty overrides.

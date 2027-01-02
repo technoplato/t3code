@@ -1648,6 +1648,48 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
           pid: () => undefined,
         });
         assert.isUndefined(blockedPrepared);
+
+        // Bail out when `settings.json` declares `allowedMcpServers` so enterprise allowlists stay intact.
+        yield* fileSystem.writeFileString(
+          path.join(configDir, "settings.json"),
+          JSON.stringify({ allowedMcpServers: [{ serverCommand: ["xcrun", "mcpbridge"] }] }),
+        );
+        const policyHarness = yield* makeClaudeHarness({
+          environment: { CLAUDE_CONFIG_DIR: configDir, T3_LAZY_MCP_PATH: lazyMcpPath },
+        });
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(policyHarness.threadId),
+        );
+        yield* policyHarness.startTurn("Check policy");
+        const policyOpened = policyHarness.claude.openedInputs().at(-1);
+        assert.isUndefined(policyOpened?.options.mcpServers?.xcode);
+        assert.isUndefined(policyOpened?.lazyWrappedServerCommands);
+
+        // When `CLAUDE_CONFIG_DIR` is unset, respect `HOME` from the environment.
+        const customHome = path.join(dir, "custom-home");
+        yield* fileSystem.makeDirectory(customHome, { recursive: true });
+        yield* fileSystem.writeFileString(
+          path.join(customHome, ".claude.json"),
+          JSON.stringify({
+            mcpServers: {
+              xcode: { type: "stdio", command: "xcrun", args: ["mcpbridge"], timeout: 30_000 },
+            },
+          }),
+        );
+        const homeHarness = yield* makeClaudeHarness({
+          environment: { HOME: customHome, T3_LAZY_MCP_PATH: lazyMcpPath },
+        });
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(
+          makeMcpSession(homeHarness.threadId),
+        );
+        yield* homeHarness.startTurn("Check custom HOME");
+        const homeOpened = homeHarness.claude.openedInputs().at(-1);
+        assert.deepEqual(homeOpened?.options.mcpServers?.xcode, {
+          type: "stdio",
+          command: lazyMcpPath,
+          args: ["xcode", "--", "xcrun", "mcpbridge"],
+          timeout: 30_000,
+        });
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
