@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, IsoDateTime, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { mSource, type M } from "gt-i18n";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
@@ -230,6 +230,51 @@ describe("buildThreadListItems", () => {
       "list-snoozed-shelf",
       "group:snoozed:group-b:true:true",
       `${settledOpen!.id}:end=true:active=true:wake=false:div=false`,
+    ]);
+  });
+
+  it("keeps a pinned captain with a legacy group at top level without hoisting its launcher", () => {
+    const legacyGroup = { id: "legacy-launch", name: "captain of captains voice router" };
+    const chief = {
+      ...pinned!,
+      id: ThreadId.make("chief-captain"),
+      pinnedAt: NOW,
+      group: legacyGroup,
+      captain: { promotedAt: IsoDateTime.make("2026-06-01T00:00:00.000Z"), kind: "chief" as const },
+    };
+    const launcher = {
+      ...active!,
+      id: ThreadId.make("voice-router"),
+      pinnedAt: null,
+      group: legacyGroup,
+      captain: null,
+    };
+
+    const layout = buildThreadListItems({
+      threads: [chief, launcher],
+      environmentId: active!.environmentId,
+      searchQuery: "",
+      now: NOW,
+    });
+    const rows = buildThreadListRowItems({ ...layout, pendingTasks: [] });
+
+    expect(layout.groupHeadings?.some((entry) => entry.heading.section === "pinned")).toBe(false);
+    expect(
+      rows.map((row) =>
+        row.type === "list-group"
+          ? `group:${row.heading.section}:${row.heading.group.id}`
+          : row.type === "list-thread"
+            ? [
+                row.item.thread.id,
+                `pinned=${row.item.pinned}`,
+                `grouped=${row.item.outline !== undefined}`,
+              ].join(":")
+            : row.type,
+      ),
+    ).toEqual([
+      "chief-captain:pinned=true:grouped=false",
+      "group:active:legacy-launch",
+      "voice-router:pinned=false:grouped=true",
     ]);
   });
 

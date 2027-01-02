@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  IsoDateTime,
   ProjectId,
   RunId,
   RuntimeRequestId,
@@ -120,6 +121,19 @@ describe("v2 thread shell lists", () => {
 
     registry.set(threadGroupsEnabledAtom(remoteEnvironmentId), true);
     expect(groups()).toEqual([group, group]);
+
+    // A legacy captain carrying a group is still read as ungrouped while Thread groups is on.
+    registry.set(snapshotAtom(environmentId), {
+      ...v2ShellSnapshot,
+      threads: [
+        {
+          ...v2ThreadShell,
+          group,
+          captain: { promotedAt: IsoDateTime.make("2026-06-01T00:00:00.000Z"), kind: "chief" },
+        },
+      ],
+    });
+    expect(groups()).toEqual([null, group]);
   });
 
   it("hides a moved thread's copy only once its continuation is known to be archived or deleted", () => {

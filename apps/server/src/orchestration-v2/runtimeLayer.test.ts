@@ -3888,6 +3888,121 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       });
       const joiner = (yield* orchestrator.getThreadProjection(joinerId)).thread;
       assert.equal(DateTime.formatIso(joiner.snoozedUntil!), "2099-07-25T09:00:00.000Z");
+
+      // Promoting a grouped thread to captain clears its group, dissolves a 1-member orphan group,
+      // keeps multi-member groups intact, blocks re-grouping a captain, and skips fork grouping.
+      yield* settings.updateSettings({ captainModeEnabled: true });
+      const soloLaunchGroup = { id: "captain-solo-launch", name: "captain voice router" };
+      const launcherId = ThreadId.make("lifecycle-captain-launcher");
+      const promotedCaptainId = ThreadId.make("lifecycle-captain-promoted");
+      for (const id of [launcherId, promotedCaptainId]) {
+        yield* orchestrator.dispatch({
+          ...create,
+          commandId: CommandId.make(`${id}-c`),
+          threadId: id,
+          group: soloLaunchGroup,
+        });
+      }
+      yield* orchestrator.dispatch({
+        type: "thread.captain.set",
+        commandId: CommandId.make("lifecycle-captain-promote-solo"),
+        threadId: promotedCaptainId,
+        captain: true,
+      });
+      assert.isNull(
+        (yield* orchestrator.getThreadProjection(promotedCaptainId)).thread.group ?? null,
+      );
+      assert.isNull((yield* orchestrator.getThreadProjection(launcherId)).thread.group ?? null);
+
+      const multiGroup = { id: "captain-multi-launch", name: "multi launch" };
+      const mateAId = ThreadId.make("lifecycle-captain-mate-a");
+      const mateBId = ThreadId.make("lifecycle-captain-mate-b");
+      const chiefCaptainId = ThreadId.make("lifecycle-captain-chief");
+      for (const id of [mateAId, mateBId, chiefCaptainId]) {
+        yield* orchestrator.dispatch({
+          ...create,
+          commandId: CommandId.make(`${id}-c`),
+          threadId: id,
+          group: multiGroup,
+        });
+      }
+      yield* orchestrator.dispatch({
+        type: "thread.captain.set",
+        commandId: CommandId.make("lifecycle-captain-promote-chief"),
+        threadId: chiefCaptainId,
+        captain: true,
+        captainKind: "chief",
+      });
+      assert.isNull((yield* orchestrator.getThreadProjection(chiefCaptainId)).thread.group ?? null);
+      assert.deepEqual((yield* orchestrator.getThreadProjection(mateAId)).thread.group, multiGroup);
+      assert.deepEqual((yield* orchestrator.getThreadProjection(mateBId)).thread.group, multiGroup);
+
+      // Captains cannot join a thread group and captain creation ignores any passed group.
+      const regroupCaptain = yield* orchestrator
+        .dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("lifecycle-captain-regroup"),
+          threadId: chiefCaptainId,
+          group: multiGroup,
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(regroupCaptain, Orchestrator.OrchestratorDispatchError);
+      const createdCaptainId = ThreadId.make("lifecycle-captain-created-grouped");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("lifecycle-captain-created-grouped-c"),
+        threadId: createdCaptainId,
+        captain: true,
+        group: multiGroup,
+      });
+      assert.isNull(
+        (yield* orchestrator.getThreadProjection(createdCaptainId)).thread.group ?? null,
+      );
+      // Forking a captain does not put the captain or the fork into a group.
+      const captainRunId = RunId.make("lifecycle-captain-fork-run");
+      yield* (yield* EventSink.EventSinkV2).write({
+        events: [
+          {
+            id: EventId.make("lifecycle-captain-fork-run-created"),
+            type: "run.created",
+            threadId: promotedCaptainId,
+            runId: captainRunId,
+            occurredAt: yield* DateTime.now,
+            payload: {
+              id: captainRunId,
+              threadId: promotedCaptainId,
+              ordinal: 1,
+              providerInstanceId: modelSelection.instanceId,
+              modelSelection,
+              providerThreadId: null,
+              userMessageId: MessageId.make("lifecycle-captain-fork-message"),
+              rootNodeId: null,
+              activeAttemptId: null,
+              status: "completed",
+              requestedAt: yield* DateTime.now,
+              startedAt: yield* DateTime.now,
+              completedAt: yield* DateTime.now,
+              checkpointId: null,
+              contextHandoffId: null,
+            },
+          },
+        ],
+      });
+      const captainForkId = ThreadId.make("lifecycle-captain-fork");
+      yield* orchestrator.dispatch({
+        type: "thread.fork",
+        commandId: CommandId.make("lifecycle-captain-fork-c"),
+        sourceThreadId: promotedCaptainId,
+        targetThreadId: captainForkId,
+        sourcePoint: { type: "run", runId: captainRunId },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.isNull(
+        (yield* orchestrator.getThreadProjection(promotedCaptainId)).thread.group ?? null,
+      );
+      assert.isNull((yield* orchestrator.getThreadProjection(captainForkId)).thread.group ?? null);
+
       yield* settings.updateSettings({ threadGroupsEnabled: false });
       assert.isNull(yield* createdGroup("lifecycle-ungrouped-create"));
 

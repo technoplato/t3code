@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource, msg, type M } from "gt-i18n";
 
 import type { EnvironmentThreadShell } from "./models.ts";
-import { adjacentGroupMembers, placePinnedGroups } from "./threadGroups.ts";
+import { adjacentGroupMembers, effectiveThreadGroup, placePinnedGroups } from "./threadGroups.ts";
 import { sortInboxThreadsByReturn, sortWorkingThreadsBySend } from "./threadInbox.ts";
 import { effectiveSnoozed } from "./threadSettled.ts";
 import {
@@ -65,7 +65,7 @@ export type OrderRow = Pick<
 > &
   // A group member's move is dated, so it does not drag members created before it.
   Partial<Pick<EnvironmentThreadShell, "activeOrderAt">> &
-  Partial<Pick<EnvironmentThreadShell, "group">>;
+  Partial<Pick<EnvironmentThreadShell, "group" | "captain">>;
 
 /**
  * The list keeps a group's members together at its first member's place, so
@@ -79,7 +79,10 @@ function resolveStep(
 ): { readonly movedId: string; readonly destination: ThreadMoveDestination } | null {
   if (typeof direction !== "string") return { movedId, destination: direction };
   if (index < 0) return null;
-  const groupAt = (at: number) => ordered[at]?.group?.id;
+  const groupAt = (at: number) => {
+    const row = ordered[at];
+    return row ? effectiveThreadGroup(row)?.id : undefined;
+  };
   const lead = (at: number) => {
     let start = at;
     while (groupAt(start) !== undefined && groupAt(start - 1) === groupAt(start)) start -= 1;
@@ -138,7 +141,7 @@ function savedOrder(row: OrderRow, section: PendingThreadOrder["section"]) {
   return {
     key: storedKey(row, section),
     anchor: section === "pinned" ? (row.pinnedAt ?? "") : (row.unsettledAt ?? row.createdAt),
-    group: row.group?.id ?? null,
+    group: effectiveThreadGroup(row)?.id ?? null,
   };
 }
 
@@ -346,13 +349,15 @@ export function threadArrangementPreviewTops(input: {
   readonly rowHeight: number;
 }) {
   const { sections, source, section, keys, headerHeight, rowHeight } = input;
-  const groupId = source.group?.id;
+  const groupId = effectiveThreadGroup(source)?.id;
   if (
     section !== "pinned" &&
     !sections.arrangeablePinned.some(
       (pin) =>
         pin === source ||
-        (section === "active" && groupId !== undefined && pin.group?.id === groupId),
+        (section === "active" &&
+          groupId !== undefined &&
+          effectiveThreadGroup(pin)?.id === groupId),
     )
   )
     return undefined;

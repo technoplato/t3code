@@ -2003,7 +2003,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   );
   const canTurnIntoProject = canTurnThreadIntoProject(thread);
   const groupMenuItems = useMemo<MenuAction[]>(() => {
-    if (props.canGroupThreads !== true) return [];
+    if (props.canGroupThreads !== true || thread.captain != null) return [];
     const joinable = (props.threadGroups ?? []).filter((group) => group.id !== thread.group?.id);
     const grouped = thread.group != null;
     // iOS menus hold three levels, so a grouped thread's moves and removal share one submenu.
@@ -2038,7 +2038,7 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           },
       ...(grouped ? [{ id: "group:remove", title: gt`Remove from group`, image: "minus" }] : []),
     ];
-  }, [gt, props.canGroupThreads, props.threadGroups, thread.group]);
+  }, [gt, props.canGroupThreads, props.threadGroups, thread.captain, thread.group]);
   const captain = captainMenuState(thread, props.captainModeEnabled === true);
   const listedCaptains = useAtomValue(environmentThreadShells.listedCaptainsAtom);
   const captainMove = useMemo(

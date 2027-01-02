@@ -712,8 +712,8 @@ const launchesThread = McpToolAccess.startsThreads(
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       // A retry leaves the thread's group to the user. One that raced the first call only
-      // shows as resumed.
-      if (caller !== undefined && !replaying && !result.resumed)
+      // shows as resumed. Captains stand outside launch groups.
+      if (caller !== undefined && !replaying && !result.resumed && thread.captain == null)
         yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
           SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
         );
@@ -756,12 +756,15 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             runId: launched.runId,
             link: launched.link ?? null,
           });
-        // A task or a workflow step there belongs to its run here, not to a group.
+        const launchAsCaptain =
+          input.captain === true || (input.captain !== false && input.captainKind !== undefined);
+        // A task, a workflow step, or a captain stands outside a launch group.
         if (
           caller === undefined ||
           Option.isNone(forwarding) ||
           input.delegatedFrom !== undefined ||
-          input.workflowRun !== undefined
+          input.workflowRun !== undefined ||
+          launchAsCaptain
         )
           return launched;
         // The machine there refuses while its Thread groups is off, and an older one has no such tool.

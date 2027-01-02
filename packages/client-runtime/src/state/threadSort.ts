@@ -328,18 +328,21 @@ export function sortPinnedThreadsByOrderKey<
   // Newest first, but a group's keyless members list oldest first at its oldest member's place.
   const groupTimes = new Map<string, number>();
   for (const thread of keyless) {
-    if (thread.group)
+    const groupId = effectiveGroupId(thread);
+    if (groupId !== undefined)
       groupTimes.set(
-        thread.group.id,
-        Math.min(groupTimes.get(thread.group.id) ?? Infinity, timestamps.get(thread)!),
+        groupId,
+        Math.min(groupTimes.get(groupId) ?? Infinity, timestamps.get(thread)!),
       );
   }
-  const placeOf = (thread: T) =>
-    thread.group ? groupTimes.get(thread.group.id)! : timestamps.get(thread)!;
+  const placeOf = (thread: T) => {
+    const groupId = effectiveGroupId(thread);
+    return groupId !== undefined ? groupTimes.get(groupId)! : timestamps.get(thread)!;
+  };
   keyless.sort(
     (left, right) =>
       placeOf(right) - placeOf(left) ||
-      (left.group?.id ?? "").localeCompare(right.group?.id ?? "") ||
+      (effectiveGroupId(left) ?? "").localeCompare(effectiveGroupId(right) ?? "") ||
       timestamps.get(left)! - timestamps.get(right)! ||
       identityTiebreak(left, right),
   );
@@ -352,7 +355,11 @@ interface GroupedOrderRow {
   readonly createdAt: string;
   readonly archivedAt?: string | null | undefined;
   readonly group?: { readonly id: string } | null | undefined;
+  readonly captain?: unknown;
 }
+
+const effectiveGroupId = (thread: Pick<GroupedOrderRow, "group" | "captain">) =>
+  thread.captain != null ? undefined : thread.group?.id;
 
 /**
  * Keys that hold each group at its first member's place. A member without its own key lists below
@@ -368,22 +375,24 @@ function groupMemberKeys<T extends GroupedOrderRow>(
   ownKeyAt: (thread: T) => number = () => -Infinity,
 ): Map<T, string | null> {
   const keys = new Map<T, string | null>();
-  if (!threads.some((thread) => thread.group)) return keys;
+  if (!threads.some((thread) => effectiveGroupId(thread) !== undefined)) return keys;
   const rowKey = (thread: T) => `${thread.environmentId ?? ""}:${thread.id}`;
   // A listed copy wins over its context copy: it can carry an unsaved group change.
   const rows = new Map<string, T>();
   if (context !== threads) {
     for (const thread of context) {
-      if (thread.group && thread.archivedAt == null) rows.set(rowKey(thread), thread);
+      if (effectiveGroupId(thread) !== undefined && thread.archivedAt == null)
+        rows.set(rowKey(thread), thread);
     }
   }
   for (const thread of threads) rows.set(rowKey(thread), thread);
   const groups = new Map<string, T[]>();
   for (const thread of rows.values()) {
-    if (!thread.group) continue;
-    const members = groups.get(thread.group.id);
+    const groupId = effectiveGroupId(thread);
+    if (groupId === undefined) continue;
+    const members = groups.get(groupId);
     if (members) members.push(thread);
-    else groups.set(thread.group.id, [thread]);
+    else groups.set(groupId, [thread]);
   }
   const listed = new Set(threads);
   const createdAtMs = new Map<T, number>();

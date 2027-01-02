@@ -15,13 +15,14 @@ const groupName = (title: string) =>
   graphemePrefix(title.replace(/[\p{Cc}\s]+/gu, " ").trim(), NAME_MAX_LENGTH).trim() ||
   "Thread group";
 
-/** False for a thread that thread lists show under another thread or run, so it shares no group. */
+/** False for a captain or a thread that thread lists show under another thread or run, so it shares no group. */
 export const canShareGroup = (
-  thread: Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom" | "workflowRun">,
+  thread: Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom" | "workflowRun" | "captain">,
 ) =>
   isListedThreadLineage(thread.lineage) &&
   thread.delegatedFrom == null &&
-  thread.workflowRun == null;
+  thread.workflowRun == null &&
+  thread.captain == null;
 
 /**
  * A new group for an ungrouped thread and the thread it just launched or forked, named after it.
@@ -29,7 +30,10 @@ export const canShareGroup = (
  * took out of a group never rejoins the threads it left there.
  */
 export const newGroupFor = (
-  thread: Pick<OrchestrationV2ThreadShell, "title" | "lineage" | "delegatedFrom" | "workflowRun">,
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    "title" | "lineage" | "delegatedFrom" | "workflowRun" | "captain"
+  >,
 ): ThreadGroup | undefined =>
   canShareGroup(thread)
     ? { id: NodeCrypto.randomUUID(), name: groupName(thread.title) }

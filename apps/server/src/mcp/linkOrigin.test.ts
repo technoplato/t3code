@@ -101,7 +101,12 @@ const makeTestLayer = () => {
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name: "link-origin" },
     ProviderAdapterRegistry.layerFromAdapters([adapter]),
-    { databaseLayer: layerDatabase, runEffectWorker: false, threadGroupsEnabled: true },
+    {
+      databaseLayer: layerDatabase,
+      runEffectWorker: false,
+      threadGroupsEnabled: true,
+      settings: { captainModeEnabled: true },
+    },
   );
   const layerOrchestration = ThreadManagement.layer.pipe(
     Layer.provideMerge(CommandReceiptStore.layer.pipe(Layer.provide(layerDatabase))),
@@ -740,6 +745,72 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       // Off again: the threads keep their group, and no result shows it.
       assert.isFalse("group" in (yield* listed(agent(false))));
       assert.deepEqual(yield* groupOf(parent), shared);
+
+      // A captain launching a child skips auto-grouping for both parent and child.
+      const captainParent = ThreadId.make("thread:captain-parent");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:captain-parent"),
+        threadId: captainParent,
+        projectId,
+        title: "captain of captains",
+        captain: true,
+        captainKind: "chief",
+        modelSelection: { instanceId, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("start:captain-parent"),
+        threadId: captainParent,
+        messageId: MessageId.make("message:captain-parent"),
+        text: "Launch project captain.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const captainScope: McpInvocationContext.McpInvocationScope = {
+        ...agent(true),
+        requestNamespace: "session:captain-parent",
+        thread: {
+          threadId: captainParent,
+          providerSessionId: "session-captain",
+          providerInstanceId: instanceId,
+        },
+      };
+      const childFromCaptain = yield* launch(captainScope, "captain records");
+      assert.equal(yield* groupOf(captainParent), null);
+      assert.equal(yield* groupOf(childFromCaptain), null);
+
+      // A non-captain launching a captain child leaves both ungrouped (and undoes any minted group).
+      const captainChild = ThreadId.make("thread:captain-child");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create:captain-child"),
+        threadId: captainChild,
+        projectId,
+        title: "captain sonsay",
+        captain: true,
+        modelSelection: { instanceId, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* setGroup(parent, null);
+      yield* SpawnGroup.groupSpawnedThread(agent(true), threads, parent, (group) =>
+        SpawnGroup.joinSpawnGroup(threads, captainChild, group),
+      );
+      assert.equal(yield* groupOf(parent), null);
+      assert.equal(yield* groupOf(captainChild), null);
     }),
   );
 

@@ -1,7 +1,7 @@
 import { resolveSidebarRowLayout, type SidebarRowLayout } from "../threadRowLayout.ts";
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedProjectRef } from "@t3tools/contracts/environment";
-import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import type { ThreadCaptain, ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { ProjectIconColor } from "@t3tools/contracts/project";
 import { foldSearchText } from "@t3tools/shared/path";
 import {
@@ -13,12 +13,22 @@ import {
 import type { EnvironmentThreadShell } from "./models.ts";
 import type { ThreadListSection } from "./threadList.ts";
 
-type Grouped = { readonly group?: ThreadGroup | null | undefined };
+type Grouped = {
+  readonly group?: ThreadGroup | null | undefined;
+  readonly captain?: ThreadCaptain | null | undefined;
+};
+
+/** Captains stand at top level, never nested inside a thread group. */
+export function effectiveThreadGroup(thread: Grouped): ThreadGroup | null {
+  return thread.captain != null ? null : (thread.group ?? null);
+}
 
 export function threadGroupIcons(threads: readonly Listed[]) {
   const icons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
-  for (const { group, archivedAt } of threads) {
-    if (archivedAt === null && group?.icon && !icons.has(group.id)) icons.set(group.id, group.icon);
+  for (const thread of threads) {
+    const group = effectiveThreadGroup(thread);
+    if (thread.archivedAt === null && group?.icon && !icons.has(group.id))
+      icons.set(group.id, group.icon);
   }
   return icons;
 }
@@ -26,10 +36,11 @@ export function threadGroupIcons(threads: readonly Listed[]) {
 export function threadGroups<T extends Grouped>(threads: readonly T[]) {
   const groups = new Map<string, T[]>();
   for (const thread of threads) {
-    if (!thread.group) continue;
-    const members = groups.get(thread.group.id);
+    const group = effectiveThreadGroup(thread);
+    if (!group) continue;
+    const members = groups.get(group.id);
     if (members) members.push(thread);
-    else groups.set(thread.group.id, [thread]);
+    else groups.set(group.id, [thread]);
   }
   return groups;
 }
@@ -44,28 +55,35 @@ export function adjacentGroupMembers<T extends Grouped>(
   const groups = threadGroups(threads);
   if (groups.size === 0) return threads;
   if (groupsFirst)
-    return [...groups.values()].flat().concat(threads.filter((thread) => !thread.group));
+    return [...groups.values()]
+      .flat()
+      .concat(threads.filter((thread) => !effectiveThreadGroup(thread)));
   const result: T[] = [];
   for (const thread of threads) {
-    if (!thread.group) result.push(thread);
+    const group = effectiveThreadGroup(thread);
+    if (!group) result.push(thread);
     else {
-      const members = groups.get(thread.group.id);
+      const members = groups.get(group.id);
       if (members) result.push(...members);
-      groups.delete(thread.group.id);
+      groups.delete(group.id);
     }
   }
   return result;
 }
 
 // A pinned member keeps the whole group in Pinned. Snoozed and settled members are not passed in:
-// those decisions stay per thread.
+// those decisions stay per thread. Captains stand at top level and never pull non-captains into Pinned.
 export function placePinnedGroups<T extends Grouped>(pinned: T[], active: T[]) {
   const pinnedGroups = new Set<string>();
-  for (const thread of pinned) if (thread.group) pinnedGroups.add(thread.group.id);
+  for (const thread of pinned) {
+    const group = effectiveThreadGroup(thread);
+    if (group) pinnedGroups.add(group.id);
+  }
   if (pinnedGroups.size === 0) return;
   const stay: T[] = [];
   for (const thread of active.splice(0)) {
-    (thread.group && pinnedGroups.has(thread.group.id) ? pinned : stay).push(thread);
+    const group = effectiveThreadGroup(thread);
+    (group && pinnedGroups.has(group.id) ? pinned : stay).push(thread);
   }
   active.push(...stay);
 }
@@ -348,7 +366,9 @@ export function threadGroupEditTargets<T extends Listed>(
   threads: readonly T[],
   groupId: string,
 ): T[] {
-  return threads.filter((thread) => thread.group?.id === groupId && thread.archivedAt === null);
+  return threads.filter(
+    (thread) => effectiveThreadGroup(thread)?.id === groupId && thread.archivedAt === null,
+  );
 }
 
 /** A typed group name the contract accepts, or null when nothing is left. */
@@ -432,9 +452,10 @@ export function threadGroupDestinations(input: {
 export function currentThreadGroup(group: ThreadGroup, threads: readonly Grouped[]): ThreadGroup {
   let copy: ThreadGroup | undefined;
   for (const thread of threads) {
-    if (thread.group?.id !== group.id) continue;
-    if (thread.group.icon) return thread.group;
-    copy ??= thread.group;
+    const candidate = effectiveThreadGroup(thread);
+    if (candidate?.id !== group.id) continue;
+    if (candidate.icon) return candidate;
+    copy ??= candidate;
   }
   return copy ?? group;
 }
@@ -450,6 +471,7 @@ export function createThreadGroupDestinationsCache() {
   return (input: {
     readonly threads: ReadonlyArray<{
       readonly group?: ThreadGroup | null | undefined;
+      readonly captain?: ThreadCaptain | null | undefined;
       readonly archivedAt: string | null;
       readonly environmentId: EnvironmentId;
       readonly projectId: ProjectId;

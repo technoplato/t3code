@@ -15,16 +15,26 @@ type Threads = ThreadManagement.ThreadManagementService["Service"];
 
 /**
  * Puts a thread this machine just created in `group`. The command id is the thread's, so it joins
- * a launch group once, and never again after the user moves it.
+ * a launch group once, and never again after the user moves it. Fails if the child cannot share a
+ * group (e.g. a captain), so an ungrouped parent undoes any group it just minted.
  */
-export const joinSpawnGroup = (threads: Threads, threadId: ThreadId, group: ThreadGroup) =>
-  threads.dispatch({
+export const joinSpawnGroup = Effect.fn("SpawnGroup.joinSpawnGroup")(function* (
+  threads: Threads,
+  threadId: ThreadId,
+  group: ThreadGroup,
+) {
+  const child = yield* threads.getThreadShell(threadId);
+  if (child === null || !canShareGroup(child)) {
+    return yield* Effect.fail("spawn-group-ineligible-child" as const);
+  }
+  return yield* threads.dispatch({
     type: "thread.group.set",
     commandId: CommandId.make(`spawn-group:child:${threadId}`),
     threadId,
     group,
     expectedGroup: null,
   });
+});
 
 /**
  * The launches in flight for one parent. A launch enters before it reads the parent, so one that
