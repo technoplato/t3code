@@ -208,6 +208,7 @@ export function SentMessageTimelineRow({
             previewMarkdownFences
             cwd={ctx.markdownCwd}
             threadRef={ctx.threadRef ?? undefined}
+            speechOffsets={ctx.readAloudEnabled}
             lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
             skills={ctx.skills}
             headingLevelOffset={MESSAGE_HEADING_LEVEL}
