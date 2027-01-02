@@ -111,7 +111,8 @@ import {
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
-import { threadEnvironment } from "../../state/threads";
+import { foldableCaptainAtom, threadEnvironment } from "../../state/threads";
+import { NO_FOLDABLE_CAPTAIN_ATOM } from "@t3tools/client-runtime/state/captain";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { serverEnvironment } from "../../state/server";
 import { useWorkspaceEnvironments } from "../../state/workspace";
@@ -367,6 +368,10 @@ export function CommandPalette(props: {
   const threads = usePaletteThreadShells();
   const activeThreadRef = parseActiveThreadPath(props.pathname);
   const activeThread = useQuietThreadShell(activeThreadRef);
+  const canFoldCaptain = useAtomValue(
+    activeThreadRef ? foldableCaptainAtom(activeThreadRef) : NO_FOLDABLE_CAPTAIN_ATOM,
+    (captain) => captain !== null,
+  );
   const registeredCommands = useSyncExternalStore(
     subscribeToHardwareKeyboardCommandRegistrations,
     getRegisteredHardwareKeyboardCommands,
@@ -886,6 +891,16 @@ export function CommandPalette(props: {
         run: () => runCommand("toggleFullscreenComposer"),
       });
     }
+    if (canFoldCaptain) {
+      actions.push({
+        key: "toggleCaptainThreads",
+        kind: "action",
+        icon: "person.2",
+        title: gt`Toggle live threads on the captain card`,
+        searchTerms: ["captain", "live threads", "fold", "unfold", "expand", "collapse", "list"],
+        run: () => runCommand("toggleCaptainThreads"),
+      });
+    }
     if (activeThread === null) {
       actions.push(...globalReadAloudActionItems);
     }
@@ -1099,6 +1114,7 @@ export function CommandPalette(props: {
     selectTab,
     activeThread,
     activeThreadRef,
+    canFoldCaptain,
     boringSidebarEnabled,
     currentThreadActionItems,
     globalReadAloudActionItems,

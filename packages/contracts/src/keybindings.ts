@@ -116,6 +116,7 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "composer.previousWorktree",
   "composer.branch",
   "composer.toggleFullscreen",
+  "captain.toggleThreads",
   "chat.new",
   "chat.newLocal",
   "chat.newWithoutProject",

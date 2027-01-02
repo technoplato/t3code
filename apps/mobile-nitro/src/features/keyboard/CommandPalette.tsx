@@ -109,6 +109,7 @@ import {
   openNewChatWithDraft,
   openTabDetail,
 } from "../../navigation/rootNavigation.ts";
+import { useCanFoldCaptain } from "../../state/captainFold.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { beginNewChat, newChatDraftAtom, selectNewChatProject } from "../../state/newChat.ts";
 import { readNewThreadProject } from "../../state/newThreadProject.ts";
@@ -206,6 +207,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   toggleSidebar: "sidebar.left",
   toggleInspector: "sidebar.right",
   toggleFullscreenComposer: "arrow.up.left.and.arrow.down.right",
+  toggleCaptainThreads: "person.2",
   previousMessage: "chevron.up",
   nextMessage: "chevron.down",
   jumpToLastRead: "bookmark.fill",
@@ -481,6 +483,7 @@ function OpenCommandPaletteContent() {
   }, []);
 
   const activeThreadRef: ScopedThreadRef | null = activeRoute.threadRef;
+  const canFoldCaptain = useCanFoldCaptain(activeThreadRef);
   const registeredCommands = useSyncExternalStore(
     subscribeToHardwareKeyboardCommandRegistrations,
     getRegisteredHardwareKeyboardCommands,
@@ -952,6 +955,16 @@ function OpenCommandPaletteContent() {
       });
     }
 
+    if (canFoldCaptain) {
+      actions.push({
+        key: "toggleCaptainThreads",
+        kind: "action",
+        title: m(msg("Toggle live threads on the captain card")),
+        searchTerms: ["captain", "live threads", "fold", "unfold", "expand", "collapse", "list"],
+        run: () => runCommand("toggleCaptainThreads"),
+      });
+    }
+
     const latestReply = selectSpeakableReplies(activeThreadProjection?.projection ?? null).latest;
     const readAloudDescriptors = buildReadAloudPaletteActions(
       {
@@ -1196,6 +1209,7 @@ function OpenCommandPaletteContent() {
     activeThreadProjection,
     activeThreadRef,
     boringSidebarEnabled,
+    canFoldCaptain,
     canMoveWorkspace,
     draft?.environmentId,
     draft?.projectId,

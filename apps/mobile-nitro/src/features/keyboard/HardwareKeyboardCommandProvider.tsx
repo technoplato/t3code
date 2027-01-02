@@ -30,6 +30,7 @@ import {
 } from "../../navigation/rootNavigation.ts";
 import { subscribeTabSplitLayout } from "../../navigation/splitView.ts";
 import { environmentPresentations } from "../../state/environments.ts";
+import { toggleOpenCaptain, useCanFoldCaptain } from "../../state/captainFold.ts";
 import { beginNewChat } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
@@ -76,6 +77,7 @@ export function HardwareKeyboardCommandProvider() {
     getRegisteredHardwareKeyboardCommands,
     getRegisteredHardwareKeyboardCommands,
   );
+  const canFoldCaptain = useCanFoldCaptain(activeThreadRef);
   const splitControlsKey = useSyncExternalStore(
     subscribeTabSplitLayout,
     () => `${canToggleActiveSidebar() ? 1 : 0}:${canToggleActiveInspector() ? 1 : 0}`,
@@ -152,6 +154,7 @@ export function HardwareKeyboardCommandProvider() {
     const [canToggleSidebarFlag, canToggleInspectorFlag] = splitControlsKey.split(":");
     if (canToggleSidebarFlag === "1") commands.add("toggleSidebar");
     if (canToggleInspectorFlag === "1") commands.add("toggleInspector");
+    if (canFoldCaptain) commands.add("toggleCaptainThreads");
     if (activeThreadRef !== null) {
       commands.add("agents");
       commands.add("files");
@@ -163,6 +166,7 @@ export function HardwareKeyboardCommandProvider() {
   }, [
     activeRoute.name,
     activeThreadRef,
+    canFoldCaptain,
     captainCommands,
     paletteOpen,
     registeredCommands,
@@ -247,6 +251,10 @@ export function HardwareKeyboardCommandProvider() {
       }
 
       if (activeThreadRef === null) return;
+      if (command === "toggleCaptainThreads") {
+        toggleOpenCaptain(activeThreadRef);
+        return;
+      }
       if (command === "agents" && activeRoute.name !== "ThreadAgents") {
         openTabDetail("Chats", "ThreadAgents", activeThreadRef);
       } else if (command === "files" && activeRoute.name !== "ThreadFiles") {

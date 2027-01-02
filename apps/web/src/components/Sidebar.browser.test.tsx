@@ -27,6 +27,7 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { useState } from "react";
@@ -49,6 +50,7 @@ import {
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
+import { environmentThreadShells } from "../state/threads";
 import { useEnvironmentIdentities } from "../state/environments";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
@@ -1802,6 +1804,104 @@ describe("sidebar thread card layout", () => {
     expect(badge).not.toBeNull();
     expect(badge?.textContent).toBe("4");
     expect(withoutBadgeRow.querySelector('[role="img"][aria-label*="subagent"]')).toBeNull();
+  });
+});
+
+describe("sidebar captain card", () => {
+  it("lists the live threads, opens them, and folds", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    window.localStorage.removeItem("t3code:sidebar:collapsed-groups");
+    stack.defer(() => window.localStorage.removeItem("t3code:sidebar:collapsed-groups"));
+
+    const proj = project("t3code");
+    const captain = makeThreadFixture({
+      environmentId: proj.environmentId,
+      id: ThreadId.make("captain"),
+      projectId: proj.id,
+      title: "Release captain",
+      captain: {
+        promotedAt: "2026-01-01T00:00:00.000Z",
+        status: "Fixes pushed for the login bug, now waiting on CI to pass",
+      },
+    });
+    const child = (id: string, state: "working" | "failed" | "idle") => ({
+      environmentId: proj.environmentId,
+      threadId: ThreadId.make(id),
+      title: id,
+      state,
+      requestKind: null,
+      place: "own" as const,
+    });
+    const captainThreads = vi
+      .spyOn(environmentThreadShells, "captainThreadsAtom")
+      .mockReturnValue(
+        Atom.make([
+          child("Login fix", "working"),
+          child("Docs", "idle"),
+          child("Changelog", "working"),
+          child("Smoke test", "working"),
+          child("Old build", "failed"),
+        ]),
+      );
+    stack.defer(() => captainThreads.mockRestore());
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([captain]);
+    vi.mocked(useServerConfigEnvironmentIds).mockReturnValue(new Set([proj.environmentId]));
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+      { router: "/" },
+    );
+    const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+
+    const lines = () =>
+      [...screen.container.querySelectorAll('[data-testid="captain-thread-lines"] button')].map(
+        (line) => line.textContent,
+      );
+    await expect
+      .poll(lines)
+      .toEqual(["Login fixWorking", "ChangelogWorking", "Smoke testWorking", "+1 more"]);
+    const row = screen.container.querySelector<HTMLElement>('[data-thread-item$="captain"]')!;
+    // The list places rows it has not painted by this hint.
+    const hint = Number.parseFloat(row.style.containIntrinsicSize.replace("auto ", "")) * 16;
+    const openHeight = row.getBoundingClientRect().height;
+    expect(openHeight).toBe(hint + 4);
+
+    await userEvent.click(screen.getByRole("button", { name: /^Changelog\s*Working$/ }));
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(navigate).toHaveBeenCalledWith(
+      expect.objectContaining({ params: expect.objectContaining({ threadId: "Changelog" }) }),
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Hide live threads" }));
+    await expect.poll(lines).toEqual([]);
+    await expect
+      .element(screen.getByRole("button", { name: "Show live threads" }))
+      .toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByRole("button", { name: "5 threads" })).toBeVisible();
+    expect(row.getBoundingClientRect().height).toBeLessThan(openHeight);
+    expect(window.localStorage.getItem("t3code:sidebar:collapsed-groups")).toContain("captain:");
   });
 });
 

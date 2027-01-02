@@ -122,6 +122,12 @@ public final class T3KeyboardCommandsView: ExpoView {
         modifiers: [.command, .alternate],
         title: "Toggle Full-Screen Composer"
       ),
+      enabledCommand(
+        "toggleCaptainThreads",
+        input: "f",
+        modifiers: [.command, .alternate],
+        title: "Toggle Live Threads on Captain Card"
+      ),
       enabledCommands.contains("paletteDismiss")
         ? nil
         : enabledCommand(

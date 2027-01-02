@@ -25,6 +25,7 @@ export type HardwareKeyboardCommand =
   | "toggleSidebar"
   | "toggleInspector"
   | "toggleFullscreenComposer"
+  | "toggleCaptainThreads"
   | "exitFullscreenComposer"
   | "cycleHost"
   | "previousMessage"

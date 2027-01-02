@@ -59,6 +59,7 @@ import {
   useThreadListOnScreen,
 } from "../../state/threads";
 import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
+import { threadListItemType } from "./threadListItemType";
 import { useThreadListNow } from "./use-thread-list-now";
 import { usePendingThreadOrder } from "../../state/thread-order";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
@@ -964,9 +965,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 estimatedItemSize={64}
                 maintainVisibleContentPosition={maintainVisibleContentPosition}
                 extraData={listExtraData}
-                getItemType={(item) =>
-                  item.type === "list-thread" ? `list-thread:${item.item.variant}` : item.type
-                }
+                getItemType={threadListItemType}
                 itemsAreEqual={sidebarItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
@@ -1034,9 +1033,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 estimatedItemSize={64}
                 maintainVisibleContentPosition={maintainVisibleContentPosition}
                 extraData={listExtraData}
-                getItemType={(item) =>
-                  item.type === "list-thread" ? `list-thread:${item.item.variant}` : item.type
-                }
+                getItemType={threadListItemType}
                 itemsAreEqual={sidebarItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}

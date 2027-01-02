@@ -99,6 +99,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import { type SideThreadOpenIntent, sideThreadKindOf } from "@t3tools/client-runtime/side-thread";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
 import type { useLocalDispatchState } from "./useLocalDispatchState";
+import { toggleOpenCaptain } from "../sidebar/collapsedGroups";
 const RELATED_THREAD_SHELL_WAIT_MS = 1_000;
 
 function actionErrorMessage(error: unknown, m: M): string {
@@ -834,6 +835,13 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
             : messages(msg("Failed to pin thread")),
         ),
       );
+    },
+    "captain.toggleThreads": ({ event }) => {
+      if (eventDocument(event).querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null)
+        return false;
+      if (activeThreadRef === null) return false;
+      if (event.repeat) return;
+      return toggleOpenCaptain(activeThreadRef) ? undefined : false;
     },
     // In the main window it opens the thread's own window; in that window it is the way back.
     "thread.popout": ({ event }) => {
