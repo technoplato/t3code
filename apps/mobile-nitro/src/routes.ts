@@ -340,8 +340,17 @@ export type SettingsRoutes = {
   /** One client, by its row's key; `everywhere` shows it past the Settings filter. */
   AccessClient: { readonly clientKey: string; readonly everywhere?: boolean };
   PairingLink: { readonly environmentId: EnvironmentId };
-  /** `pairingUrl` (from a pairing link) fills in the address and code. */
-  AddEnvironment: { readonly pairingUrl?: string; readonly mode?: "direct" } | undefined;
+  /**
+   * `pairingUrl` (from a pairing link) fills in the address and code.
+   * `routeFor` targets an already-saved environment for "Add route" (in-app navigation only, never links).
+   */
+  AddEnvironment:
+    | {
+        readonly pairingUrl?: string;
+        readonly mode?: "direct";
+        readonly routeFor?: EnvironmentId;
+      }
+    | undefined;
   Notifications: undefined;
   UnreadNotifications: undefined;
   General: undefined;

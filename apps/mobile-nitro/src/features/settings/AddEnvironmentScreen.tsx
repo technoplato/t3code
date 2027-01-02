@@ -1,6 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { hasRelayRoute } from "@t3tools/client-runtime/connection";
+import {
+  addExistingEnvironmentRoutePrompt,
+  existingEnvironmentFromError,
+  hasRelayRoute,
+} from "@t3tools/client-runtime/connection";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import { msg } from "gt-i18n";
 import { useEffect, useRef, useState } from "react";
@@ -12,7 +18,11 @@ import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import { t3Platform } from "../../platform/native.ts";
 import type { SettingsRoutes } from "../../routes.ts";
 import { cloudAccountAtom, cloudAccountLoadedAtom } from "../../state/cloud.ts";
-import { connectPairingUrl, environmentPresentations } from "../../state/environments.ts";
+import {
+  connectExpectedPairingUrl,
+  connectPairingUrl,
+  environmentPresentations,
+} from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
@@ -35,7 +45,9 @@ const SCAN_RETICLE_RADIUS = 28;
 
 function firstError(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
-  return error instanceof Error ? error.message : String(error);
+  return (
+    errorDisplayMessage(error, mNow) ?? (error instanceof Error ? error.message : String(error))
+  );
 }
 
 export function AddEnvironmentScreen() {
@@ -51,18 +63,22 @@ export function AddEnvironmentScreen() {
   }, []);
   // A pairing link (`t3nitro://connections/new?pairingUrl=…`) fills the form; it never connects.
   const params = useRoute().params as SettingsRoutes["AddEnvironment"];
+  const routeFor = params?.routeFor;
   const linkedPairingUrl = params?.pairingUrl ?? "";
-  const [prefilledFrom, setPrefilledFrom] = useState(linkedPairingUrl);
+  const [appliedParams, setAppliedParams] = useState(params);
   const [host, setHost] = useState(() => parsePairingUrl(linkedPairingUrl).host);
   const [code, setCode] = useState(() => parsePairingUrl(linkedPairingUrl).code);
-  // Remounts the uncontrolled fields when a scan or a pasted link fills them.
+  // Remounts the uncontrolled fields when a scan or a pasted/replaced link fills them.
   const [fieldsKey, setFieldsKey] = useState(0);
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cameraGranted, setCameraGranted] = useState(() => cameraPermission() === "granted");
   const signedIn = useAtomValue(cloudAccountAtom) !== null;
   const loaded = useAtomValue(cloudAccountLoadedAtom);
-  const showSignIn = !signedIn && params?.mode !== "direct";
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const routeTargetLabel =
+    routeFor !== undefined ? (presentations.get(routeFor)?.entry.target.label ?? null) : null;
+  const showSignIn = !signedIn && params?.mode !== "direct" && routeFor === undefined;
   const signInFirst = showSignIn && !linkedPairingUrl;
   // Wait for a tap when sign-in comes first, and park the camera after a good scan.
   const [scannerPaused, setScannerPaused] = useState(signInFirst);
@@ -73,13 +89,12 @@ export function AddEnvironmentScreen() {
     setCode(next.code);
     setFieldsKey((key) => key + 1);
   };
-  // A second link over the open form replaces its params; refill from it.
-  if (linkedPairingUrl !== prefilledFrom) {
-    setPrefilledFrom(linkedPairingUrl);
-    if (linkedPairingUrl !== "") {
-      fill(parsePairingUrl(linkedPairingUrl));
-      setError(null);
-    }
+  // A pairing link over the open form replaces its params; refill or clear the form to match.
+  if (params !== appliedParams) {
+    setAppliedParams(params);
+    fill(parsePairingUrl(linkedPairingUrl));
+    setError(null);
+    setScannerPaused(signInFirst);
   }
 
   const onHostChange = (value: string) => {
@@ -123,23 +138,53 @@ export function AddEnvironmentScreen() {
     }
   };
 
-  const submit = () => {
-    if (connectDisabled) return;
+  const submitPairing = (pairingUrl: string, targetEnvironmentId: EnvironmentId | undefined) => {
     dismissKeyboard();
     setConnecting(true);
     setError(null);
-    void runAtomCommand(appAtomRegistry, connectPairingUrl, buildPairingUrl(host, code)).then(
-      (result) => {
-        if (!mountedRef.current) return;
-        setConnecting(false);
-        if (result._tag !== "Success") {
-          setError(firstError(result.cause));
-          return;
+    const command =
+      targetEnvironmentId !== undefined
+        ? runAtomCommand(appAtomRegistry, connectExpectedPairingUrl, {
+            pairingUrl,
+            expectedEnvironmentId: targetEnvironmentId,
+          })
+        : runAtomCommand(appAtomRegistry, connectPairingUrl, pairingUrl);
+    void command.then((result) => {
+      if (!mountedRef.current) return;
+      setConnecting(false);
+      if (result._tag !== "Success") {
+        if (targetEnvironmentId === undefined) {
+          const existing = existingEnvironmentFromError(Cause.squash(result.cause));
+          if (existing !== null) {
+            const prompt = addExistingEnvironmentRoutePrompt(
+              { host: pairingUrl, label: existing.label },
+              mNow,
+            );
+            void showAlert(prompt.title, prompt.description, [
+              { title: mNow(msg("Cancel")), style: "cancel" },
+              { title: prompt.confirmLabel },
+            ]).then((choice) => {
+              if (!mountedRef.current) return;
+              if (choice === 1) {
+                submitPairing(pairingUrl, existing.environmentId);
+                return;
+              }
+              setError(firstError(result.cause));
+            });
+            return;
+          }
         }
-        if (!navigation.isFocused()) return;
-        navigation.goBack();
-      },
-    );
+        setError(firstError(result.cause));
+        return;
+      }
+      if (!navigation.isFocused()) return;
+      navigation.goBack();
+    });
+  };
+
+  const submit = () => {
+    if (connectDisabled) return;
+    submitPairing(buildPairingUrl(host, code), routeFor);
   };
 
   const cameraActive = cameraGranted && !scannerPaused;
@@ -173,13 +218,23 @@ export function AddEnvironmentScreen() {
     <View layout={{ flex: 1 }}>
       <NavigationBar
         itemStyle="standard"
+        title={
+          routeFor !== undefined
+            ? {
+                text: m(msg("Add route")),
+                ...(routeTargetLabel === null ? {} : { subtitle: routeTargetLabel }),
+              }
+            : { text: m(msg("Add Environment")) }
+        }
         actions={{
           items: [
             {
               id: "add",
               title: connecting
                 ? m(msg({ context: "connection status" })`Connecting`)
-                : m(msg("Add environment")),
+                : routeFor !== undefined
+                  ? m(msg("Add route"))
+                  : m(msg("Add environment")),
               systemImage: "checkmark",
             },
           ],
@@ -300,15 +355,21 @@ export function AddEnvironmentScreen() {
             layout={{ paddingLeft: 16, paddingRight: 16 }}
           >
             {error ??
-              m(
-                msg(
-                  "For machines on your local network or tailnet. The machine keeps its own provider credentials.",
-                ),
-              )}
+              (routeTargetLabel !== null
+                ? m(
+                    msg`Create a pairing code on ${{ environment: routeTargetLabel }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`,
+                  )
+                : m(
+                    msg(
+                      "For machines on your local network or tailnet. The machine keeps its own provider credentials.",
+                    ),
+                  ))}
           </Text>
         </View>
 
-        {signedIn ? <T3ConnectSection key="connect" /> : null}
+        {signedIn && params?.mode !== "direct" && routeFor === undefined ? (
+          <T3ConnectSection key="connect" />
+        ) : null}
         {!signInFirst ? signIn : null}
       </ScrollPage>
     </View>

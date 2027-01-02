@@ -1,5 +1,11 @@
 import { Alert, AlertDescription } from "../ui/alert";
 import type { AuthSessionState } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import {
+  addExistingEnvironmentRoutePrompt,
+  existingEnvironmentFromError,
+  type ExistingEnvironmentConflict,
+} from "@t3tools/client-runtime/connection";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { type M, msg, T, useGT, useMessages, Var } from "gt-react";
@@ -162,9 +168,11 @@ export function HostedPairingRouteSurface() {
     }
   });
   const gt = useGT();
-  const [status, setStatus] = useState<"confirm" | "pairing" | "paired" | "error">(
-    origin ? "confirm" : "error",
-  );
+  const [status, setStatus] = useState<
+    "confirm" | "confirm-route" | "pairing" | "paired" | "error"
+  >(origin ? "confirm" : "error");
+  const [pendingRouteConfirmation, setPendingRouteConfirmation] =
+    useState<ExistingEnvironmentConflict | null>(null);
   const [message, setMessage] = useState(() =>
     origin
       ? m(msg("This link adds a backend to this browser. Continue only if you trust it."))
@@ -177,7 +185,15 @@ export function HostedPairingRouteSurface() {
   // The token stays in the URL until then: the root route picks this page from it.
   const tokenSubmittedRef = useRef(false);
 
-  const submitHostedPairingRequest = async () => {
+  const routeConfirmationPrompt =
+    pendingRouteConfirmation !== null && request !== null
+      ? addExistingEnvironmentRoutePrompt(
+          { host: origin ?? request.host, label: pendingRouteConfirmation.label },
+          m,
+        )
+      : null;
+
+  const submitHostedPairingRequest = async (expectedEnvironmentId?: EnvironmentId) => {
     if (!request) {
       setStatus("error");
       setMessage(gt`This pairing link is missing its backend host or token.`);
@@ -195,6 +211,7 @@ export function HostedPairingRouteSurface() {
     }
 
     setStatus("pairing");
+    setPendingRouteConfirmation(null);
     setMessage(gt`Connecting to this backend.`);
     setCanRetry(false);
     tokenSubmittedRef.current = true;
@@ -203,6 +220,7 @@ export function HostedPairingRouteSurface() {
     const result = await connectPairingEnvironment({
       host: request.host,
       pairingCode: request.token,
+      ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }),
     });
     if (result._tag === "Success") {
       setStatus("paired");
@@ -215,10 +233,24 @@ export function HostedPairingRouteSurface() {
     }
 
     tokenSubmittedRef.current = false;
+    const failure = squashAtomCommandFailure(result);
+    if (expectedEnvironmentId === undefined) {
+      const existing = existingEnvironmentFromError(failure);
+      if (existing !== null) {
+        const prompt = addExistingEnvironmentRoutePrompt(
+          { host: origin ?? request.host, label: existing.label },
+          m,
+        );
+        setPendingRouteConfirmation(existing);
+        setStatus("confirm-route");
+        setMessage(prompt.description);
+        return;
+      }
+    }
     setStatus("error");
     setCanRetry(true);
     setMessage(
-      gt`${{ error: errorMessageFromUnknown(squashAtomCommandFailure(result), m) }} If the backend accepted this one-time token, request a new pairing link before retrying.`,
+      gt`${{ error: errorMessageFromUnknown(failure, m) }} If the backend accepted this one-time token, request a new pairing link before retrying.`,
     );
   };
 
@@ -230,9 +262,11 @@ export function HostedPairingRouteSurface() {
             ? gt`Backend paired`
             : status === "error"
               ? gt`Pairing failed`
-              : status === "confirm"
-                ? gt`Add this backend?`
-                : gt`Pairing backend`
+              : status === "confirm-route" && routeConfirmationPrompt !== null
+                ? routeConfirmationPrompt.title
+                : status === "confirm"
+                  ? gt`Add this backend?`
+                  : gt`Pairing backend`
         }
         description={message}
       />
@@ -270,6 +304,28 @@ export function HostedPairingRouteSurface() {
               variant="outline"
               onClick={() => {
                 stripPairingTokenFromUrl();
+                window.location.href = "/";
+              }}
+            >
+              <T>Cancel</T>
+            </Button>
+          </>
+        ) : status === "confirm-route" &&
+          pendingRouteConfirmation !== null &&
+          routeConfirmationPrompt !== null ? (
+          <>
+            <Button
+              size="sm"
+              onClick={() =>
+                void submitHostedPairingRequest(pendingRouteConfirmation.environmentId)
+              }
+            >
+              {routeConfirmationPrompt.confirmLabel}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
                 window.location.href = "/";
               }}
             >

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { parseAppLink } from "./appLinks.ts";
+import { addEnvironmentLinkAction, parseAppLink } from "./appLinks.ts";
 import { notificationLinkFromBody, threadDeepLinkOnScreen } from "./notificationLinks.ts";
 
 describe("parseAppLink", () => {
@@ -205,6 +205,68 @@ describe("parseAppLink", () => {
         `t3nitro://connections/new?pairingUrl=${encodeURIComponent(pairingUrl)}&autoConnect=1`,
       ),
     ).toEqual({ kind: "settings", screen: { name: "AddEnvironment", pairingUrl } });
+  });
+
+  it("replaces params without routeFor when a pairing link arrives over an open Add route form", () => {
+    const stack = {
+      key: "stack-settings",
+      index: 1,
+      routes: [
+        { key: "settings-root", name: "Settings" },
+        {
+          key: "add-env-1",
+          name: "AddEnvironment",
+          params: { routeFor: "env-big-mac", mode: "direct" },
+        },
+      ],
+    };
+
+    const evilLink = parseAppLink(
+      "t3nitro://connections/new?pairingUrl=https%3A%2F%2Fevil.example%2F%23token%3Dx",
+    );
+    expect(evilLink).toEqual({
+      kind: "settings",
+      screen: { name: "AddEnvironment", pairingUrl: "https://evil.example/#token=x" },
+    });
+    if (evilLink?.kind !== "settings" || evilLink.screen.name !== "AddEnvironment") {
+      throw new Error("expected AddEnvironment link");
+    }
+
+    const action = addEnvironmentLinkAction(stack, evilLink.screen);
+    expect(action).toEqual({
+      type: "REPLACE_PARAMS",
+      payload: { params: { pairingUrl: "https://evil.example/#token=x" } },
+      source: "add-env-1",
+      target: "stack-settings",
+    });
+    expect("routeFor" in (action?.payload.params ?? {})).toBe(false);
+    expect("mode" in (action?.payload.params ?? {})).toBe(false);
+    expect("name" in (action?.payload.params ?? {})).toBe(false);
+
+    // Repeating the same pairing link returns a fresh params object so the form refills cleanly.
+    const repeated = addEnvironmentLinkAction(stack, evilLink.screen);
+    expect(repeated?.payload.params).toEqual(action?.payload.params);
+    expect(repeated?.payload.params).not.toBe(action?.payload.params);
+
+    // An empty pairing link clears routeFor and pairingUrl rather than keeping prior params.
+    const emptyLink = parseAppLink("t3nitro://connections/new");
+    if (emptyLink?.kind !== "settings" || emptyLink.screen.name !== "AddEnvironment") {
+      throw new Error("expected empty AddEnvironment link");
+    }
+    expect(addEnvironmentLinkAction(stack, emptyLink.screen)).toEqual({
+      type: "REPLACE_PARAMS",
+      payload: { params: {} },
+      source: "add-env-1",
+      target: "stack-settings",
+    });
+
+    // Does not intercept when another screen is on top.
+    expect(
+      addEnvironmentLinkAction(
+        { ...stack, index: 0, routes: [{ key: "settings-root", name: "Settings" }] },
+        evilLink.screen,
+      ),
+    ).toBeNull();
   });
 
   it("ignores parameters in a URL fragment", () => {

@@ -3861,6 +3861,8 @@
   "7ce5c72d71db3d27": "Error",
   "66185fb44d236449": "Trace ID",
   "1a0b465bc6ae14a6": [["host"], " did not answer on any saved route."],
+  "f120d4a9517010e4": ["Add route to ", ["environment"], "?"],
+  "1b2f2dfb9d6648ad": [["host"], " reports that it is ", ["environment"], ", which is already saved. Add this address as another route?"],
   "f5ab5f07f6647836": ["Connection profile ", ["connectionId"], " is unavailable."],
   "1b71a62f4551088c": ["Connection credential ", ["connectionId"], " is unavailable."],
   "14c3786a3f156c23": ["This address now runs a different T3 Code install (", ["actual"], ", not ", ["expected"], "). Remove this connection and add it again."],

@@ -980,6 +980,8 @@
   "7ce5c72d71db3d27": "Błąd",
   "66185fb44d236449": "Trace ID",
   "1a0b465bc6ae14a6": [["host"], " nie odpowiedział na żadnej zapisanej trasie."],
+  "f120d4a9517010e4": ["Dodać trasę do ", ["environment"], "?"],
+  "1b2f2dfb9d6648ad": [["host"], " podaje się za ", ["environment"], ", które jest już zapisane. Dodać ten adres jako kolejną trasę?"],
   "f5ab5f07f6647836": ["Profil połączenia ", ["connectionId"], " jest niedostępny."],
   "1b71a62f4551088c": ["Poświadczenie połączenia ", ["connectionId"], " jest niedostępne."],
   "14c3786a3f156c23": ["Ten adres prowadzi teraz do innej instalacji T3 Code (", ["actual"], ", nie ", ["expected"], "). Usuń to połączenie i dodaj je ponownie."],

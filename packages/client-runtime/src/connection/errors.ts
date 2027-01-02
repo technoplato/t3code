@@ -1,8 +1,10 @@
 import type { ClientConnectionMethod, EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { EnvironmentAuthInvalidError } from "@t3tools/contracts/environmentHttp";
 import type { RelayProtectedError } from "@t3tools/contracts/relay";
+import { resolveRemotePairingTarget } from "@t3tools/shared/remote";
 import type { ManagedRelayClientError } from "../relay/managedRelay.ts";
-import { msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 import { dpopFailureText, relayProtectedErrorText } from "../relay/errorPresentation.ts";
 import type { RemoteEnvironmentAuthError } from "../authorization/remote.ts";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
@@ -16,7 +18,74 @@ import {
   ConnectionBlockedError,
   type ConnectionAttemptError,
   ConnectionTransientError,
+  type ExistingEnvironmentConflict,
 } from "./model.ts";
+
+/**
+ * Extracts the saved environment from a `ConnectionBlockedError` thrown when an
+ * untargeted pairing reached an already-saved environment on a new address.
+ */
+export function existingEnvironmentFromError(error: unknown): ExistingEnvironmentConflict | null {
+  if (
+    error !== null &&
+    typeof error === "object" &&
+    "_tag" in error &&
+    error._tag === "ConnectionBlockedError" &&
+    "existingEnvironment" in error &&
+    error.existingEnvironment !== undefined &&
+    error.existingEnvironment !== null
+  ) {
+    return error.existingEnvironment as ExistingEnvironmentConflict;
+  }
+  return null;
+}
+
+/**
+ * Formats a pairing URL or scheme-less `host:port` for confirmations/logs via
+ * `resolveRemotePairingTarget`, stripping `#token=…`, query params, and userinfo.
+ */
+export function pairingOriginForDisplay(rawUrlOrHost: string): string {
+  const trimmed = rawUrlOrHost.trim();
+  if (trimmed.length === 0) return "";
+  try {
+    return new URL(resolveRemotePairingTarget({ pairingUrl: trimmed }).httpBaseUrl).origin;
+  } catch {
+    // Input may be a scheme-less host (e.g. `big-mac.local:3773`) or omit `#token=`.
+  }
+  const stripped = trimmed.split(/[?#]/, 1)[0]?.trim() ?? "";
+  if (stripped.length === 0) return "";
+  try {
+    return new URL(
+      resolveRemotePairingTarget({ host: stripped, pairingCode: "display" }).httpBaseUrl,
+    ).origin;
+  } catch {
+    return stripped.replace(/^([a-zA-Z][a-zA-Z\d+.-]*:\/\/)?[^/@]+@/, (_match, scheme = "") =>
+      String(scheme),
+    );
+  }
+}
+
+/**
+ * Confirmation copy shown when an untargeted manual pairing link reaches a
+ * different address for an already-saved environment.
+ */
+export function addExistingEnvironmentRoutePrompt(
+  input: { readonly host: string; readonly label: string },
+  resolve: M = mSource,
+): {
+  readonly title: string;
+  readonly description: string;
+  readonly confirmLabel: string;
+} {
+  const host = pairingOriginForDisplay(input.host);
+  return {
+    title: resolve(msg`Add route to ${{ environment: input.label }}?`),
+    description: resolve(
+      msg`${{ host }} reports that it is ${{ environment: input.label }}, which is already saved. Add this address as another route?`,
+    ),
+    confirmLabel: resolve(msg("Add route")),
+  };
+}
 
 export function profileMissingError(connectionId: string): ConnectionBlockedError {
   return new ConnectionBlockedError({

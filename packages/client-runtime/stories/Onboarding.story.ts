@@ -102,6 +102,10 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
         Onboarding.expectPairBlocked(attacker, {
           pairingCode: "hijack-code",
           reason: "configuration",
+          existingEnvironment: {
+            environmentId: hostA.environmentId,
+            label: "Studio Mac",
+          },
           expectZeroTokenExchanges: true,
         }),
 
@@ -490,6 +494,114 @@ describe("Spec: Onboarding, Pairing, SSH, and Direct Pairing", () => {
           rememberedKey: "before-signout",
           httpBaseUrl: "http://192.168.1.89:3773",
           wsBaseUrl: "ws://192.168.1.89:3773",
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "merges new HTTPS and LAN routes onto an already-saved environment via bootstrap or confirmed target without duplicating or weakening spoofing guards",
+    () => {
+      const bigMac = Story.Host.define("env-big-mac", {
+        label: "Big Mac",
+        httpBaseUrl: "https://scribe.tail91224c.ts.net:3783",
+        aliasOrigins: ["https://t3.pisspoursoftware.xyz", "http://192.168.68.76:3773"],
+        dpopEnabled: true,
+        capabilities: {
+          repositoryIdentity: true,
+          connectionProbe: true,
+          accessTokenRenewal: true,
+          sessionKeyPairing: true,
+        },
+      });
+      const wrongMachine = Story.Host.define("env-other-machine", {
+        label: "Other Mac",
+        httpBaseUrl: "https://other.example.test",
+        dpopEnabled: true,
+      });
+
+      return Story.make({
+        name: "already-paired-route-merge-and-security",
+        hosts: [bigMac, wrongMachine],
+      })(
+        // Initial pairing over Tailscale HTTPS.
+        Story.Client.pair(bigMac, { pairingCode: "tailscale-code" }),
+        Story.Client.awaitConnected(bigMac, { minGeneration: 1 }),
+        Connection.setPrRoutingPermission(bigMac, "read-write"),
+        Connection.expectEntry(bigMac, { prRoutingPermission: "read-write" }),
+
+        // Untargeted pairing on a new HTTPS address still blocks before spending the code
+        // and reports the saved environment so UIs can prompt for explicit confirmation.
+        Onboarding.expectPairBlocked(bigMac, {
+          host: "https://t3.pisspoursoftware.xyz",
+          pairingCode: "https-failover-code",
+          reason: "configuration",
+          existingEnvironment: {
+            environmentId: bigMac.environmentId,
+            label: "Big Mac",
+          },
+          expectZeroTokenExchanges: true,
+        }),
+
+        // Trusted developer-host bootstrap merges the new HTTPS route onto the existing environment,
+        // preserves the Tailscale route, keeps Tailscale ranked ahead of public HTTPS, and revokes PR trust.
+        Story.Client.pair(bigMac, {
+          host: "https://t3.pisspoursoftware.xyz",
+          pairingCode: "https-failover-code",
+          allowAddRouteToExisting: true,
+        }),
+        Onboarding.expectStorage(bigMac, {
+          routeCount: 2,
+          credential: {
+            connectionId: `bearer:${bigMac.environmentId}:https://t3.pisspoursoftware.xyz`,
+            tag: "DpopConnectionCredential",
+          },
+        }),
+        Onboarding.expectStorage(bigMac, {
+          credential: {
+            connectionId: `bearer:${bigMac.environmentId}:https://scribe.tail91224c.ts.net:3783`,
+            tag: "DpopConnectionCredential",
+          },
+        }),
+        Onboarding.expectRoutes(bigMac, {
+          orderedHttpBaseUrls: [
+            "https://scribe.tail91224c.ts.net:3783/",
+            "https://t3.pisspoursoftware.xyz/",
+          ],
+        }),
+        Connection.expectEntry(bigMac, { prRoutingPermission: "off" }),
+
+        // Re-pairing the identical HTTPS route updates in place without creating duplicates.
+        Story.Client.pair(bigMac, {
+          host: "https://t3.pisspoursoftware.xyz",
+          pairingCode: "https-failover-code-2",
+          allowAddRouteToExisting: true,
+        }),
+        Onboarding.expectStorage(bigMac, { routeCount: 2 }),
+
+        // Confirmed manual pairing (expectedEnvironmentId) adds LAN ranked ahead of Tailscale and public HTTPS.
+        Story.Client.pair(bigMac, {
+          host: "http://192.168.68.76:3773",
+          pairingCode: "lan-code",
+          expectedEnvironmentId: bigMac.environmentId,
+        }),
+        Onboarding.expectStorage(bigMac, { routeCount: 3 }),
+        Onboarding.expectRoutes(bigMac, {
+          orderedHttpBaseUrls: [
+            "http://192.168.68.76:3773/",
+            "https://scribe.tail91224c.ts.net:3783/",
+            "https://t3.pisspoursoftware.xyz/",
+          ],
+        }),
+
+        // Mismatched expectedEnvironmentId is still strictly rejected before /oauth/token
+        // even when allowAddRouteToExisting is set.
+        Onboarding.expectPairBlocked(wrongMachine, {
+          pairingCode: "wrong-machine-code",
+          expectedEnvironmentId: bigMac.environmentId,
+          allowAddRouteToExisting: true,
+          reason: "configuration",
+          expectZeroTokenExchanges: true,
         }),
       );
     },

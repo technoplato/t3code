@@ -1135,4 +1135,69 @@ describe("Spec: Connection Lifecycle, Routing, Wakeups, and Registry", () => {
       Story.Client.awaitConnected(other, { minGeneration: 4 }),
     );
   });
+
+  it.effect(
+    "fails over promptly to healthy public HTTPS when LAN is blocked by Local Network and Tailscale is down without falling back to relay",
+    () => {
+      const box = Story.Host.define("env-lan-localnet-failover", {
+        label: "Big Mac",
+        httpBaseUrl: "https://t3.pisspoursoftware.xyz",
+        aliasOrigins: [
+          "http://192.168.68.76:3773",
+          "https://scribe.tail91224c.ts.net:3783",
+          "https://relay-failover.example.test",
+        ],
+        dpopEnabled: true,
+      });
+
+      return Story.make({
+        name: "lan-blocked-tailscale-down-public-https-failover",
+        initialCloudAccount: { accountId: "account-1" },
+        hosts: [box],
+      })(
+        Story.Relay.linkHost(box, { httpBaseUrl: "https://relay-failover.example.test" }),
+        // LAN is blocked/silent (e.g. ungranted iOS Local Network permission dialog)
+        // and Tailscale is silent/blackholed (Tailscale VPN dropped).
+        Connection.setEndpoint(box, {
+          origin: "http://192.168.68.76:3773",
+          httpSilent: true,
+        }),
+        Connection.setEndpoint(box, {
+          origin: "https://scribe.tail91224c.ts.net:3783",
+          httpSilent: true,
+        }),
+        Connection.setEndpoint(box, {
+          origin: "https://t3.pisspoursoftware.xyz",
+          httpDelay: "50 millis",
+        }),
+        Story.Client.registerBearer(box, {
+          httpBaseUrl: "http://192.168.68.76:3773",
+          connectionId: `bearer:${box.environmentId}:http://192.168.68.76:3773`,
+        }),
+        Story.Client.registerBearer(box, {
+          httpBaseUrl: "https://scribe.tail91224c.ts.net:3783",
+          connectionId: `bearer:${box.environmentId}:https://scribe.tail91224c.ts.net:3783`,
+        }),
+        Story.Client.registerBearer(box, {
+          httpBaseUrl: "https://t3.pisspoursoftware.xyz",
+          connectionId: `bearer:${box.environmentId}:https://t3.pisspoursoftware.xyz`,
+        }),
+        Story.Client.registerRelay(box),
+
+        // Public HTTPS answers at 50ms while LAN and Tailscale remain silent; after the 500ms
+        // head start expires (well before LAN/Tailscale's 2500ms probe timeout), the already-
+        // answered public HTTPS route connects immediately instead of falling through to Relay.
+        Story.advance("100 millis"),
+        Story.advance("500 millis"),
+        Story.Client.awaitConnected(box, { minGeneration: 1 }),
+        Connection.expectState(box, {
+          phase: "connected",
+          prepared: {
+            targetTag: "BearerConnectionTarget",
+            httpBaseUrl: "https://t3.pisspoursoftware.xyz",
+          },
+        }),
+      );
+    },
+  );
 });

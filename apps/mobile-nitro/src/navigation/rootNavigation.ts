@@ -32,7 +32,7 @@ import { beginNewChat } from "../state/newChat.ts";
 import { appAtomRegistry } from "../state/registry.ts";
 import { environmentProjects, environmentThreadShells } from "../state/threads.ts";
 import { setComposeTabHidden } from "../ui/uikit.ts";
-import { type AppLink, parseAppLink } from "./appLinks.ts";
+import { addEnvironmentLinkAction, type AppLink, parseAppLink } from "./appLinks.ts";
 import { type NavigationRouteSnapshot, sameNavigationRouteSnapshots } from "./focusedThreadView.ts";
 import { notificationLinkFromBody, threadDeepLinkOnScreen } from "./notificationLinks.ts";
 import { isPresentedRoute } from "./routePresentations.ts";
@@ -662,24 +662,23 @@ export function openAppLink(link: AppLink): void {
         );
         return;
       }
+      if (link.screen.name === "Settings") {
+        container.navigate("Tabs", { screen: "SettingsTab" });
+        return;
+      }
+      if (link.screen.name === "AddEnvironment") {
+        const stack = stackOf("SettingsTab");
+        const replaceAction =
+          stack !== undefined ? addEnvironmentLinkAction(stack, link.screen) : null;
+        // A pairing link over an open Add Environment form replaces its params instead of stacking
+        // another or inheriting an in-app `routeFor` target.
+        if (replaceAction !== null) {
+          container.navigate("Tabs", { screen: "SettingsTab" });
+          container.dispatch(replaceAction);
+          return;
+        }
+      }
       const { name, ...params } = link.screen;
-      if (name === "Settings") {
-        container.navigate("Tabs", { screen: "SettingsTab" });
-        return;
-      }
-      const stack = stackOf("SettingsTab");
-      const top = stack === undefined ? undefined : topOf(stack);
-      // A pairing link over an open Add Environment form fills that form instead of stacking another.
-      if (name === "AddEnvironment" && stack !== undefined && top?.name === "AddEnvironment") {
-        container.navigate("Tabs", { screen: "SettingsTab" });
-        container.dispatch({
-          type: "SET_PARAMS",
-          payload: { params },
-          source: top.key,
-          target: stack.key,
-        });
-        return;
-      }
       const environmentParams =
         "environmentId" in params
           ? { ...params, environmentId: EnvironmentId.make(params.environmentId) }

@@ -45,8 +45,10 @@ vi.mock(import("~/state/server"), async (original) => ({
   primaryServerKeybindingsAtom: Atom.make([]) as never,
 }));
 
+import { ConnectionBlockedError } from "@t3tools/client-runtime/connection";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
+import { toastManager } from "../ui/toast";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
 
 function Owner({ prefill = null }: { readonly prefill?: AddEnvironmentPrefill | null }) {
@@ -138,5 +140,80 @@ describe("AddEnvironmentDialog", () => {
     expect(mocks.connectSshEnvironment).toHaveBeenCalledOnce();
 
     await expectDefaultModeAfterReopen();
+  });
+
+  it("asks to confirm adding a route when an untargeted pairing hits an already-saved environment", async () => {
+    using _bridge = setup();
+    const bigMac = EnvironmentId.make("env-big-mac");
+    mocks.connectPairing
+      .mockResolvedValueOnce(
+        AsyncResult.fail(
+          new ConnectionBlockedError({
+            reason: "configuration",
+            detail: "Already saved.",
+            existingEnvironment: { environmentId: bigMac, label: "Big Mac" },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(AsyncResult.success(undefined));
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.fill(page.getByPlaceholder("backend.example.com"), "big-mac.local:3773");
+    await userEvent.fill(page.getByPlaceholder("PAIRCODE"), "FAILOVERCODE");
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+
+    await expect.element(page.getByText("Add route to Big Mac?")).toBeVisible();
+    await expect.element(page.getByText(/https:\/\/big-mac\.local:3773/)).toBeVisible();
+    expect(mocks.connectPairing).toHaveBeenCalledOnce();
+    expect(mocks.connectPairing.mock.calls[0]![0]).not.toHaveProperty("expectedEnvironmentId");
+
+    await userEvent.click(page.getByRole("dialog").getByRole("button", { name: "Add route" }));
+    await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledTimes(2));
+    expect(mocks.connectPairing.mock.calls[1]![0]).toMatchObject({
+      host: "big-mac.local:3773",
+      pairingCode: "FAILOVERCODE",
+      expectedEnvironmentId: bigMac,
+    });
+  });
+
+  it("still surfaces an error toast if the dialog closes before pairing fails", async () => {
+    using _bridge = setup();
+    using toast = vi.spyOn(toastManager, "add");
+    let rejectPairing!: (result: AtomCommandResult<void, Error>) => void;
+    mocks.connectPairing.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          rejectPairing = resolve;
+        }),
+    );
+    await using _screen = await render(<Owner />);
+
+    await userEvent.click(page.getByRole("button", { name: "Add environment" }));
+    await userEvent.fill(
+      page.getByPlaceholder("backend.example.com"),
+      "https://t3.pisspoursoftware.xyz",
+    );
+    await userEvent.fill(page.getByPlaceholder("PAIRCODE"), "BADCODE");
+    await userEvent.click(
+      page.getByRole("dialog").getByRole("button", { name: "Add environment" }),
+    );
+    await vi.waitFor(() => expect(mocks.connectPairing).toHaveBeenCalledOnce());
+
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+
+    rejectPairing(AsyncResult.fail(new Error("Invalid pairing token.")));
+    await vi.waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "error",
+          title: "Could not add backend",
+          description: "Invalid pairing token.",
+        }),
+      ),
+    );
   });
 });

@@ -72,13 +72,21 @@ export const Onboarding = {
       readonly host?: string;
       readonly pairingCode: string;
       readonly expectedEnvironmentId?: EnvironmentId;
+      readonly allowAddRouteToExisting?: boolean;
       readonly reason: ConnectionBlockedError["reason"];
       readonly traceId?: string;
+      readonly existingEnvironment?: {
+        readonly environmentId: EnvironmentId;
+        readonly label: string;
+      };
       readonly expectZeroTokenExchanges?: boolean;
     },
   ): StoryStep {
     return expectStep(`pairing ${ref.environmentId} blocked (${options.reason})`, (state) =>
       Effect.gen(function* () {
+        const tokenExchangesBefore = state
+          .host(ref)
+          .httpRequests.filter((r) => r.pathname === "/oauth/token").length;
         const exit = yield* Effect.exit(
           state.onboarding().registerPairing({
             host: options.host ?? ref.options.httpBaseUrl,
@@ -86,6 +94,9 @@ export const Onboarding = {
             ...(options.expectedEnvironmentId === undefined
               ? {}
               : { expectedEnvironmentId: options.expectedEnvironmentId }),
+            ...(options.allowAddRouteToExisting === undefined
+              ? {}
+              : { allowAddRouteToExisting: options.allowAddRouteToExisting }),
           }),
         );
         expect(Exit.isFailure(exit)).toBe(true);
@@ -96,12 +107,16 @@ export const Onboarding = {
             _tag: "ConnectionBlockedError",
             reason: options.reason,
             ...(options.traceId === undefined ? {} : { traceId: options.traceId }),
+            ...(options.existingEnvironment === undefined
+              ? {}
+              : { existingEnvironment: options.existingEnvironment }),
           });
         }
         if (options.expectZeroTokenExchanges === true) {
           expect(
-            state.host(ref).httpRequests.filter((r) => r.pathname === "/oauth/token"),
-          ).toHaveLength(0);
+            state.host(ref).httpRequests.filter((r) => r.pathname === "/oauth/token").length -
+              tokenExchangesBefore,
+          ).toBe(0);
         }
       }),
     );
@@ -390,6 +405,7 @@ export const Onboarding = {
       readonly pairedOverConnect?: boolean;
       readonly includes?: ReadonlyArray<ConnectionCatalogEntry["target"]["_tag"]>;
       readonly excludes?: ReadonlyArray<ConnectionCatalogEntry["target"]["_tag"]>;
+      readonly orderedHttpBaseUrls?: ReadonlyArray<string>;
       readonly serverUpdateRequiredCleared?: boolean;
     },
   ): StoryStep {
@@ -418,6 +434,14 @@ export const Onboarding = {
         const tags = allRoutes(entry).map((r) => r.target._tag);
         for (const tag of expected.includes ?? []) expect(tags).toContain(tag);
         for (const tag of expected.excludes ?? []) expect(tags).not.toContain(tag);
+        if (expected.orderedHttpBaseUrls !== undefined) {
+          const urls = allRoutes(entry).flatMap((r) =>
+            Option.isSome(r.profile) && r.profile.value._tag === "BearerConnectionProfile"
+              ? [r.profile.value.httpBaseUrl]
+              : [],
+          );
+          expect(urls).toEqual(expected.orderedHttpBaseUrls);
+        }
       }),
     );
   },

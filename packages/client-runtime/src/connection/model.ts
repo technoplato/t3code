@@ -130,6 +130,12 @@ export class ConnectionTransientError extends Schema.TaggedError<ConnectionTrans
   }
 }
 
+export const ExistingEnvironmentConflict = Schema.Struct({
+  environmentId: EnvironmentId,
+  label: Schema.String,
+});
+export type ExistingEnvironmentConflict = typeof ExistingEnvironmentConflict.Type;
+
 export class ConnectionBlockedError extends Schema.TaggedError<ConnectionBlockedError>()(
   "ConnectionBlockedError",
   {
@@ -140,6 +146,8 @@ export class ConnectionBlockedError extends Schema.TaggedError<ConnectionBlocked
     ...ConnectionFailureFields,
 
     serverUpdateRequired: Schema.optionalKey(Schema.Boolean),
+    /** Set when an untargeted pairing reached an already-saved environment on a new address. */
+    existingEnvironment: Schema.optionalKey(ExistingEnvironmentConflict),
   },
 ) {
   override get message(): string {

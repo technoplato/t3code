@@ -6,9 +6,13 @@ import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from 
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { DesktopDiscoveredSshHost, DesktopSshEnvironmentTarget } from "@t3tools/contracts/ipc";
 import {
+  addExistingEnvironmentRoutePrompt,
+  existingEnvironmentFromError,
+  type ExistingEnvironmentConflict,
   RelayConnectionRegistration,
   RelayConnectionTarget,
 } from "@t3tools/client-runtime/connection";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -128,6 +132,11 @@ export function AddEnvironmentDialog({
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
+  const [pendingRouteConfirmation, setPendingRouteConfirmation] = useState<{
+    readonly existing: ExistingEnvironmentConflict;
+    readonly input: ReturnType<typeof parseRemotePairingFields>;
+    readonly host: string;
+  } | null>(null);
   const savedBackendSessionRef = useRef(0);
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
@@ -167,6 +176,7 @@ export function AddEnvironmentDialog({
       setSavedBackendSshHost("");
       setSavedBackendSshUsername("");
       setSavedBackendSshPort("");
+      setPendingRouteConfirmation(null);
     }
     onOpenChange(nextOpen);
   };
@@ -203,6 +213,76 @@ export function AddEnvironmentDialog({
     setIsAddingSavedBackend(false);
   };
 
+  const submitRemotePairing = async (
+    remotePairingInput: ReturnType<typeof parseRemotePairingFields>,
+    target: { readonly environmentId: EnvironmentId; readonly label: string } | null,
+    isRouteAddition: boolean,
+  ) => {
+    setIsAddingSavedBackend(true);
+    setPendingRouteConfirmation(null);
+    onErrorChange(null);
+    const session = savedBackendSessionRef.current;
+
+    const result = await connectPairing({
+      ...remotePairingInput,
+      ...(target ? { expectedEnvironmentId: target.environmentId } : {}),
+    });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        const existing =
+          session === savedBackendSessionRef.current && target === null
+            ? existingEnvironmentFromError(error)
+            : null;
+        if (existing !== null) {
+          setPendingRouteConfirmation({
+            existing,
+            input: remotePairingInput,
+            host: remotePairingInput.host,
+          });
+          setIsAddingSavedBackend(false);
+          return;
+        }
+        const message =
+          error instanceof Error
+            ? (thrownErrorMessage(error, m) ?? error.message)
+            : gt`Failed to add backend.`;
+        if (session === savedBackendSessionRef.current) {
+          onErrorChange(message);
+        }
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Could not add backend`,
+            description: message,
+          }),
+        );
+      }
+      setIsAddingSavedBackend(false);
+      return;
+    }
+
+    if (session !== savedBackendSessionRef.current) {
+      setIsAddingSavedBackend(false);
+      return;
+    }
+    handleOpenChange(false);
+    toastManager.add(
+      isRouteAddition && target !== null
+        ? {
+            type: "success",
+            title: gt`Route added`,
+            description: gt`${{ environment: target.label }} now has another way to connect.`,
+          }
+        : {
+            type: "success",
+            title: gt`Backend added`,
+            description: gt`The environment is saved and will reconnect on app startup.`,
+          },
+    );
+    setIsAddingSavedBackend(false);
+  };
+
   const handleAddSavedBackend = async () => {
     if (savedBackendMode === "ssh") {
       let target: DesktopSshEnvironmentTarget;
@@ -224,9 +304,8 @@ export function AddEnvironmentDialog({
       return;
     }
 
-    setIsAddingSavedBackend(true);
+    setPendingRouteConfirmation(null);
     onErrorChange(null);
-    const session = savedBackendSessionRef.current;
     let remotePairingInput: ReturnType<typeof parseRemotePairingFields>;
     try {
       remotePairingInput = parseRemotePairingFields(
@@ -249,54 +328,15 @@ export function AddEnvironmentDialog({
           description: message,
         }),
       );
-      setIsAddingSavedBackend(false);
       return;
     }
 
     const expected = routeTarget ?? prefill;
-    const result = await connectPairing({
-      ...remotePairingInput,
-      ...(expected ? { expectedEnvironmentId: expected.environmentId } : {}),
-    });
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        const message =
-          error instanceof Error
-            ? (thrownErrorMessage(error, m) ?? error.message)
-            : gt`Failed to add backend.`;
-        onErrorChange(message);
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not add backend`,
-            description: message,
-          }),
-        );
-      }
-      setIsAddingSavedBackend(false);
-      return;
-    }
-
-    if (session !== savedBackendSessionRef.current) {
-      setIsAddingSavedBackend(false);
-      return;
-    }
-    handleOpenChange(false);
-    toastManager.add(
-      routeTarget
-        ? {
-            type: "success",
-            title: gt`Route added`,
-            description: gt`${{ environment: routeTarget.label }} now has another way to connect.`,
-          }
-        : {
-            type: "success",
-            title: gt`Backend added`,
-            description: gt`The environment is saved and will reconnect on app startup.`,
-          },
+    await submitRemotePairing(
+      remotePairingInput,
+      expected ? { environmentId: expected.environmentId, label: expected.label } : null,
+      routeTarget !== null,
     );
-    setIsAddingSavedBackend(false);
   };
 
   const handleSavedBackendSshFieldKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -374,6 +414,7 @@ export function AddEnvironmentDialog({
   };
 
   const handleSavedBackendHostChange = (value: string) => {
+    setPendingRouteConfirmation(null);
     const parsedPairingUrl = parsePairingUrlFields(value);
     if (parsedPairingUrl) {
       setSavedBackendHost(parsedPairingUrl.host);
@@ -401,7 +442,10 @@ export function AddEnvironmentDialog({
         )}
         disabled={isAddingSavedBackend}
         onClick={() => {
-          if (!selected) onErrorChange(null);
+          if (!selected) {
+            onErrorChange(null);
+            setPendingRouteConfirmation(null);
+          }
           setSavedBackendMode(input.mode);
         }}
       >
@@ -450,7 +494,10 @@ export function AddEnvironmentDialog({
           <Input
             data-broadcast-field
             value={savedBackendPairingCode}
-            onChange={(event) => setSavedBackendPairingCode(event.target.value)}
+            onChange={(event) => {
+              setPendingRouteConfirmation(null);
+              setSavedBackendPairingCode(event.target.value);
+            }}
             placeholder={gt`PAIRCODE`}
             disabled={isAddingSavedBackend}
             spellCheck={false}
@@ -500,6 +547,13 @@ export function AddEnvironmentDialog({
       description: gt`${{ environment: routeTarget.label }} falls back to T3 Connect when its other routes are unreachable.`,
     });
   };
+  const routeConfirmationPrompt =
+    pendingRouteConfirmation === null
+      ? null
+      : addExistingEnvironmentRoutePrompt(
+          { host: pendingRouteConfirmation.host, label: pendingRouteConfirmation.existing.label },
+          m,
+        );
   const renderRemoteModeBody = () => (
     <div className="space-y-4">
       {relayRouteOffer !== null ? (
@@ -518,6 +572,36 @@ export function AddEnvironmentDialog({
         </div>
       ) : null}
       {renderRemoteFields()}
+      {pendingRouteConfirmation !== null && routeConfirmationPrompt !== null ? (
+        <div className="space-y-2 rounded-md border border-border px-3 py-2">
+          <p className="text-xs font-medium text-foreground">{routeConfirmationPrompt.title}</p>
+          <p className="text-xs text-muted-foreground">{routeConfirmationPrompt.description}</p>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={isAddingSavedBackend}
+              onClick={() =>
+                void submitRemotePairing(
+                  pendingRouteConfirmation.input,
+                  pendingRouteConfirmation.existing,
+                  true,
+                )
+              }
+            >
+              {routeConfirmationPrompt.confirmLabel}
+            </Button>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={isAddingSavedBackend}
+              onClick={() => setPendingRouteConfirmation(null)}
+            >
+              <T>Cancel</T>
+            </Button>
+          </div>
+        </div>
+      ) : null}
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
       <Button
         variant="outline"

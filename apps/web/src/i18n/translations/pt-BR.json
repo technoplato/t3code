@@ -672,6 +672,8 @@
   "7ce5c72d71db3d27": "Erro",
   "66185fb44d236449": "ID de rastreamento",
   "1a0b465bc6ae14a6": [["host"], " não respondeu em nenhuma rota salva."],
+  "f120d4a9517010e4": ["Adicionar rota para ", ["environment"], "?"],
+  "1b2f2dfb9d6648ad": [["host"], " informa ser ", ["environment"], ", que já está salvo. Adicionar este endereço como outra rota?"],
   "f5ab5f07f6647836": ["O perfil de conexão ", ["connectionId"], " não está disponível."],
   "1b71a62f4551088c": ["A credencial de conexão ", ["connectionId"], " não está disponível."],
   "14c3786a3f156c23": ["Este endereço agora executa outra instalação do T3 Code (", ["actual"], ", não ", ["expected"], "). Remova esta conexão e adicione-a novamente."],

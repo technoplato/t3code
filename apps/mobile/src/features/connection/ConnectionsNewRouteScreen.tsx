@@ -1,3 +1,4 @@
+import { addExistingEnvironmentRoutePrompt } from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useMessages, T, useGT } from "gt-react-native";
 import { Button } from "../../components/ui/Button";
@@ -228,15 +229,46 @@ function PairingForm({
     }
   };
 
-  const handleSubmit = async () => {
-    const pairingUrl = buildPairingUrl(hostInput, codeInput);
+  const submitPairing = async (
+    pairingUrl: string,
+    targetEnvironmentId: EnvironmentId | undefined,
+  ) => {
     setOwnAttempt(true);
     setSubmitError(null);
     setIsSubmitting(true);
     onChangeConnectionPairingUrl(pairingUrl);
-    const outcome = await onConnectPress(pairingUrl, routeFor);
+    const outcome = await onConnectPress(pairingUrl, targetEnvironmentId);
     if (!mountedRef.current) return;
     setIsSubmitting(false);
+    if (!outcome.ok && targetEnvironmentId === undefined && outcome.existingEnvironment != null) {
+      const existing = outcome.existingEnvironment;
+      const prompt = addExistingEnvironmentRoutePrompt(
+        { host: pairingUrl, label: existing.label },
+        m,
+      );
+      const handleCancel = () => {
+        if (mountedRef.current) setSubmitError(outcome.error);
+      };
+      Dialog.alert(
+        prompt.title,
+        prompt.description,
+        [
+          {
+            text: gt`Cancel`,
+            style: "cancel",
+            onPress: handleCancel,
+          },
+          {
+            text: prompt.confirmLabel,
+            onPress: () => {
+              void submitPairing(pairingUrl, existing.environmentId);
+            },
+          },
+        ],
+        { cancelable: true, onDismiss: handleCancel },
+      );
+      return;
+    }
     setSubmitError(outcome.error);
     if (!navigation.isFocused()) return;
     void Haptics.notificationAsync(
@@ -253,6 +285,10 @@ function PairingForm({
         leaveSettingsPage(navigation, workspaceHasColumns(), "SettingsEnvironments");
       }
     }
+  };
+
+  const handleSubmit = async () => {
+    await submitPairing(buildPairingUrl(hostInput, codeInput), routeFor);
   };
 
   const signIn = showSignIn ? (

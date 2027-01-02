@@ -34,11 +34,18 @@ export function installBootstrapPairing(): () => void {
   let cancelled = false;
   void runBootstrapPairing({
     consumeUrls: consumeBootstrapPairingUrls,
-    pair: (url) => pairEnvironment(url),
+    pair: (url) => pairEnvironment(url, undefined, { allowAddRouteToExisting: true }),
     onPaired: () => {
       if (!cancelled) {
         leavePairingFormIfOpen();
       }
+    },
+    onFailure: (failure) => {
+      console.warn(
+        "[bootstrapPairing] Failed to pair bootstrap route:",
+        failure.url,
+        failure.error,
+      );
     },
   });
   return () => {

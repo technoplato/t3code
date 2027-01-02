@@ -64,6 +64,12 @@ export interface PairingConnectionInput {
   readonly host?: string;
   readonly pairingCode?: string;
   readonly expectedEnvironmentId?: EnvironmentId;
+  /**
+   * Allows adding a new route to an already-saved environment when `expectedEnvironmentId` is
+   * not pinned ahead of time. Only set by trusted non-link sources (such as a paired developer
+   * host's launch environment) — never from deep links or unconfirmed pairing forms.
+   */
+  readonly allowAddRouteToExisting?: boolean;
 }
 
 export interface SshConnectionInput {
@@ -176,7 +182,7 @@ const preparePairingRegistration = Effect.fn(
     }),
   };
   // The registry checks again under its lease; this early check keeps a refused code unspent.
-  if (input.expectedEnvironmentId === undefined) {
+  if (input.expectedEnvironmentId === undefined && input.allowAddRouteToExisting !== true) {
     const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
     yield* registry.assertKnownAddress({ ...route, profile: Option.some(route.profile) });
   }
@@ -238,7 +244,8 @@ const registerPairingConnection = Effect.fn(
 )(function* (input: PairingConnectionInput) {
   const registration = yield* preparePairingRegistration(input);
   const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
-  const knownAddressOnly = input.expectedEnvironmentId === undefined;
+  const knownAddressOnly =
+    input.expectedEnvironmentId === undefined && input.allowAddRouteToExisting !== true;
   if (!(yield* registry.register(registration, { knownAddressOnly }))) {
     return registration.target.environmentId;
   }

@@ -15,13 +15,22 @@ export const connectPairingUrl = createRuntimeCommand(connectionAtomRuntime, {
   scheduler: onboardingScheduler,
   concurrency: {
     mode: "singleFlight",
-    // The same link used for another machine needs its own expected-machine check.
-    key: (input: { readonly pairingUrl: string; readonly expectedEnvironmentId?: EnvironmentId }) =>
-      JSON.stringify([input.pairingUrl, input.expectedEnvironmentId ?? null]),
+    // The same link used for another machine or bootstrap mode needs its own check.
+    key: (input: {
+      readonly pairingUrl: string;
+      readonly expectedEnvironmentId?: EnvironmentId;
+      readonly allowAddRouteToExisting?: boolean;
+    }) =>
+      JSON.stringify([
+        input.pairingUrl,
+        input.expectedEnvironmentId ?? null,
+        input.allowAddRouteToExisting === true,
+      ]),
   },
   execute: (input: {
     readonly pairingUrl: string;
     readonly expectedEnvironmentId?: EnvironmentId;
+    readonly allowAddRouteToExisting?: boolean;
   }) =>
     ConnectionOnboarding.ConnectionOnboarding.pipe(
       Effect.flatMap((onboarding) => onboarding.registerPairing(input)),

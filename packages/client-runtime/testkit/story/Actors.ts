@@ -309,6 +309,7 @@ export const Client = {
       readonly pairingUrl?: string;
       readonly pairingCode?: string;
       readonly expectedEnvironmentId?: EnvironmentId;
+      readonly allowAddRouteToExisting?: boolean;
     },
   ): StoryStep {
     return doStep(`pair with ${ref.environmentId}`, (state) =>
@@ -324,6 +325,9 @@ export const Client = {
           ...(options?.expectedEnvironmentId === undefined
             ? {}
             : { expectedEnvironmentId: options.expectedEnvironmentId }),
+          ...(options?.allowAddRouteToExisting === undefined
+            ? {}
+            : { allowAddRouteToExisting: options.allowAddRouteToExisting }),
         })
         .pipe(Effect.asVoid),
     );

@@ -436,3 +436,29 @@ export function parseAppLink(href: string): AppLink | null {
       return null;
   }
 }
+
+/**
+ * Action that replaces params on an already-open Add Environment form when a pairing link
+ * arrives. Uses `REPLACE_PARAMS` (never `SET_PARAMS`) so an incoming link can never inherit an
+ * in-app `routeFor` target, and allocates a fresh `params` object so repeated or empty links
+ * always update the form cleanly.
+ */
+export function addEnvironmentLinkAction(
+  stack: {
+    readonly key: string;
+    readonly index: number;
+    readonly routes: ReadonlyArray<{ readonly key: string; readonly name: string }>;
+  },
+  params: { readonly pairingUrl?: string },
+) {
+  const top = stack.routes[stack.index] ?? stack.routes.at(-1);
+  if (top?.name !== "AddEnvironment") return null;
+  return {
+    type: "REPLACE_PARAMS" as const,
+    payload: {
+      params: params.pairingUrl === undefined ? {} : { pairingUrl: params.pairingUrl },
+    },
+    source: top.key,
+    target: stack.key,
+  };
+}

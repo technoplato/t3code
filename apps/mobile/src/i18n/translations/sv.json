@@ -3864,6 +3864,8 @@
   "7ce5c72d71db3d27": "Fel",
   "66185fb44d236449": "Spårnings-ID",
   "1a0b465bc6ae14a6": [["host"], " svarade inte på någon sparad rutt."],
+  "f120d4a9517010e4": ["Lägg till rutt för ", ["environment"], "?"],
+  "1b2f2dfb9d6648ad": [["host"], " uppger att den är ", ["environment"], ", som redan är sparad. Vill du lägga till den här adressen som en till rutt?"],
   "f5ab5f07f6647836": ["Anslutningsprofilen ", ["connectionId"], " är inte tillgänglig."],
   "1b71a62f4551088c": ["Autentiseringsuppgiften för anslutningen ", ["connectionId"], " är inte tillgänglig."],
   "14c3786a3f156c23": ["Den här adressen kör nu en annan T3 Code-installation (", ["actual"], ", inte ", ["expected"], "). Ta bort anslutningen och lägg till den igen."],

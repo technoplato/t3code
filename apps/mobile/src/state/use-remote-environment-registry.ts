@@ -1,4 +1,8 @@
 import * as Dialog from "../components/ui/Dialog";
+import {
+  existingEnvironmentFromError,
+  type ExistingEnvironmentConflict,
+} from "@t3tools/client-runtime/connection";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import { Discovery } from "@t3tools/client-runtime/relay";
@@ -54,23 +58,30 @@ export interface PairingOutcome {
   readonly ok: boolean;
   /** Shown beside the pairing form; null when the failure got its own dialog. */
   readonly error: string | null;
+  /** Set when an untargeted pairing reached a different address for an already-saved environment. */
+  readonly existingEnvironment?: ExistingEnvironmentConflict | null;
 }
 
 /** Pairs with the environment behind a pairing link and saves it. */
 export async function pairEnvironment(
   pairingUrl: string,
   expectedEnvironmentId?: EnvironmentId,
+  options?: { readonly allowAddRouteToExisting?: boolean },
 ): Promise<PairingOutcome> {
   const m = await getMessages();
   const result = await runAtomCommand(
     appAtomRegistry,
     connectPairingUrlCommand,
-    { pairingUrl, ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }) },
+    {
+      pairingUrl,
+      ...(expectedEnvironmentId === undefined ? {} : { expectedEnvironmentId }),
+      ...(options?.allowAddRouteToExisting === true ? { allowAddRouteToExisting: true } : {}),
+    },
     { reportFailure: false },
   );
   if (AsyncResult.isSuccess(result)) {
     appAtomRegistry.set(connectionPairingUrlAtom, "");
-    return { ok: true, error: null };
+    return { ok: true, error: null, existingEnvironment: null };
   }
   const error = Cause.squash(result.cause);
   const message = errorDisplayMessage(error, m) ?? m(msg("Failed to pair with the environment."));
@@ -81,9 +92,13 @@ export async function pairEnvironment(
     error.reason === "unsupported"
   ) {
     Dialog.alert(m(msg("Client not supported")), message);
-    return { ok: false, error: null };
+    return { ok: false, error: null, existingEnvironment: null };
   }
-  return { ok: false, error: message };
+  return {
+    ok: false,
+    error: message,
+    existingEnvironment: existingEnvironmentFromError(error),
+  };
 }
 
 const remoteEnvironmentProjections = createRemoteEnvironmentProjectionAtoms({

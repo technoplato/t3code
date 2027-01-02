@@ -3863,6 +3863,8 @@
   "7ce5c72d71db3d27": "Erreur",
   "66185fb44d236449": "ID de trace",
   "1a0b465bc6ae14a6": [["host"], " n’a répondu sur aucune route enregistrée."],
+  "f120d4a9517010e4": ["Ajouter une route vers ", ["environment"], " ?"],
+  "1b2f2dfb9d6648ad": [["host"], " indique être ", ["environment"], ", qui est déjà enregistré. Ajouter cette adresse comme autre route ?"],
   "f5ab5f07f6647836": ["Le profil de connexion ", ["connectionId"], " n’est pas disponible."],
   "1b71a62f4551088c": ["Les identifiants de connexion ", ["connectionId"], " ne sont pas disponibles."],
   "14c3786a3f156c23": ["Cette adresse exécute désormais une autre installation de T3 Code (", ["actual"], ", et non ", ["expected"], "). Supprimez cette connexion et ajoutez-la à nouveau."],
