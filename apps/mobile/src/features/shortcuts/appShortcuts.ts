@@ -1,3 +1,8 @@
+import {
+  clampMobileQuickActionCount,
+  MAX_MOBILE_QUICK_ACTIONS,
+  type CaptainQuickAction,
+} from "@t3tools/client-runtime/captain-quick-actions";
 import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
 import type { Action } from "expo-quick-actions";
 import { type M, mSource, msg } from "gt-react-native";
@@ -42,19 +47,61 @@ export function shortcutHref(action: Action): string | null {
   return allowedShortcutHref(action.params?.href);
 }
 
+export function quickActionsEqual(
+  left: ReadonlyArray<Action>,
+  right: ReadonlyArray<Action>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  return left.every((action, index) => {
+    const other = right[index]!;
+    return (
+      action.id === other.id &&
+      action.title === other.title &&
+      action.subtitle === other.subtitle &&
+      action.icon === other.icon &&
+      action.params?.href === other.params?.href
+    );
+  });
+}
+
 /**
- * App-icon Quick Actions shown on long-press (iOS/iPadOS Home Screen & Dock, Android Launcher).
- * iOS renders index 0 closest to the icon (very bottom when in the Dock/bottom rows, top when near
- * the top edge): 1st New chat, 2nd Show quota, 3rd Show recents, 4th Unread notifications.
+ * App-icon Quick Actions ordered closest to the icon on iOS (index 0 at bottom in Dock/lower rows).
+ * Ranked captains occupy `0..min(captains.length, maxCount) - 1`; outer slots fall back to defaults.
  */
 export function buildQuickActions(
   platform: "ios" | "android",
   m: M = mSource,
   unreadCount = 0,
+  captains: ReadonlyArray<CaptainQuickAction> = [],
+  maxCount = MAX_MOBILE_QUICK_ACTIONS,
 ): Action[] {
+  const limit = clampMobileQuickActionCount(maxCount);
+  if (limit === 0) return [];
+
   const ios = platform === "ios";
+  const captainActions: Action[] = captains.slice(0, limit).map((captain) => {
+    const subtitle =
+      captain.subtitle ??
+      (captain.captainKind === "chief" ? m(msg("Chief of captains")) : m(msg("Captain")));
+    return {
+      id: captain.id,
+      title: captain.title,
+      ...(ios ? { subtitle } : {}),
+      icon: ios
+        ? captain.captainKind === "chief"
+          ? "symbol:crown"
+          : "symbol:star.circle"
+        : SHORTCUT_ICON,
+      params: { href: captain.href },
+    };
+  });
+
+  const remaining = limit - captainActions.length;
+  if (remaining <= 0) return captainActions;
+
   const unreadSubtitle = unreadNotificationCountSubtitle(unreadCount, m);
-  return [
+  const fallbackActions: Action[] = [
     {
       id: NEW_CHAT_SHORTCUT_ID,
       title: m(msg("New chat")),
@@ -81,4 +128,6 @@ export function buildQuickActions(
       params: { href: UNREAD_NOTIFICATIONS_SHORTCUT_HREF },
     },
   ];
+
+  return [...captainActions, ...fallbackActions.slice(0, remaining)];
 }

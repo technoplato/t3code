@@ -42,6 +42,7 @@
     "./composerThreadItems": "./src/composerThreadItems.ts",
     "./keybinding-when": "./src/keybindingWhen.ts",
     "./keybinding-rebind": "./src/keybindingRebind.ts",
+    "./captain-quick-actions": "./src/captainQuickActions.ts",
     "./composer-shortcut-context": "./src/composerShortcutContext.ts",
     "./composer-scaling": "./src/composerScaling.ts",
     "./composer-model-mentions": "./src/composerModelMentions.ts",

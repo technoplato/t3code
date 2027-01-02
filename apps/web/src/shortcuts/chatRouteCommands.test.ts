@@ -126,4 +126,22 @@ describe("new thread commands", () => {
       projectId: "remote",
     });
   });
+
+  it("handles the desktop Dock menu new-chat action", () => {
+    using _settings = vi
+      .spyOn(settings, "getClientSettings")
+      .mockReturnValue({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+    using _projects = vi.spyOn(entities, "readProjects").mockReturnValue([project("active")]);
+    using _ready = vi
+      .spyOn(projectsState, "defaultProjectFallbackReadyAtom")
+      .mockReturnValue(Atom.make(true));
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    using _register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    using stack = new DisposableStack();
+    stack.defer(installChatRouteCommands(router));
+
+    dispatcher.dispatchMenuAction("new-chat");
+    expect(startLocal).toHaveBeenCalledOnce();
+  });
 });

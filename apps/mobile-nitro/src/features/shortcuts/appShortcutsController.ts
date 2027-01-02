@@ -1,0 +1,92 @@
+import type { CaptainQuickAction } from "@t3tools/client-runtime/captain-quick-actions";
+import type { AppShortcutItem } from "app-t3platform";
+import type * as Atom from "effect/reactivity/Atom";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
+
+import type { AppLink } from "../../navigation/appLinks.ts";
+import { appShortcutItemsEqual, buildAppShortcutItems, shortcutLink } from "./appShortcuts.ts";
+
+const INITIAL_SHORTCUT_SYNC_DELAY_MS = 800;
+
+export interface AppShortcutsPlatform {
+  readonly setAppShortcutListener: (listener: ((href: string) => void) | undefined) => void;
+  readonly setAppShortcuts: (items: AppShortcutItem[]) => void;
+}
+
+export interface AppShortcutsControllerDeps {
+  readonly platform: AppShortcutsPlatform;
+  readonly openLink: (link: AppLink) => void;
+  readonly registry: Pick<AtomRegistry.AtomRegistry, "get" | "subscribe">;
+  readonly captainsAtom: Atom.Atom<ReadonlyArray<CaptainQuickAction>>;
+  readonly unreadCountAtom: Atom.Atom<number>;
+}
+
+export interface AppShortcutsController {
+  readonly republish: () => void;
+  readonly dispose: () => void;
+}
+
+/**
+ * Pure runtime controller for Nitro app-icon quick actions: routes taps, defers publishing past
+ * cold start, subscribes to captains + unread count, and dedupes unchanged shortcut payloads.
+ */
+export function createAppShortcutsController(
+  deps: AppShortcutsControllerDeps,
+): AppShortcutsController {
+  const { platform, openLink, registry, captainsAtom, unreadCountAtom } = deps;
+  try {
+    platform.setAppShortcutListener((rawHref) => {
+      const link = shortcutLink(rawHref);
+      if (link !== null) openLink(link);
+    });
+  } catch {}
+
+  let disposed = false;
+  let lastPublishedItems: ReadonlyArray<AppShortcutItem> | null = null;
+  let unsubscribeCaptains: (() => void) | null = null;
+  let unsubscribeUnread: (() => void) | null = null;
+
+  const publish = (force = false) => {
+    if (disposed) return;
+    const captains = registry.get(captainsAtom);
+    const normalizedCount = Math.max(0, Math.floor(registry.get(unreadCountAtom)));
+    const nextItems = buildAppShortcutItems(undefined, normalizedCount, captains);
+    if (
+      !force &&
+      lastPublishedItems !== null &&
+      appShortcutItemsEqual(lastPublishedItems, nextItems)
+    ) {
+      return;
+    }
+    try {
+      platform.setAppShortcuts(nextItems);
+      lastPublishedItems = nextItems;
+    } catch {
+      lastPublishedItems = null;
+    }
+  };
+
+  // Defer publishing shortcuts past cold launch.
+  const initTimer = setTimeout(() => {
+    if (disposed) return;
+    unsubscribeCaptains = registry.subscribe(captainsAtom, () => publish(), {
+      immediate: true,
+    });
+    unsubscribeUnread = registry.subscribe(unreadCountAtom, () => publish());
+  }, INITIAL_SHORTCUT_SYNC_DELAY_MS);
+
+  return {
+    republish: () => publish(true),
+    dispose: () => {
+      disposed = true;
+      clearTimeout(initTimer);
+      unsubscribeCaptains?.();
+      unsubscribeCaptains = null;
+      unsubscribeUnread?.();
+      unsubscribeUnread = null;
+      try {
+        platform.setAppShortcutListener(undefined);
+      } catch {}
+    },
+  };
+}

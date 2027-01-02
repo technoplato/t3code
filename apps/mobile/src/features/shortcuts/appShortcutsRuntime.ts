@@ -1,13 +1,24 @@
+import {
+  clampMobileQuickActionCount,
+  MAX_MOBILE_QUICK_ACTIONS,
+} from "@t3tools/client-runtime/captain-quick-actions";
 import { requireOptionalNativeModule } from "expo";
-import { getMessages, mSource } from "gt-react-native";
+import type { Action } from "expo-quick-actions";
 import * as QuickActions from "expo-quick-actions";
-import { Platform } from "react-native";
+import { getMessages, mSource } from "gt-react-native";
+import { AppState, Platform } from "react-native";
 
 import { whenRootNavigationReady } from "../../lib/rootNavigation";
 import { consumeAndroidLaunchIntent } from "../../native/androidLaunchIntent";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { unreadNotificationCountAtom } from "../agent-awareness/unreadNotifications";
-import { allowedShortcutHref, buildQuickActions, shortcutHref } from "./appShortcuts";
+import {
+  allowedShortcutHref,
+  buildQuickActions,
+  quickActionsEqual,
+  shortcutHref,
+} from "./appShortcuts";
+import { captainQuickActionsAtom } from "./captainQuickActions";
 
 interface AppIntentNavigationModule {
   consumePendingAppIntentHrefs?(): ReadonlyArray<string>;
@@ -92,39 +103,87 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
   }
 
   const platform = Platform.OS;
-  let lastPublishedCount: number | null = null;
+  let lastPublishedItems: ReadonlyArray<Action> | null = null;
+  let pendingAndroidPublish = false;
+  let pendingAndroidForce = false;
   let publishGeneration = 0;
 
-  const publish = (unreadCount: number, force = false) => {
-    const normalizedCount = Math.max(0, Math.floor(unreadCount));
-    if (!force && lastPublishedCount === normalizedCount) return;
-    lastPublishedCount = normalizedCount;
+  const publish = (force = false) => {
+    if (disposed) return;
+    const maxCount =
+      platform === "android"
+        ? clampMobileQuickActionCount(QuickActions.maxCount)
+        : MAX_MOBILE_QUICK_ACTIONS;
+    if (maxCount === 0) return;
+
+    // ExpoQuickActionsModule.kt accesses `currentActivity!!`; defer while backgrounded on Android.
+    if (platform === "android" && AppState.currentState !== "active") {
+      pendingAndroidPublish = true;
+      pendingAndroidForce ||= force;
+      return;
+    }
+
+    const captains = appAtomRegistry.get(captainQuickActionsAtom);
+    const unreadCount =
+      platform === "ios"
+        ? Math.max(0, Math.floor(appAtomRegistry.get(unreadNotificationCountAtom)))
+        : 0;
     const generation = ++publishGeneration;
     void getMessages()
       .catch(() => mSource)
       .then((messages) => {
         if (disposed || generation !== publishGeneration) return;
-        return QuickActions.setItems(buildQuickActions(platform, messages, normalizedCount));
+        if (platform === "android" && AppState.currentState !== "active") {
+          pendingAndroidPublish = true;
+          pendingAndroidForce ||= force;
+          return;
+        }
+        const nextItems = buildQuickActions(platform, messages, unreadCount, captains, maxCount);
+        if (
+          !force &&
+          lastPublishedItems !== null &&
+          quickActionsEqual(lastPublishedItems, nextItems)
+        ) {
+          pendingAndroidPublish = false;
+          pendingAndroidForce = false;
+          return;
+        }
+        lastPublishedItems = nextItems;
+        pendingAndroidPublish = false;
+        pendingAndroidForce = false;
+        return QuickActions.setItems(nextItems);
       })
       .catch((error: unknown) => {
+        if (generation === publishGeneration) {
+          lastPublishedItems = null;
+        }
         console.warn("[app-shortcuts] failed to update quick actions", error);
       });
   };
 
   const republish = () => {
-    publish(appAtomRegistry.get(unreadNotificationCountAtom), true);
+    publish(true);
   };
   installedRepublish = republish;
 
+  const unsubscribeCaptains = appAtomRegistry.subscribe(captainQuickActionsAtom, () => publish(), {
+    immediate: true,
+  });
   const unsubscribeUnread =
     platform === "ios"
-      ? appAtomRegistry.subscribe(unreadNotificationCountAtom, (count) => publish(count), {
-          immediate: true,
+      ? appAtomRegistry.subscribe(unreadNotificationCountAtom, () => publish())
+      : () => {};
+  const appStateSubscription =
+    platform === "android"
+      ? AppState.addEventListener("change", (nextState) => {
+          if (nextState === "active" && pendingAndroidPublish) {
+            const force = pendingAndroidForce;
+            pendingAndroidPublish = false;
+            pendingAndroidForce = false;
+            publish(force);
+          }
         })
-      : (() => {
-          publish(0);
-          return () => {};
-        })();
+      : null;
 
   return () => {
     disposed = true;
@@ -132,6 +191,8 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     subscription.remove();
     appIntentSubscription?.remove();
     appIntentModule?.stopAppIntentNavigation?.();
+    unsubscribeCaptains();
     unsubscribeUnread();
+    appStateSubscription?.remove();
   };
 }

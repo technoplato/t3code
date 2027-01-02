@@ -1181,6 +1181,21 @@ export const DesktopRecentMediaFileSchema = Schema.Struct({
 });
 export type DesktopRecentMediaFile = typeof DesktopRecentMediaFileSchema.Type;
 
+export const DesktopCaptainQuickActionSchema = Schema.Struct({
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  environmentId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  threadId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  subtitle: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  captainKind: Schema.Literals(["project", "chief"]),
+  href: Schema.String.check(
+    Schema.isPattern(/^\/threads\/[^/?#]+\/[^/?#]+$/),
+    Schema.isMaxLength(512),
+  ),
+  deepLinkUrl: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
+});
+export type DesktopCaptainQuickAction = typeof DesktopCaptainQuickActionSchema.Type;
+
 export interface DesktopBridge {
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
@@ -1200,6 +1215,7 @@ export interface DesktopBridge {
   restartAudioService?: () => Promise<boolean>;
   setNotificationBadge: (badge: { count: number; image: string | null }) => Promise<void>;
   onNotificationBadgeClear: (listener: () => void) => () => void;
+  setCaptainQuickActions?: (captains: readonly DesktopCaptainQuickAction[]) => Promise<void>;
   onSystemResume: (listener: () => void) => () => void;
   onTrackpadScrollBegin: (listener: () => void) => () => void;
   onTrackpadScrollEnd: (listener: () => void) => () => void;
