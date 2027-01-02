@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 
 import {
@@ -169,6 +169,23 @@ describe("decodePreferences", () => {
         windowOrder: { antigravity: ["session:gemini-5h", "weekly:gemini-weekly"] },
       },
       usageLimitAccountsUpdatedAt: 1_750_000_000_500,
+      threadScrollPositions: [
+        {
+          environmentId: EnvironmentId.make("env-1"),
+          threadId: ThreadId.make("thread-1"),
+          atEnd: true,
+          updatedAt: 1_750_000_000_600,
+        },
+      ],
+      threadNavigationHistory: [
+        {
+          environmentId: EnvironmentId.make("env-1"),
+          threadId: ThreadId.make("thread-1"),
+          projectId: ProjectId.make("proj-1"),
+          title: "Fix history",
+          visitedAt: 1_750_000_000_700,
+        },
+      ],
     } as const;
     expect(decodePreferences(encodePreferences(preferences))).toEqual(preferences);
   });

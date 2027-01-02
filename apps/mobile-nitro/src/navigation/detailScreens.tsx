@@ -281,7 +281,9 @@ export function detailScreens(m: MessageResolver) {
       <DetailStack.Screen
         name="ThreadHistory"
         component={ThreadHistoryScreen}
-        options={{ title: m(msg({ context: "button that lists recently opened threads" })`History`) }}
+        options={{
+          title: m(msg({ context: "button that lists recently opened threads" })`History`),
+        }}
       />
       <DetailStack.Screen
         name="ThreadBackgroundWork"

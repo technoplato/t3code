@@ -3,15 +3,12 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
-  isSubagentThreadId,
   mergeThreadNavigationHistories,
-  withoutThreadVisit,
-  withThreadVisit,
   type ThreadVisit,
   type ThreadVisitDetails,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -27,6 +24,14 @@ import {
   serverEnvironment,
   sessionHasScope,
 } from "./server.ts";
+import {
+  decideNitroThreadVisitEffect,
+  planNitroThreadHistorySeed,
+  planNitroThreadVisitRecord,
+  planNitroThreadVisitRemoval,
+  type NitroConnectedHistoryServer,
+  type NitroVisitEffectState,
+} from "./threadNavigationHistory.logic.ts";
 
 let optimisticLocalHistory: ReadonlyArray<ThreadVisit> = EMPTY_THREAD_NAVIGATION_HISTORY;
 
@@ -37,70 +42,19 @@ function readLocalNitroThreadNavigationHistory(): ReadonlyArray<ThreadVisit> {
   ]);
 }
 
-function readConnectedEnvironmentIds(): ReadonlyArray<EnvironmentId> {
+function readConnectedHistoryServers(): ReadonlyArray<NitroConnectedHistoryServer> {
   const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
-  const ids: EnvironmentId[] = [];
+  const servers: NitroConnectedHistoryServer[] = [];
   for (const [environmentId, presentation] of presentations) {
-    if (presentation.connection.phase === "connected") {
-      ids.push(environmentId);
-    }
+    if (presentation.connection.phase !== "connected") continue;
+    servers.push({
+      environmentId,
+      canWrite: readEnvironmentScope(environmentId, AuthSettingsWriteScope),
+      history: appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))
+        ?.threadNavigationHistory,
+    });
   }
-  return ids;
-}
-
-function readConnectedServerHistories(): ReadonlyArray<ReadonlyArray<ThreadVisit>> {
-  const histories: Array<ReadonlyArray<ThreadVisit>> = [];
-  for (const environmentId of readConnectedEnvironmentIds()) {
-    const history = appAtomRegistry.get(
-      serverEnvironment.settingsValueAtom(environmentId),
-    )?.threadNavigationHistory;
-    if (history !== undefined && history.length > 0) {
-      histories.push(history);
-    }
-  }
-  return histories;
-}
-
-function syncRecordedNitroThreadVisits(
-  entry: ThreadVisit,
-  localHistory: ReadonlyArray<ThreadVisit>,
-): void {
-  const connectedIds = readConnectedEnvironmentIds();
-  if (connectedIds.length === 0) return;
-
-  let mergedSeed: ReadonlyArray<ThreadVisit> | null = null;
-  for (const environmentId of connectedIds) {
-    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) continue;
-    const serverHistory = appAtomRegistry.get(
-      serverEnvironment.settingsValueAtom(environmentId),
-    )?.threadNavigationHistory;
-    const shouldSeed = serverHistory !== undefined && serverHistory.length === 0;
-    const visits = shouldSeed
-      ? (mergedSeed ??= mergeThreadNavigationHistories([
-          localHistory,
-          ...readConnectedServerHistories(),
-        ]))
-      : [entry];
-    if (visits.length === 0) continue;
-    void runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.updateSettings,
-      { environmentId, input: { patch: { recordThreadNavigationVisits: visits } } },
-      { reportFailure: false },
-    );
-  }
-}
-
-function syncRemovedNitroThreadVisit(ref: ScopedThreadRef): void {
-  for (const environmentId of readConnectedEnvironmentIds()) {
-    if (!readEnvironmentScope(environmentId, AuthSettingsWriteScope)) continue;
-    void runAtomCommand(
-      appAtomRegistry,
-      serverEnvironment.updateSettings,
-      { environmentId, input: { patch: { removeThreadNavigationVisit: ref } } },
-      { reportFailure: false },
-    );
-  }
+  return servers;
 }
 
 export function useNitroThreadNavigationHistory(): ReadonlyArray<ThreadVisit> {
@@ -114,19 +68,26 @@ export function recordNitroThreadVisit(
   visit: ThreadVisitDetails,
   options?: { readonly refreshTimestamp?: boolean },
 ): void {
-  if (isSubagentThreadId(visit.threadId)) return;
-  const now = Date.now();
-  const nextLocalHistory = withThreadVisit(
-    readLocalNitroThreadNavigationHistory(),
+  const plan = planNitroThreadVisitRecord({
     visit,
-    now,
-    options,
-  );
-  optimisticLocalHistory = nextLocalHistory;
-  void savePreferences({ threadNavigationHistory: nextLocalHistory });
-  const entry = nextLocalHistory[0];
-  if (entry !== undefined) {
-    syncRecordedNitroThreadVisits(entry, nextLocalHistory);
+    now: Date.now(),
+    localHistory: readLocalNitroThreadNavigationHistory(),
+    connectedServers: readConnectedHistoryServers(),
+    ...(options === undefined ? {} : { options }),
+  });
+  if (plan.skipped) return;
+  optimisticLocalHistory = plan.nextLocalHistory;
+  void savePreferences({ threadNavigationHistory: plan.nextLocalHistory });
+  for (const patch of plan.serverPatches) {
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      {
+        environmentId: patch.environmentId,
+        input: { patch: { recordThreadNavigationVisits: patch.visits } },
+      },
+      { reportFailure: false },
+    );
   }
 }
 
@@ -135,14 +96,21 @@ export function recordNitroThreadVisit(
  * (settled, or its environment offline) keeps its entry.
  */
 export function removeNitroThreadVisit(ref: ScopedThreadRef): void {
-  const nextLocalHistory = withoutThreadVisit(readLocalNitroThreadNavigationHistory(), ref);
-  optimisticLocalHistory = nextLocalHistory;
-  void savePreferences({ threadNavigationHistory: nextLocalHistory });
-  syncRemovedNitroThreadVisit(ref);
-}
-
-export function resetNitroThreadNavigationHistoryForTests(): void {
-  optimisticLocalHistory = EMPTY_THREAD_NAVIGATION_HISTORY;
+  const plan = planNitroThreadVisitRemoval({
+    ref,
+    localHistory: readLocalNitroThreadNavigationHistory(),
+    connectedServers: readConnectedHistoryServers(),
+  });
+  optimisticLocalHistory = plan.nextLocalHistory;
+  void savePreferences({ threadNavigationHistory: plan.nextLocalHistory });
+  for (const environmentId of plan.targetEnvironmentIds) {
+    void runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.updateSettings,
+      { environmentId, input: { patch: { removeThreadNavigationVisit: ref } } },
+      { reportFailure: false },
+    );
+  }
 }
 
 const attemptedHistorySeedGenerations = new Map<EnvironmentId, number>();
@@ -168,24 +136,20 @@ const nitroThreadNavigationHistorySyncTargetsAtom = Atom.make((get) =>
 ).pipe(Atom.withLabel("nitro:thread-navigation-history-sync-targets"));
 
 function seedEmptyServersWithNitroThreadNavigationHistory(): void {
-  const targets = appAtomRegistry.get(nitroThreadNavigationHistorySyncTargetsAtom);
-  if (targets.length === 0) return;
-
-  const localHistory = readLocalNitroThreadNavigationHistory();
-  const seed = mergeThreadNavigationHistories([
-    localHistory,
-    ...targets.map((target) => target.history),
-  ]);
-  if (seed.length === 0) return;
-
-  for (const { environmentId, generation, canWrite, history } of targets) {
-    if (!canWrite || history.length > 0) continue;
-    if (attemptedHistorySeedGenerations.get(environmentId) === generation) continue;
-    attemptedHistorySeedGenerations.set(environmentId, generation);
+  const plans = planNitroThreadHistorySeed({
+    localHistory: readLocalNitroThreadNavigationHistory(),
+    targets: appAtomRegistry.get(nitroThreadNavigationHistorySyncTargetsAtom),
+    attemptedGenerations: attemptedHistorySeedGenerations,
+  });
+  for (const plan of plans) {
+    attemptedHistorySeedGenerations.set(plan.environmentId, plan.generation);
     void runAtomCommand(
       appAtomRegistry,
       serverEnvironment.updateSettings,
-      { environmentId, input: { patch: { recordThreadNavigationVisits: seed } } },
+      {
+        environmentId: plan.environmentId,
+        input: { patch: { recordThreadNavigationVisits: plan.visits } },
+      },
       { reportFailure: false },
     );
   }
@@ -198,10 +162,7 @@ export function startNitroThreadNavigationHistorySync(): () => void {
       nitroThreadNavigationHistorySyncTargetsAtom,
       seedEmptyServersWithNitroThreadNavigationHistory,
     ),
-    appAtomRegistry.subscribe(
-      preferencesAtom,
-      seedEmptyServersWithNitroThreadNavigationHistory,
-    ),
+    appAtomRegistry.subscribe(preferencesAtom, seedEmptyServersWithNitroThreadNavigationHistory),
   ];
   seedEmptyServersWithNitroThreadNavigationHistory();
   return () => {
@@ -219,40 +180,33 @@ export function useRecordNitroThreadVisit(visit: ThreadVisitDetails | null, show
   const threadId = visit?.threadId;
   const projectId = visit?.projectId;
   const title = visit?.title;
-  const lastStateRef = useRef<{
-    key: string | null;
-    shown: boolean;
-    projectId: ProjectId | undefined;
-    title: string | undefined;
-  }>({ key: null, shown: false, projectId: undefined, title: undefined });
+  const lastStateRef = useRef<NitroVisitEffectState>({
+    key: null,
+    shown: false,
+    projectId: undefined,
+    title: undefined,
+  });
 
   useEffect(() => {
+    const decision = decideNitroThreadVisitEffect(lastStateRef.current, {
+      key,
+      shown,
+      projectId,
+      title,
+    });
+    lastStateRef.current = decision.nextState;
     if (
-      !shown ||
-      key === null ||
+      decision.refreshTimestamp === null ||
       environmentId === undefined ||
       threadId === undefined ||
       projectId === undefined ||
       title === undefined
     ) {
-      lastStateRef.current.shown = false;
       return;
     }
-    const previous = lastStateRef.current;
-    const isNewArrival = !previous.shown || previous.key !== key;
-    const metadataChanged =
-      previous.key === key && (previous.projectId !== projectId || previous.title !== title);
-    lastStateRef.current = { key, shown: true, projectId, title };
-    if (isNewArrival) {
-      recordNitroThreadVisit(
-        { environmentId, threadId, projectId, title },
-        { refreshTimestamp: true },
-      );
-    } else if (metadataChanged) {
-      recordNitroThreadVisit(
-        { environmentId, threadId, projectId, title },
-        { refreshTimestamp: false },
-      );
-    }
+    recordNitroThreadVisit(
+      { environmentId, threadId, projectId, title },
+      { refreshTimestamp: decision.refreshTimestamp },
+    );
   }, [key, shown, environmentId, threadId, projectId, title]);
 }

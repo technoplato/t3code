@@ -145,7 +145,10 @@ export function nitroHistoryProjectKey(row: NitroThreadHistoryRow): string | nul
 export function buildNitroHistoryProjectOptions(
   rows: ReadonlyArray<NitroThreadHistoryRow>,
 ): ReadonlyArray<NitroHistoryProjectOption> {
-  const byKey = new Map<string, { title: string; count: number; project: NitroThreadHistoryProject }>();
+  const byKey = new Map<
+    string,
+    { title: string; count: number; project: NitroThreadHistoryProject }
+  >();
   for (const row of rows) {
     const key = nitroHistoryProjectKey(row);
     if (key === null || row.project === null) continue;

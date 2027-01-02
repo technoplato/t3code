@@ -210,7 +210,8 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     const shell = registry
       .get(environmentThreadShells.visibleThreadShellsAtom)
       .find(
-        (candidate) => candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
+        (candidate) =>
+          candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
       );
     if (shell !== undefined) {
       if (!isExcludedFromThreadHistoryShell(shell)) {
@@ -274,8 +275,11 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
       currentKey === null || draftIdOf(currentKey) !== null
         ? null
         : parseScopedThreadKey(currentKey);
-    const { syncedRows, openableKeys: allowedKeys, fallbackVisitsByKey } =
-      readSyncedHistorySnapshot(currentThread);
+    const {
+      syncedRows,
+      openableKeys: allowedKeys,
+      fallbackVisitsByKey,
+    } = readSyncedHistorySnapshot(currentThread);
     const { keys, ownCount } = recentThreadList({
       windowVisits: readThreadVisitEntries(),
       syncedVisits: syncedRows.map((row) => ({
@@ -347,7 +351,8 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     const shell = registry
       .get(environmentThreadShells.visibleThreadShellsAtom)
       .find(
-        (candidate) => candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
+        (candidate) =>
+          candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
       );
     if (shell !== undefined && isExcludedFromThreadHistoryShell(shell)) return;
     recordThreadVisit(key);

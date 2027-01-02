@@ -1,9 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import {
-  useNavigation,
-  useNavigationState,
-  type StaticScreenProps,
-} from "@react-navigation/native";
+import { useNavigation, useNavigationState, type StaticScreenProps } from "@react-navigation/native";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
@@ -20,13 +16,7 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Haptics from "expo-haptics";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import {
-  Pressable,
-  ScrollView,
-  TextInput,
-  useWindowDimensions,
-  View,
-} from "react-native";
+import { Pressable, ScrollView, TextInput, useWindowDimensions, View } from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 

@@ -29,7 +29,7 @@ import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { environmentSummaries } from "~/state/presentation";
 import { environmentProjects } from "~/state/projects";
-import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "~/state/server";
+import { primaryServerKeybindingsAtom } from "~/state/server";
 import { environmentThreadShells } from "~/state/threads";
 import { act, fakeTimers, render } from "../../../test/render";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
@@ -73,11 +73,6 @@ function threadShell(
   overrides?: {
     readonly relationshipToParent?: "fork" | "subagent" | null;
     readonly sideChat?: boolean;
-    readonly opens?: {
-      readonly openedAt: number;
-      readonly score: number;
-      readonly picks: ReadonlyArray<number>;
-    } | null;
   },
 ) {
   const id = ThreadId.make(name);
@@ -94,7 +89,8 @@ function threadShell(
     activeProviderThreadId: null,
     lineage: {
       rootThreadId: id,
-      parentThreadId: overrides?.relationshipToParent === "subagent" ? ThreadId.make("thread-a") : null,
+      parentThreadId:
+        overrides?.relationshipToParent === "subagent" ? ThreadId.make("thread-a") : null,
       relationshipToParent: overrides?.relationshipToParent ?? null,
       ...(overrides?.sideChat === true ? { sideChat: true } : {}),
     },
@@ -117,7 +113,6 @@ function threadShell(
     settledAt: null,
     lastVisitedAt: AT,
     deletedAt: null,
-    ...(overrides?.opens !== undefined ? { opens: overrides.opens } : {}),
   });
 }
 
@@ -209,11 +204,8 @@ function createTestRegistry(threads: ReadonlyArray<ReturnType<typeof threadShell
   const registry = AtomRegistry.make({
     initialValues: [
       seed(primaryServerKeybindingsAtom, TEST_KEYBINDINGS),
-      seed(environmentServerConfigsAtom, new Map()),
       seed(environmentThreadShells.visibleThreadShellsAtom, threads),
       seed(environmentThreadShells.liveNavigationThreadShellsAtom, threads),
-      seed(environmentThreadShells.hiddenThreadKeysAtom, new Set<string>()),
-      seed(environmentThreadShells.anyEnvironmentHidingAtom, false),
       ...threads.map((thread) =>
         seed(
           environmentThreadShells.quietThreadShellAtom(

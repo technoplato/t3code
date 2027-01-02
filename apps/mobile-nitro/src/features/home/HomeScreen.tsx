@@ -1892,7 +1892,9 @@ function ChatsContent() {
                 items: [
                   {
                     id: "history",
-                    title: m(msg({ context: "button that lists recently opened threads" })`History`),
+                    title: m(
+                      msg({ context: "button that lists recently opened threads" })`History`,
+                    ),
                     systemImage: "clock.arrow.circlepath",
                   },
                 ],

@@ -165,7 +165,10 @@ describe("thread history shell exclusion", () => {
     const sideChat = makeShell("thread-side", { relationshipToParent: null, sideChat: true });
     const workflow = makeShell("thread-wf", { relationshipToParent: null, workflowStep: true });
     const delegatedById = makeShell("thread:delegated-task:123", { relationshipToParent: null });
-    const unvisited = { ...makeShell("thread-unvisited", { relationshipToParent: null }), opens: null };
+    const unvisited = {
+      ...makeShell("thread-unvisited", { relationshipToParent: null }),
+      opens: null,
+    };
 
     expect(isExcludedFromThreadHistoryShell(listed)).toBe(false);
     expect(isExcludedFromThreadHistoryShell(fork)).toBe(false);

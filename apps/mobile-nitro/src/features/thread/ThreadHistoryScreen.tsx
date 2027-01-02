@@ -43,11 +43,7 @@ import {
   recordNitroThreadVisit,
   useNitroThreadNavigationHistory,
 } from "../../state/threadNavigationHistory.ts";
-import {
-  environmentProjects,
-  environmentThreadShells,
-  warmThread,
-} from "../../state/threads.ts";
+import { environmentProjects, environmentThreadShells, warmThread } from "../../state/threads.ts";
 import { ContextMenu, type MenuEntry } from "../../ui/ContextMenu.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ButtonChip, ChipRow, FilterMenuChip } from "../../ui/MenuChips.tsx";
@@ -182,7 +178,8 @@ function HistoryRowCard(props: {
         ? (row.createdTimeLabel ?? row.activityTimeLabel ?? row.visitedTimeLabel)
         : (row.visitedTimeLabel ?? row.activityTimeLabel);
   const metadataParts = [row.context, row.branch].filter((part): part is string => Boolean(part));
-  const previewText = row.activeActivity ?? row.summary ?? row.latestAssistantText ?? row.latestUserText;
+  const previewText =
+    row.activeActivity ?? row.summary ?? row.latestAssistantText ?? row.latestUserText;
 
   const menuEntries = (): ReadonlyArray<MenuEntry> => {
     if (shell === null) return [];
@@ -576,7 +573,8 @@ export function ThreadHistoryScreen() {
   );
 
   const filteredRows = useMemo(
-    () => filterThreadHistoryItems(projectAndSearchRows, selectedFilters, nitroHistoryFilterSubject),
+    () =>
+      filterThreadHistoryItems(projectAndSearchRows, selectedFilters, nitroHistoryFilterSubject),
     [projectAndSearchRows, selectedFilters],
   );
 
