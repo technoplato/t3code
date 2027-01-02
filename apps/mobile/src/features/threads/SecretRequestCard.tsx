@@ -64,12 +64,19 @@ export function fillPendingSecretRequest(
 const NO_SOURCES: ReadonlyArray<SecretRequestSource> = [];
 const EMPTY_SECRET_PROVIDERS: ServerSettings["secretProviders"] = {};
 
+export interface SecretFieldFocusLayout {
+  readonly y: number;
+  readonly height: number;
+}
+
 export function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly iconColor: ColorValue;
   /** True when rendered inside a unified docked request card that already owns the outer border. */
   readonly embedded?: boolean;
+  readonly onInputFocusChange?: (focused: boolean) => void;
+  readonly onFieldFocus?: (layout: SecretFieldFocusLayout) => void;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
@@ -82,6 +89,8 @@ export function SecretRequestCard(props: {
         item={item}
         iconColor={props.iconColor}
         embedded={props.embedded}
+        onInputFocusChange={props.onInputFocusChange}
+        onFieldFocus={props.onFieldFocus}
       />
     );
   }
@@ -106,6 +115,8 @@ function PendingSecretRequestForm(props: {
   readonly item: SecretRequestItem;
   readonly iconColor: ColorValue;
   readonly embedded?: boolean;
+  readonly onInputFocusChange?: (focused: boolean) => void;
+  readonly onFieldFocus?: (layout: SecretFieldFocusLayout) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -144,6 +155,26 @@ function PendingSecretRequestForm(props: {
   // Submit then a tap can both run before a re-render; this guard is synchronous.
   const inFlight = useRef(false);
   const inputRefs = useRef<Array<SecretTextInputHandle | null>>([]);
+  const fieldLayoutsRef = useRef<Record<string, SecretFieldFocusLayout>>({});
+  const focusedRef = useRef(false);
+  const onInputFocusChange = props.onInputFocusChange;
+  const releaseFocus = useEffectEvent(() => {
+    if (focusedRef.current) onInputFocusChange?.(false);
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases keyboard focus state on unmount since unmounted native inputs do not emit blur
+  useEffect(() => () => releaseFocus(), []);
+  const handleFieldFocus = (fieldKey: string) => {
+    focusedRef.current = true;
+    onInputFocusChange?.(true);
+    const layout = fieldLayoutsRef.current[fieldKey];
+    if (layout !== undefined) {
+      props.onFieldFocus?.(layout);
+    }
+  };
+  const handleFieldBlur = () => {
+    focusedRef.current = false;
+    onInputFocusChange?.(false);
+  };
   const fill = useEffectEvent((value: string) => {
     if (inFlight.current || source !== null) return false;
     const input = inputs.find(
@@ -290,6 +321,8 @@ function PendingSecretRequestForm(props: {
               onChangeText={(value) => setValues((current) => ({ ...current, [input.key]: value }))}
               editable={!submitting}
               returnKeyType={last ? "done" : "next"}
+              onFocus={() => handleFieldFocus(input.key)}
+              onBlur={handleFieldBlur}
               onSubmitEditing={(value) =>
                 last
                   ? save({ ...values, [input.key]: value })
@@ -297,40 +330,56 @@ function PendingSecretRequestForm(props: {
               }
             />
           );
-          return multiple ? (
-            <View key={input.key} className="gap-1.5">
-              <Text
-                className="font-t3-medium text-sm text-foreground-muted"
-                style={{ writingDirection: input.labelDirection }}
-              >
-                {withTextDirectionMark(input.label, input.labelDirection)}
-              </Text>
+          return (
+            <View
+              key={input.key}
+              className={multiple ? "gap-1.5" : undefined}
+              onLayout={(event) => {
+                const { y, height } = event.nativeEvent.layout;
+                fieldLayoutsRef.current[input.key] = { y, height };
+              }}
+            >
+              {multiple ? (
+                <Text
+                  className="font-t3-medium text-sm text-foreground-muted"
+                  style={{ writingDirection: input.labelDirection }}
+                >
+                  {withTextDirectionMark(input.label, input.labelDirection)}
+                </Text>
+              ) : null}
               {field}
             </View>
-          ) : (
-            field
           );
         })
       ) : (
-        <TextInput
-          key={source.id}
-          accessibilityLabel={gt`${{ label: item.label }} reference in ${{ source: source.label }}`}
-          placeholder={source.referencePlaceholder}
-          value={reference}
-          onChangeText={(next) => {
-            setReference(next);
-            setError(null);
+        <View
+          onLayout={(event) => {
+            const { y, height } = event.nativeEvent.layout;
+            fieldLayoutsRef.current[source.id] = { y, height };
           }}
-          editable={!submitting}
-          autoCorrect={false}
-          autoCapitalize="none"
-          autoComplete="off"
-          textContentType="none"
-          importantForAutofill="no"
-          spellCheck={false}
-          returnKeyType="done"
-          onSubmitEditing={() => save(values)}
-        />
+        >
+          <TextInput
+            key={source.id}
+            accessibilityLabel={gt`${{ label: item.label }} reference in ${{ source: source.label }}`}
+            placeholder={source.referencePlaceholder}
+            value={reference}
+            onChangeText={(next) => {
+              setReference(next);
+              setError(null);
+            }}
+            onFocus={() => handleFieldFocus(source.id)}
+            onBlur={handleFieldBlur}
+            editable={!submitting}
+            autoCorrect={false}
+            autoCapitalize="none"
+            autoComplete="off"
+            textContentType="none"
+            importantForAutofill="no"
+            spellCheck={false}
+            returnKeyType="done"
+            onSubmitEditing={() => save(values)}
+          />
+        </View>
       )}
       {error !== null ? (
         <Text

@@ -35,6 +35,8 @@ export function SecretTextInput({
         spellCheck={false}
         returnKeyType={returnKeyType}
         submitBehavior={returnKeyType === "next" ? "submit" : "blurAndSubmit"}
+        onFocus={props.onFocus}
+        onBlur={props.onBlur}
         onSubmitEditing={(event) => props.onSubmitEditing(event.nativeEvent.text)}
       />
       {secret ? (

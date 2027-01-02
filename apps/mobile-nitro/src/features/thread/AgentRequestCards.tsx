@@ -438,7 +438,6 @@ function PendingSecretRequest(props: {
         <Button
           label={m(msg({ context: "verb, refuses the secret request" })`Decline`)}
           tone="text"
-          compact
           disabled={submitting}
           onPress={() => void guarded(() => send({ type: "decline" }))}
         />

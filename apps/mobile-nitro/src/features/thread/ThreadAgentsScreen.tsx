@@ -56,6 +56,7 @@ import { environmentPresentations } from "../../state/environments.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { hasVisibleThreadStatusPills } from "./requestDockStyles.ts";
 import {
   captainRequestsAtom,
   captainRequestThreadsAtom,
@@ -162,14 +163,26 @@ export function useThreadHasSubagents(threadRef: ScopedThreadRef | null): boolea
   }, [descendantShells, familySettled, hasRunningSubagent, subagentsSource, threadRef]);
 }
 
+const NO_FAMILY_ATOM = Atom.make(null);
+const NO_SUBAGENTS_SOURCE_ATOM = Atom.make(null);
+const NO_DESCENDANT_SUBAGENTS_ATOM = Atom.make<ReadonlyArray<OrchestrationV2ThreadShell>>([]);
+
 /** This turn's agents, without the archived children the agents screen leaves out. */
-function useThreadTurnSubagents(threadRef: ScopedThreadRef): ThreadTurnSubagents | null {
+function useThreadTurnSubagents(threadRef: ScopedThreadRef | null): ThreadTurnSubagents | null {
   const familySettled = useAtomValue(
-    threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId),
-    (result) => threadFamilyRead(result) === "settled",
+    threadRef
+      ? threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId)
+      : NO_FAMILY_ATOM,
+    (result) => result !== null && threadFamilyRead(result) === "settled",
   );
-  const subagentsSource = useAtomValue(environmentThreadDetails.subagentsSourceAtom(threadRef));
-  const descendantShells = useAtomValue(environmentThreadShells.descendantSubagentsAtom(threadRef));
+  const subagentsSource = useAtomValue(
+    threadRef ? environmentThreadDetails.subagentsSourceAtom(threadRef) : NO_SUBAGENTS_SOURCE_ATOM,
+  );
+  const descendantShells = useAtomValue(
+    threadRef
+      ? environmentThreadShells.descendantSubagentsAtom(threadRef)
+      : NO_DESCENDANT_SUBAGENTS_ATOM,
+  );
   return useMemo(
     () =>
       subagentsSource === null
@@ -180,6 +193,37 @@ function useThreadTurnSubagents(threadRef: ScopedThreadRef): ThreadTurnSubagents
           }),
     [descendantShells, familySettled, subagentsSource],
   );
+}
+
+/**
+ * Reports whether `ThreadStatusPills` currently renders any pill above docked request cards,
+ * subscribing to subagent atoms only when `enabled` and needed to avoid overhead on normal threads.
+ */
+export function useHasVisibleThreadStatusPills(input: {
+  readonly threadRef: ScopedThreadRef;
+  readonly queuedCount: number;
+  readonly hasSubagents: boolean;
+  readonly traversal?: ThreadStatusPillsTraversalProps | undefined;
+  readonly enabled: boolean;
+}): boolean {
+  const m = useMessages();
+  const hasNonAgentPill = hasVisibleThreadStatusPills({
+    hasAgentPill: false,
+    queuedCount: input.queuedCount,
+    showLastRead: input.traversal?.showLastRead,
+    showStepButtons: input.traversal?.showStepButtons,
+    hasTrailingAction: (input.traversal?.trailingAction ?? null) !== null,
+  });
+  const needsAgentCheck = input.enabled && input.hasSubagents && !hasNonAgentPill;
+  const turn = useThreadTurnSubagents(needsAgentCheck ? input.threadRef : null);
+  const hasAgentPill = needsAgentCheck && resolveSubagentPillSegment(turn, m) !== null;
+  return hasVisibleThreadStatusPills({
+    hasAgentPill,
+    queuedCount: input.queuedCount,
+    showLastRead: input.traversal?.showLastRead,
+    showStepButtons: input.traversal?.showStepButtons,
+    hasTrailingAction: (input.traversal?.trailingAction ?? null) !== null,
+  });
 }
 
 /**
@@ -862,7 +906,15 @@ export function ThreadStatusPills(props: {
   const trailingAction = traversal?.trailingAction ?? null;
   const hasTraversal = showLastRead || showSteps || trailingAction !== null;
 
-  if (agents === null && props.queuedCount === 0 && !hasTraversal) {
+  if (
+    !hasVisibleThreadStatusPills({
+      hasAgentPill: agents !== null,
+      queuedCount: props.queuedCount,
+      showLastRead,
+      showStepButtons: showSteps,
+      hasTrailingAction: trailingAction !== null,
+    })
+  ) {
     return null;
   }
   if (agents === null && !hasTraversal) {

@@ -54,6 +54,7 @@ export function SecretTextInput({
   const [revealed, setRevealed] = useState(false);
   return (
     <View
+      onTouchStart={props.onFocus}
       className={cn(
         "flex-row items-center gap-1",
         plain ? "flex-1" : "min-h-13.5 rounded-2xl border border-input-border bg-input pl-3.5",
@@ -68,7 +69,12 @@ export function SecretTextInput({
                 onMount(
                   native === null
                     ? null
-                    : { focus: () => void native.focus().catch(() => undefined) },
+                    : {
+                        focus: () => {
+                          props.onFocus?.();
+                          void native.focus().catch(() => undefined);
+                        },
+                      },
                 )
         }
         inputLabel={props.accessibilityLabel}

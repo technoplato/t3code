@@ -2026,11 +2026,16 @@ function ThreadDetailBody(
   // A send keeps the JS thread busy, so the composer's layout events arrive late, and the feed
   // caught up on its collapse in one jump after the keyboard had closed. Follow the editor row's
   // animated height on the UI thread instead; it leads the measured layout by a frame.
-  const measureComposerOverlay = () => {
+  const measureComposerOverlay = (fallbackOverlayHeight?: number) => {
     "worklet";
     if (isComposerFullscreenShared.get()) return;
     const overlay = measure(composerOverlayRef);
-    if (overlay === null) return;
+    if (overlay === null) {
+      if (fallbackOverlayHeight !== undefined && fallbackOverlayHeight > 0) {
+        contentInsetEndAdjustment.set(fallbackOverlayHeight);
+      }
+      return;
+    }
     const row = measure(composerRowRef);
     const rowHeight = composerRowHeight.get();
     contentInsetEndAdjustment.set(
@@ -2151,10 +2156,7 @@ function ThreadDetailBody(
   const handleComposerOverlayLayout = (event: LayoutChangeEvent) => {
     const overlay = event.nativeEvent.layout.height;
     if (!questionInFlow && !isComposerFullscreen) {
-      if (overlay > 0) {
-        contentInsetEndAdjustment.set(overlay);
-      }
-      scheduleOnUI(measureComposerOverlay);
+      scheduleOnUI(measureComposerOverlay, overlay);
     }
     if (!usageLimitsOpen) return;
     setUsageLimitsLayout((current) =>

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   deriveMobileDockedQuestionTextMaxHeight,
   deriveMobileDockedRequestCardMaxHeight,
+  deriveMobileFocusedFieldScrollOffset,
   MOBILE_REQUEST_CARD_HARD_FLOOR,
   MOBILE_REQUEST_DOCK_CHAT_CONTEXT_HEIGHT,
   MOBILE_REQUEST_DOCK_HEADER_HEIGHT,
@@ -262,6 +263,69 @@ describe("resolveMobileDockedBottomInset", () => {
         floatingControlCoverage: 48.5,
         floatingControlsInsideTray: false,
         userInputOverlayCoverage: 0,
+      }),
+    ).toBe(0);
+  });
+});
+
+describe("deriveMobileFocusedFieldScrollOffset", () => {
+  it("returns 0 when the focused field and trailing action already fit inside the viewport", () => {
+    expect(
+      deriveMobileFocusedFieldScrollOffset({
+        fieldTop: 60,
+        fieldHeight: 48,
+        viewportHeight: 240,
+      }),
+    ).toBe(0);
+  });
+
+  it("scrolls compact iPhone SE cards to reveal both the focused field and Save button below", () => {
+    expect(
+      deriveMobileFocusedFieldScrollOffset({
+        fieldTop: 120,
+        fieldHeight: 48,
+        viewportHeight: 200,
+        trailingActionHeight: 60,
+      }),
+    ).toBe(28);
+  });
+
+  it("scrolls to later fields in multi-field forms while keeping trailing actions reachable", () => {
+    expect(
+      deriveMobileFocusedFieldScrollOffset({
+        fieldTop: 200,
+        fieldHeight: 68,
+        viewportHeight: 190,
+        trailingActionHeight: 60,
+      }),
+    ).toBe(138);
+  });
+
+  it("clamps to keep the top of the focused field visible on ultra-tight landscape viewports", () => {
+    expect(
+      deriveMobileFocusedFieldScrollOffset({
+        fieldTop: 120,
+        fieldHeight: 48,
+        viewportHeight: 80,
+        trailingActionHeight: 60,
+        topPadding: 8,
+      }),
+    ).toBe(112);
+  });
+
+  it("handles zero or non-finite inputs safely", () => {
+    expect(
+      deriveMobileFocusedFieldScrollOffset({
+        fieldTop: 100,
+        fieldHeight: 48,
+        viewportHeight: 0,
+      }),
+    ).toBe(0);
+    expect(
+      deriveMobileFocusedFieldScrollOffset({
+        fieldTop: Number.NaN,
+        fieldHeight: 48,
+        viewportHeight: 200,
       }),
     ).toBe(0);
   });

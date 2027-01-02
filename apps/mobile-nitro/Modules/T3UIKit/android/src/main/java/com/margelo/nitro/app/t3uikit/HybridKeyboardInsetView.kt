@@ -2,11 +2,13 @@ package com.margelo.nitro.app.t3uikit
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.ScrollView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
@@ -85,6 +87,8 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   private val scrollToEndSizePx = (40 * density).roundToInt()
   private val scrollToEndThresholdPx = (320 * density).roundToInt()
   private val scrollToEndMarginPx = (16 * density).roundToInt()
+  private val floatingKeyboardClearancePx = (8 * density).roundToInt()
+  private val focusedInputTrailingMarginPx = (56 * density).roundToInt()
   private val scrollToEndButton = makeScrollToEndButton(context)
   private var scrollToEndShown = false
 
@@ -99,6 +103,9 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
   private var userScrollLatched = false
   private var lastEmittedScrollState: KeyboardInsetScrollState? = null
   private var lastEmittedKeyboardHeight: Double? = null
+  private var lastRevealedFocused: View? = null
+  private var lastRevealedScrollHeight = -1
+  private var lastRevealedImePx = -1
 
   private val recyclerScrollListener = object : RecyclerView.OnScrollListener() {
     override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
@@ -263,9 +270,9 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     return child === lastContentChild() && (child.top > 0 || child.bottom < height)
   }
 
-  // The riding children lift together just far enough to keep the lowest 8 dp above the keyboard.
-  // Resting at the navigation inset plus 8 dp that is the keyboard's overlap past the navigation
-  // bar; a composer resting lower, beside an expanded split's sidebar tab bar, travels further.
+  // The riding children lift together just far enough to keep floating chrome 8 dp above the
+  // keyboard. A full-bleed docked tray resting flush at the bottom edge (gap == 0) owns its own
+  // bottom padding and sits directly on the keyboard so no transparent strip opens underneath.
   private fun keyboardLiftPx(): Int {
     if (imeWindowPx <= navWindowPx) return 0
     var lowestGap = -1
@@ -279,7 +286,8 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     val location = IntArray(2)
     getLocationInWindow(location)
     val belowView = (rootView.height - location[1] - height).coerceAtLeast(0)
-    return (imeWindowPx - belowView - lowestGap + (8 * density).roundToInt()).coerceAtLeast(0)
+    val clearancePx = if (lowestGap == 0) 0 else floatingKeyboardClearancePx
+    return (imeWindowPx - belowView - lowestGap + clearancePx).coerceAtLeast(0)
   }
 
   private fun findListShell(root: ViewGroup): HybridListView.ListViewShell? {
@@ -452,11 +460,52 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
     listener.callAndForget(next)
   }
 
+  private fun findEnclosingScrollView(view: View, stopAt: View): ScrollView? {
+    var parent = view.parent
+    while (parent is View && parent !== stopAt) {
+      if (parent is ScrollView) return parent
+      parent = parent.parent
+    }
+    return null
+  }
+
+  private fun clearRevealedInputTracking() {
+    lastRevealedFocused = null
+    lastRevealedScrollHeight = -1
+    lastRevealedImePx = -1
+  }
+
+  private fun keepFocusedInputVisible(ridingChild: View?) {
+    val focused = if (imeBottomPx > 0) ridingChild?.findFocus() else null
+    if (focused == null || ridingChild == null) {
+      clearRevealedInputTracking()
+      return
+    }
+    val scrollView = findEnclosingScrollView(focused, ridingChild)
+    val scrollHeight = scrollView?.height ?: 0
+    val unchanged =
+      focused === lastRevealedFocused &&
+        scrollHeight == lastRevealedScrollHeight &&
+        imeBottomPx == lastRevealedImePx
+    if (scrollView == null || scrollHeight <= 0 || unchanged) return
+    lastRevealedFocused = focused
+    lastRevealedScrollHeight = scrollHeight
+    lastRevealedImePx = imeBottomPx
+    val desiredHeight = (focused.height + focusedInputTrailingMarginPx).coerceAtMost(scrollHeight)
+    val rect = Rect(0, 0, focused.width.coerceAtLeast(1), desiredHeight.coerceAtLeast(1))
+    scrollView.post {
+      if (focused.isAttachedToWindow && focused.hasFocus()) {
+        focused.requestRectangleOnScreen(rect, false)
+      }
+    }
+  }
+
   private fun applyInsetsToChildren() {
     syncBoundList()
     imeBottomPx = keyboardLiftPx()
 
     var coveredPx = 0
+    var revealedChild: View? = null
     for (i in 0 until childCount) {
       val child = getChildAt(i)
       if (isRiding(child)) {
@@ -467,8 +516,12 @@ private class KeyboardInsetHostView(context: Context) : NitroViewGroup(context) 
         if (height - child.bottom < child.top) {
           coveredPx = max(coveredPx, height - child.top + clampedLiftPx)
         }
+        if (revealedChild == null && child.findFocus() != null) {
+          revealedChild = child
+        }
       }
     }
+    keepFocusedInputVisible(revealedChild)
     // Content placed part-way down keeps that place in the space the composer and keyboard leave.
     val rise = -coveredPx * contentRise
     for (i in 0 until childCount) {

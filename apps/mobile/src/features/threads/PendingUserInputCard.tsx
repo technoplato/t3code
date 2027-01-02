@@ -1,3 +1,4 @@
+import { deriveMobileFocusedFieldScrollOffset } from "@t3tools/client-runtime/mobile-request-dock-layout";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { Button } from "../../components/ui/Button";
 import { QuestionAttachments } from "./QuestionAttachments";
@@ -12,7 +13,14 @@ import {
 import { useNavigation } from "@react-navigation/native";
 import { T, useGT, plural, part } from "gt-react-native";
 import { useRef, type ReactNode } from "react";
-import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  View,
+  type LayoutChangeEvent,
+  type ScrollViewInstance,
+} from "react-native";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -149,6 +157,7 @@ function QuestionLayout(props: {
   readonly cardMaxHeight: DerivedValue<number>;
   readonly footerHeight: SharedValue<number>;
   readonly hasNext: boolean;
+  readonly onAnswersLayoutY?: (y: number) => void;
   readonly children: ReactNode;
 }) {
   const { cardMaxHeight, footerHeight, hasNext } = props;
@@ -173,7 +182,11 @@ function QuestionLayout(props: {
       </Animated.ScrollView>
       <View
         className="gap-2"
-        onLayout={(event) => answersHeight.set(event.nativeEvent.layout.height)}
+        onLayout={(event) => {
+          const { y, height } = event.nativeEvent.layout;
+          answersHeight.set(height);
+          props.onAnswersLayoutY?.(y);
+        }}
       >
         {props.children}
       </View>
@@ -190,6 +203,40 @@ export function PendingUserInputBody(
 ) {
   const gt = useGT();
   const footerHeight = useSharedValue(0);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const viewportHeightRef = useRef(0);
+  const questionYRef = useRef<Record<string, number>>({});
+  const answersYRef = useRef<Record<string, number>>({});
+  const inputLayoutRef = useRef<Record<string, { readonly y: number; readonly height: number }>>(
+    {},
+  );
+  const focusedQuestionIdRef = useRef<string | null>(null);
+  const scrollFocusedQuestionIntoView = (questionId: string, viewportHeight: number) => {
+    const inputLayout = inputLayoutRef.current[questionId];
+    if (inputLayout === undefined || viewportHeight <= 0) return;
+    const fieldTop =
+      (questionYRef.current[questionId] ?? 0) +
+      (answersYRef.current[questionId] ?? 0) +
+      inputLayout.y;
+    const targetY = deriveMobileFocusedFieldScrollOffset({
+      fieldTop,
+      fieldHeight: inputLayout.height,
+      viewportHeight,
+      // Submit stays pinned below the ScrollView, so only light bottom breathing room is needed.
+      trailingActionHeight: 12,
+    });
+    if (targetY > 0) {
+      scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+    }
+  };
+  const handleScrollViewLayout = (event: LayoutChangeEvent) => {
+    const nextHeight = event.nativeEvent.layout.height;
+    viewportHeightRef.current = nextHeight;
+    const focusedId = focusedQuestionIdRef.current;
+    if (focusedId !== null && nextHeight > 0) {
+      scrollFocusedQuestionIntoView(focusedId, nextHeight);
+    }
+  };
   const canRespond = props.pendingUserInput.responseCapability !== "not_resumable";
   const isResponding = props.respondingUserInputId === props.pendingUserInput.requestId;
   const responseDisabled = !canRespond || isResponding;
@@ -203,11 +250,13 @@ export function PendingUserInputBody(
   return (
     <>
       <ScrollView
+        ref={scrollViewRef}
         bounces={false}
         className="min-h-0"
         contentContainerClassName="gap-2.5 pb-1"
         keyboardShouldPersistTaps="handled"
         nestedScrollEnabled
+        onLayout={handleScrollViewLayout}
         showsVerticalScrollIndicator
         style={{ flexShrink: 1 }}
       >
@@ -220,131 +269,176 @@ export function PendingUserInputBody(
         {props.pendingUserInput.questions.map((question, index) => {
           const draft = props.drafts[question.id];
           return (
-            <QuestionLayout
+            <View
               key={question.id}
-              cardMaxHeight={props.maxHeight}
-              footerHeight={footerHeight}
-              hasNext={index < props.pendingUserInput.questions.length - 1}
-              text={
-                <QuestionText
-                  markdown={question.question}
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  workspaceRoot={props.workspaceRoot}
-                  setDirection={setDirection}
-                  preserveSoftBreaks
-                />
-              }
+              onLayout={(event) => {
+                questionYRef.current[question.id] = event.nativeEvent.layout.y;
+                if (focusedQuestionIdRef.current === question.id && viewportHeightRef.current > 0) {
+                  scrollFocusedQuestionIntoView(question.id, viewportHeightRef.current);
+                }
+              }}
             >
-              {props.showHeaders !== false &&
-              question.header.trim() &&
-              question.header.trim() !== question.question.trim() ? (
-                <Text
-                  textRole="footnote"
-                  className="font-t3-medium text-foreground-secondary"
-                  style={proseDirectionStyle(question.header, setDirection)}
-                >
-                  {question.header}
-                </Text>
-              ) : null}
-              {question.multiSelect ? (
-                <Text textRole="footnote" className="text-foreground-secondary">
-                  <T>Select all that apply</T>
-                </Text>
-              ) : null}
-              <ListSection>
-                {question.options.map((option, index) => {
-                  const optionValue = option.value ?? option.label.trim();
-                  const selected = isPendingUserInputOptionSelected(question, draft, optionValue);
-                  const description =
-                    option.description !== option.label ? option.description : undefined;
-                  return (
-                    <View
-                      key={optionValue}
-                      className={index > 0 ? "border-t border-border-subtle" : undefined}
-                    >
-                      <Pressable
-                        accessibilityRole={question.multiSelect ? "checkbox" : "radio"}
-                        accessibilityState={{ checked: selected, disabled: responseDisabled }}
-                        disabled={responseDisabled}
-                        className={cn(
-                          "min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
-                          responseDisabled && "opacity-45",
-                        )}
-                        onPress={() =>
-                          props.onSelectOption(
-                            props.pendingUserInput.requestId,
-                            question,
-                            optionValue,
-                          )
-                        }
-                      >
-                        <View className="min-w-0 flex-1 gap-0.5">
-                          <Text
-                            textRole="body"
-                            style={proseDirectionStyle(option.label, setDirection)}
-                          >
-                            {option.label}
-                          </Text>
-                          {description ? (
-                            <Text
-                              textRole="footnote"
-                              className="text-foreground-secondary"
-                              style={proseDirectionStyle(description, setDirection)}
-                            >
-                              {description}
-                            </Text>
-                          ) : null}
-                        </View>
-                        <View
-                          accessibilityElementsHidden
-                          importantForAccessibility="no-hide-descendants"
-                          className="size-6 items-center justify-center"
-                        >
-                          {selected ? (
-                            <SymbolView
-                              name="checkmark"
-                              size={18}
-                              tintColorClassName="accent-primary-text"
-                              type="monochrome"
-                              weight="semibold"
-                            />
-                          ) : null}
-                        </View>
-                      </Pressable>
-                      {option.preview ? (
-                        <View className="px-4 pb-3">
-                          <QuestionText
-                            markdown={option.preview}
-                            environmentId={props.environmentId}
-                            threadId={props.threadId}
-                            workspaceRoot={props.workspaceRoot}
-                            setDirection={setDirection}
-                            preserveSoftBreaks
-                          />
-                        </View>
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </ListSection>
-              {question.allowCustomAnswer !== false ? (
-                <QuestionAttachments
-                  key={`${props.pendingUserInput.requestId}:${question.id}`}
-                  environmentId={props.environmentId}
-                  threadId={props.threadId}
-                  requestId={props.pendingUserInput.requestId}
-                  question={question}
-                  questions={props.pendingUserInput.questions}
-                  disabled={responseDisabled}
-                  value={draft?.customAnswer ?? ""}
-                  onChangeText={(value) =>
-                    props.onChangeCustomAnswer(props.pendingUserInput.requestId, question.id, value)
+              <QuestionLayout
+                cardMaxHeight={props.maxHeight}
+                footerHeight={footerHeight}
+                hasNext={index < props.pendingUserInput.questions.length - 1}
+                onAnswersLayoutY={(y) => {
+                  answersYRef.current[question.id] = y;
+                  if (
+                    focusedQuestionIdRef.current === question.id &&
+                    viewportHeightRef.current > 0
+                  ) {
+                    scrollFocusedQuestionIntoView(question.id, viewportHeightRef.current);
                   }
-                  onInputFocusChange={props.onInputFocusChange}
-                />
-              ) : null}
-            </QuestionLayout>
+                }}
+                text={
+                  <QuestionText
+                    markdown={question.question}
+                    environmentId={props.environmentId}
+                    threadId={props.threadId}
+                    workspaceRoot={props.workspaceRoot}
+                    setDirection={setDirection}
+                    preserveSoftBreaks
+                  />
+                }
+              >
+                {props.showHeaders !== false &&
+                question.header.trim() &&
+                question.header.trim() !== question.question.trim() ? (
+                  <Text
+                    textRole="footnote"
+                    className="font-t3-medium text-foreground-secondary"
+                    style={proseDirectionStyle(question.header, setDirection)}
+                  >
+                    {question.header}
+                  </Text>
+                ) : null}
+                {question.multiSelect ? (
+                  <Text textRole="footnote" className="text-foreground-secondary">
+                    <T>Select all that apply</T>
+                  </Text>
+                ) : null}
+                <ListSection>
+                  {question.options.map((option, index) => {
+                    const optionValue = option.value ?? option.label.trim();
+                    const selected = isPendingUserInputOptionSelected(question, draft, optionValue);
+                    const description =
+                      option.description !== option.label ? option.description : undefined;
+                    return (
+                      <View
+                        key={optionValue}
+                        className={index > 0 ? "border-t border-border-subtle" : undefined}
+                      >
+                        <Pressable
+                          accessibilityRole={question.multiSelect ? "checkbox" : "radio"}
+                          accessibilityState={{ checked: selected, disabled: responseDisabled }}
+                          disabled={responseDisabled}
+                          className={cn(
+                            "min-h-14 flex-row items-center gap-3 px-4 py-3 active:bg-subtle",
+                            responseDisabled && "opacity-45",
+                          )}
+                          onPress={() =>
+                            props.onSelectOption(
+                              props.pendingUserInput.requestId,
+                              question,
+                              optionValue,
+                            )
+                          }
+                        >
+                          <View className="min-w-0 flex-1 gap-0.5">
+                            <Text
+                              textRole="body"
+                              style={proseDirectionStyle(option.label, setDirection)}
+                            >
+                              {option.label}
+                            </Text>
+                            {description ? (
+                              <Text
+                                textRole="footnote"
+                                className="text-foreground-secondary"
+                                style={proseDirectionStyle(description, setDirection)}
+                              >
+                                {description}
+                              </Text>
+                            ) : null}
+                          </View>
+                          <View
+                            accessibilityElementsHidden
+                            importantForAccessibility="no-hide-descendants"
+                            className="size-6 items-center justify-center"
+                          >
+                            {selected ? (
+                              <SymbolView
+                                name="checkmark"
+                                size={18}
+                                tintColorClassName="accent-primary-text"
+                                type="monochrome"
+                                weight="semibold"
+                              />
+                            ) : null}
+                          </View>
+                        </Pressable>
+                        {option.preview ? (
+                          <View className="px-4 pb-3">
+                            <QuestionText
+                              markdown={option.preview}
+                              environmentId={props.environmentId}
+                              threadId={props.threadId}
+                              workspaceRoot={props.workspaceRoot}
+                              setDirection={setDirection}
+                              preserveSoftBreaks
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </ListSection>
+                {question.allowCustomAnswer !== false ? (
+                  <View
+                    onLayout={(event) => {
+                      const { y, height } = event.nativeEvent.layout;
+                      inputLayoutRef.current[question.id] = { y, height };
+                      if (
+                        focusedQuestionIdRef.current === question.id &&
+                        viewportHeightRef.current > 0
+                      ) {
+                        scrollFocusedQuestionIntoView(question.id, viewportHeightRef.current);
+                      }
+                    }}
+                  >
+                    <QuestionAttachments
+                      key={`${props.pendingUserInput.requestId}:${question.id}`}
+                      environmentId={props.environmentId}
+                      threadId={props.threadId}
+                      requestId={props.pendingUserInput.requestId}
+                      question={question}
+                      questions={props.pendingUserInput.questions}
+                      disabled={responseDisabled}
+                      value={draft?.customAnswer ?? ""}
+                      onChangeText={(value) =>
+                        props.onChangeCustomAnswer(
+                          props.pendingUserInput.requestId,
+                          question.id,
+                          value,
+                        )
+                      }
+                      onInputFocusChange={(focused) => {
+                        focusedQuestionIdRef.current = focused
+                          ? question.id
+                          : focusedQuestionIdRef.current === question.id
+                            ? null
+                            : focusedQuestionIdRef.current;
+                        if (focused && viewportHeightRef.current > 0) {
+                          scrollFocusedQuestionIntoView(question.id, viewportHeightRef.current);
+                        }
+                        props.onInputFocusChange?.(focused);
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </QuestionLayout>
+            </View>
           );
         })}
       </ScrollView>

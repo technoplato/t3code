@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { deriveMobileFocusedFieldScrollOffset } from "@t3tools/client-runtime/mobile-request-dock-layout";
 import {
   captainRequestRow,
   captainRequestText,
@@ -9,8 +10,15 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
-import { Pressable, ScrollView, View, type ColorValue } from "react-native";
+import { useRef, useState } from "react";
+import {
+  Pressable,
+  ScrollView,
+  View,
+  type ColorValue,
+  type LayoutChangeEvent,
+  type ScrollViewInstance,
+} from "react-native";
 import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
@@ -28,7 +36,7 @@ import { useThreadRequests } from "../../state/use-selected-thread-requests";
 import { ChildApproval } from "./ChildThreadApprovals";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { PendingUserInputBody } from "./PendingUserInputCard";
-import { SecretRequestCard } from "./SecretRequestCard";
+import { type SecretFieldFocusLayout, SecretRequestCard } from "./SecretRequestCard";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
 type InputFocusChange = (focused: boolean) => void;
@@ -73,10 +81,31 @@ function RequestBody(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const viewportHeightRef = useRef(0);
+  const focusedFieldRef = useRef<SecretFieldFocusLayout | null>(null);
   const { iconColor } = props;
   const staleNote = gt`Its session ended before you answered. Ask the captain to pick it up again.`;
   const { request } = props;
   const { environmentId, id: threadId } = request.thread;
+  const scrollFieldIntoView = (field: SecretFieldFocusLayout, viewportHeight: number) => {
+    const targetY = deriveMobileFocusedFieldScrollOffset({
+      fieldTop: field.y,
+      fieldHeight: field.height,
+      viewportHeight,
+      trailingActionHeight: 60,
+    });
+    if (targetY > 0) {
+      scrollViewRef.current?.scrollTo({ y: targetY, animated: true });
+    }
+  };
+  const handleScrollViewLayout = (event: LayoutChangeEvent) => {
+    const nextHeight = event.nativeEvent.layout.height;
+    viewportHeightRef.current = nextHeight;
+    if (focusedFieldRef.current !== null && nextHeight > 0) {
+      scrollFieldIntoView(focusedFieldRef.current, nextHeight);
+    }
+  };
   if (request.kind === "question") {
     return (
       <QuestionBody
@@ -89,9 +118,11 @@ function RequestBody(props: {
   }
   return (
     <ScrollView
+      ref={scrollViewRef}
       bounces={false}
       keyboardShouldPersistTaps="handled"
       nestedScrollEnabled
+      onLayout={handleScrollViewLayout}
       showsVerticalScrollIndicator
       style={{ flexShrink: 1 }}
     >
@@ -107,6 +138,16 @@ function RequestBody(props: {
           projectedItem={captainRequestRow(request)}
           iconColor={iconColor}
           embedded
+          onInputFocusChange={(focused) => {
+            if (!focused) focusedFieldRef.current = null;
+            props.onInputFocusChange(focused);
+          }}
+          onFieldFocus={(layout) => {
+            focusedFieldRef.current = layout;
+            if (viewportHeightRef.current > 0) {
+              scrollFieldIntoView(layout, viewportHeightRef.current);
+            }
+          }}
         />
       ) : request.kind === "link" ? (
         <LinkRequestCard

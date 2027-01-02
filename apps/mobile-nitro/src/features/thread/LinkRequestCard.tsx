@@ -198,7 +198,6 @@ function PendingLinkRequest(props: {
             <Button
               label={m(msg({ context: "verb, refuses the link request" })`Decline`)}
               tone="text"
-              compact
               disabled={declining}
               onPress={() => void decline()}
             />

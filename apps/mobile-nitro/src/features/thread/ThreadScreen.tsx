@@ -125,6 +125,7 @@ import {
   type ListRenderers,
   Text,
   View,
+  type ViewRef,
 } from "nitro-ui-renderer";
 
 import {
@@ -233,11 +234,18 @@ import { LinkedThreadScreen } from "./LinkedThreadScreen.tsx";
 import { threadLinkStep } from "./messageLinks.ts";
 import { ProviderSubagentBar } from "./ProviderSubagentBar.tsx";
 import { PendingApprovalCard, ScreenBoundScrollContainer } from "./RequestCards.tsx";
-import { DOCK_TOP_BORDER_LAYOUT, getRequestDockStyles } from "./requestDockStyles.ts";
+import { DockedComposerBelowChromeContext, RequestDockTray } from "./RequestDockTray.tsx";
+import {
+  DOCK_FLOATING_INNER_LAYOUT,
+  type DockedUserInputCollapseState,
+  isDockedUserInputCollapsed,
+} from "./requestDockStyles.ts";
 import {
   ThreadAgentsScreen,
   ThreadInlineWorkflowCards,
   ThreadStatusPills,
+  type ThreadStatusPillsTraversalProps,
+  useHasVisibleThreadStatusPills,
   useThreadHasSubagents,
 } from "./ThreadAgentsScreen.tsx";
 import {
@@ -2224,6 +2232,9 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
             contentSides={contentSides}
             bottomInset={bottomInset}
             threadStatusPills={threadStatusPills}
+            queuedCount={runControls.queuedCount}
+            hasSubagents={hasSubagents}
+            statusPillsTraversal={statusPillsTraversal}
             provider={providerSubagentProvider}
             modelLabel={
               providerSubagentModel?.name ?? formatModelSlugName(shell.modelSelection.model)
@@ -2269,6 +2280,9 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
             userInput={userInput}
             run={composerRun}
             threadStatusPills={threadStatusPills}
+            queuedCount={runControls.queuedCount}
+            hasSubagents={hasSubagents}
+            statusPillsTraversal={statusPillsTraversal}
             bodyAccessory={composerBodyAccessory}
             onOpenThread={openThread}
           />
@@ -2293,6 +2307,9 @@ function ThreadComposerDock(props: {
   readonly userInput: NonNullable<Parameters<typeof Composer>[0]["run"]>["userInput"];
   readonly run: NonNullable<Parameters<typeof Composer>[0]["run"]>;
   readonly threadStatusPills: React.ReactNode;
+  readonly queuedCount: number;
+  readonly hasSubagents: boolean;
+  readonly statusPillsTraversal: ThreadStatusPillsTraversalProps;
   readonly bodyAccessory: React.ReactNode;
   readonly onOpenThread: (threadRef: ScopedThreadRef, title: string) => void;
 }) {
@@ -2303,16 +2320,14 @@ function ThreadComposerDock(props: {
       : NO_SHOWN_CAPTAIN_REQUEST_ATOM,
   );
   const childApprovals = useAtomValue(childThreadApprovalsAtom(isCaptain ? null : threadRef));
-  const [collapsedUserInput, setCollapsedUserInput] = useState<{
-    readonly requestId: string;
-    readonly collapsed: boolean;
-  } | null>(null);
+  const [collapsedUserInput, setCollapsedUserInput] = useState<DockedUserInputCollapseState | null>(
+    null,
+  );
   const activeUserInputId = userInput?.requestId ?? null;
-  const isPendingUserInputCollapsed =
-    activeUserInputId !== null &&
-    collapsedUserInput !== null &&
-    collapsedUserInput.requestId === activeUserInputId &&
-    collapsedUserInput.collapsed;
+  const isPendingUserInputCollapsed = isDockedUserInputCollapsed(
+    activeUserInputId,
+    collapsedUserInput,
+  );
   const hasCaptainRequest = shownCaptainRequest.request !== undefined;
   const hasChildApprovals = childApprovals.length > 0;
   const hasAnyPendingRequest =
@@ -2337,6 +2352,14 @@ function ThreadComposerDock(props: {
     keyboardHeight,
   });
   const showTraversalPills = !dockPresentation.tuckTraversalControls;
+  const statusPillsVisible = useHasVisibleThreadStatusPills({
+    threadRef,
+    queuedCount: props.queuedCount,
+    hasSubagents: props.hasSubagents,
+    traversal: props.statusPillsTraversal,
+    enabled: hasAnyPendingRequest && showTraversalPills,
+  });
+  const hasVisibleTraversalAbove = showTraversalPills && statusPillsVisible;
   const handleUserInputCollapsedChange = useCallback(
     (collapsed: boolean) => {
       if (activeUserInputId === null) return;
@@ -2353,16 +2376,19 @@ function ThreadComposerDock(props: {
           userInput === null ? (
             <CaptainRequests
               threadRef={threadRef}
-              hasTraversalAbove={showTraversalPills}
+              hasTraversalAbove={hasVisibleTraversalAbove}
               onOpenThread={props.onOpenThread}
             />
           ) : null
         ) : (
-          <ChildThreadApprovals threadRef={threadRef} hasTraversalAbove={showTraversalPills} />
+          <ChildThreadApprovals
+            threadRef={threadRef}
+            hasTraversalAbove={hasVisibleTraversalAbove}
+          />
         )}
         {props.bodyAccessory}
         {approval ? (
-          <ScreenBoundScrollContainer aboveCardChrome={showTraversalPills ? 52 : 0}>
+          <ScreenBoundScrollContainer aboveCardChrome={hasVisibleTraversalAbove ? 52 : 0}>
             <PendingApprovalCard
               key={approval.requestId}
               threadRef={threadRef}
@@ -2375,6 +2401,7 @@ function ThreadComposerDock(props: {
     ),
     [
       approval,
+      hasVisibleTraversalAbove,
       isCaptain,
       props.bodyAccessory,
       props.canOperate,
@@ -2397,7 +2424,9 @@ function ThreadComposerDock(props: {
       hasBlockingAccessory={
         approval !== null || props.workspaceMissing || hasCaptainRequest || hasChildApprovals
       }
+      hasDockedRequest={hasAnyPendingRequest}
       showOpaqueTrayBackdrop={dockPresentation.showOpaqueTrayBackdrop}
+      userInputCollapsed={isPendingUserInputCollapsed}
       onUserInputCollapsedChange={handleUserInputCollapsedChange}
     />
   );
@@ -2409,6 +2438,9 @@ function ThreadProviderSubagentDock(props: {
   readonly contentSides: { readonly left: number; readonly right: number };
   readonly bottomInset: number;
   readonly threadStatusPills: React.ReactNode;
+  readonly queuedCount: number;
+  readonly hasSubagents: boolean;
+  readonly statusPillsTraversal: ThreadStatusPillsTraversalProps;
   readonly provider: Parameters<typeof ProviderSubagentBar>[0]["provider"];
   readonly modelLabel: string;
   readonly effortLabel: string | null;
@@ -2416,10 +2448,10 @@ function ThreadProviderSubagentDock(props: {
   readonly inspect: Parameters<typeof ProviderSubagentBar>[0]["inspect"];
   readonly onOpenParent: (() => void) | null;
 }) {
-  const theme = useTheme();
-  const dockStyles = getRequestDockStyles(theme);
   const approvals = useAtomValue(childThreadApprovalsAtom(props.threadRef));
   const hasApprovals = approvals.length > 0;
+  const subagentBarRef = useRef<ViewRef | null>(null);
+  const [measuredBarHeight, setMeasuredBarHeight] = useState(0);
   const { height: screenHeight } = useScreenSize();
   const topSafeInset = useSafeArea(...(hasApprovals ? DOCK_TOP_SAFE_EDGE : DOCK_NO_SAFE_EDGES)).top;
   const keyboardHeight = useKeyboardInsetHeight(hasApprovals);
@@ -2436,12 +2468,33 @@ function ThreadProviderSubagentDock(props: {
     keyboardHeight,
   });
   const showTraversalPills = !dockPresentation.tuckTraversalControls;
+  const statusPillsVisible = useHasVisibleThreadStatusPills({
+    threadRef: props.threadRef,
+    queuedCount: props.queuedCount,
+    hasSubagents: props.hasSubagents,
+    traversal: props.statusPillsTraversal,
+    enabled: hasApprovals && showTraversalPills,
+  });
+  const hasVisibleTraversalAbove = showTraversalPills && statusPillsVisible;
+  useEffect(() => {
+    if (!hasApprovals) return;
+    const frame = requestAnimationFrame(() => {
+      const measured = subagentBarRef.current?.getFrame().height ?? 0;
+      if (measured <= 0) return;
+      const rounded = Math.ceil(measured);
+      setMeasuredBarHeight((current) => (Math.abs(current - rounded) < 1 ? current : rounded));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [hasApprovals, props.modelLabel, props.effortLabel, props.status, props.bottomInset]);
+  const belowCardChromeHeight = hasApprovals
+    ? props.bottomInset + 8 + (measuredBarHeight > 0 ? measuredBarHeight : 64) + 6
+    : 0;
   const trayInnerLayout = useMemo(
     () => ({
       paddingLeft: props.contentSides.left + 12,
       paddingRight: props.contentSides.right + 12,
       paddingTop: 8,
-      paddingBottom: Platform.OS === "android" && keyboardHeight > 0 ? 0 : props.bottomInset + 8,
+      paddingBottom: Platform.OS === "android" && keyboardHeight > 0 ? 8 : props.bottomInset + 8,
       gap: 6,
     }),
     [props.contentSides.left, props.contentSides.right, keyboardHeight, props.bottomInset],
@@ -2452,35 +2505,37 @@ function ThreadProviderSubagentDock(props: {
       left: props.contentSides.left + 12,
       right: props.contentSides.right + 12,
       bottom: props.bottomInset + 8,
-      gap: 6,
     }),
     [props.contentSides.left, props.contentSides.right, props.bottomInset],
   );
-  const content = (
-    <>
-      {showTraversalPills ? props.threadStatusPills : null}
-      <ThreadHandoffCard thread={props.shell} />
-      <ChildThreadApprovals threadRef={props.threadRef} hasTraversalAbove={showTraversalPills} />
-      <ProviderSubagentBar
-        provider={props.provider}
-        modelLabel={props.modelLabel}
-        effortLabel={props.effortLabel}
-        environmentId={props.threadRef.environmentId}
-        status={props.status}
-        inspect={props.inspect}
-        onOpenParent={props.onOpenParent}
-      />
-    </>
+  const opaqueTray = dockPresentation.showOpaqueTrayBackdrop;
+  return (
+    <DockedComposerBelowChromeContext value={belowCardChromeHeight}>
+      <RequestDockTray
+        opaque={opaqueTray}
+        outerLayout={opaqueTray ? DOCK_OPAQUE_OUTER_LAYOUT : floatingLayout}
+        innerLayout={opaqueTray ? trayInnerLayout : DOCK_FLOATING_INNER_LAYOUT}
+      >
+        {showTraversalPills ? props.threadStatusPills : null}
+        <ThreadHandoffCard thread={props.shell} />
+        <ChildThreadApprovals
+          threadRef={props.threadRef}
+          hasTraversalAbove={hasVisibleTraversalAbove}
+        />
+        <View ref={subagentBarRef}>
+          <ProviderSubagentBar
+            provider={props.provider}
+            modelLabel={props.modelLabel}
+            effortLabel={props.effortLabel}
+            environmentId={props.threadRef.environmentId}
+            status={props.status}
+            inspect={props.inspect}
+            onOpenParent={props.onOpenParent}
+          />
+        </View>
+      </RequestDockTray>
+    </DockedComposerBelowChromeContext>
   );
-  if (dockPresentation.showOpaqueTrayBackdrop) {
-    return (
-      <View layout={DOCK_OPAQUE_OUTER_LAYOUT} style={dockStyles.dockTray}>
-        <View layout={DOCK_TOP_BORDER_LAYOUT} style={dockStyles.dockTopBorder} />
-        <View layout={trayInnerLayout}>{content}</View>
-      </View>
-    );
-  }
-  return <View layout={floatingLayout}>{content}</View>;
 }
 
 interface ThreadTimelinePaneProps {

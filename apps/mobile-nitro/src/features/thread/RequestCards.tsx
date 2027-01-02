@@ -59,6 +59,7 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { useScreenSize } from "./embedWidth.ts";
 import { MarkdownImageLayoutContext, MessageMarkdown } from "./MessageMarkdown.tsx";
+import { DockedComposerBelowChromeContext } from "./RequestDockTray.tsx";
 import {
   EMBEDDED_CARD_LAYOUT,
   getRequestDockStyles,
@@ -407,6 +408,8 @@ export function PendingUserInputCard(props: {
   readonly embedded?: boolean;
   /** What to do about a question nobody can answer any more. */
   readonly staleNote?: string;
+  /** Controlled collapsed state owned by the parent dock (single source of truth). */
+  readonly collapsed?: boolean;
   /** Reports collapse/expand transitions so the parent dock can toggle its opaque tray backdrop. */
   readonly onCollapsedChange?: (collapsed: boolean) => void;
 }) {
@@ -414,9 +417,12 @@ export function PendingUserInputCard(props: {
   const m = useMessages();
   const embeddedMaxHeight = useContext(CardMaxHeightContext);
   const { request, onCollapsedChange } = props;
-  const [collapsed, setCollapsed] = useState(false);
+  const [uncontrolledCollapsed, setUncontrolledCollapsed] = useState(false);
+  const collapsed = props.embedded ? false : (props.collapsed ?? uncontrolledCollapsed);
   const updateCollapsed = (next: boolean) => {
-    setCollapsed(next);
+    if (props.collapsed === undefined) {
+      setUncontrolledCollapsed(next);
+    }
     onCollapsedChange?.(next);
   };
   const footer = useRef<ViewRef>(null);
@@ -760,11 +766,15 @@ export function useDockedRequestMaxHeight(input: {
   const insets = useSafeArea(...TOP_SAFE_EDGE);
   const bottomInset = useBottomInset();
   const keyboardHeight = useKeyboardInsetHeight(input.enabled !== false);
+  const measuredBelowCardHeight = useContext(DockedComposerBelowChromeContext);
   return deriveMobileDockedRequestCardMaxHeight({
     viewportHeight: height,
     topInset: insets.top,
     keyboardHeight,
-    belowCardHeight: bottomInset + (input.belowCardChrome ?? 0),
+    belowCardHeight:
+      measuredBelowCardHeight > 0
+        ? measuredBelowCardHeight
+        : bottomInset + (input.belowCardChrome ?? 0),
     aboveCardChromeHeight: MOBILE_REQUEST_DOCK_TRAY_CHROME + (input.aboveCardChrome ?? 0),
     minChatContextHeight: input.minChatContextHeight,
     absoluteMaxHeight: input.absoluteMaxHeight,

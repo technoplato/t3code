@@ -204,3 +204,42 @@ export function resolveMobileDockedBottomInset(input: MobileDockedBottomInsetInp
   const extraUserInput = Math.max(0, input.userInputOverlayCoverage);
   return overlay + extraFloating + extraUserInput;
 }
+
+export interface MobileFocusedFieldScrollOffsetInput {
+  /** Top y coordinate of the focused field (or question block) inside its ScrollView content. */
+  readonly fieldTop: number;
+  /** Height of the focused field (or question block) inside its ScrollView content. */
+  readonly fieldHeight: number;
+  /** Current visible height of the ScrollView viewport. */
+  readonly viewportHeight: number;
+  /**
+   * Extra clearance below the field so a primary Save/Submit button directly underneath stays
+   * reachable when not pinned outside the ScrollView. Defaults to 56pt.
+   */
+  readonly trailingActionHeight?: number;
+  /** Breathing room preserved above the focused field when clamping to the top edge. Defaults to 8pt. */
+  readonly topPadding?: number;
+}
+
+function finiteNonNegative(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+/**
+ * Computes the ScrollView vertical offset that brings a focused input inside a docked request card
+ * cleanly into view as the keyboard shrinks the card, keeping a trailing Save/Submit button
+ * reachable without ever scrolling the top of the focused input above the visible viewport.
+ */
+export function deriveMobileFocusedFieldScrollOffset(
+  input: MobileFocusedFieldScrollOffsetInput,
+): number {
+  const viewportHeight = finiteNonNegative(input.viewportHeight);
+  const fieldTop = finiteNonNegative(input.fieldTop);
+  const fieldHeight = finiteNonNegative(input.fieldHeight);
+  if (viewportHeight <= 0 || fieldHeight <= 0) return 0;
+  const trailing = finiteNonNegative(input.trailingActionHeight ?? 56);
+  const topPadding = finiteNonNegative(input.topPadding ?? 8);
+  const desiredY = Math.max(0, fieldTop + fieldHeight + trailing - viewportHeight);
+  const maxTopClampedY = Math.max(0, fieldTop - topPadding);
+  return Math.min(desiredY, maxTopClampedY);
+}

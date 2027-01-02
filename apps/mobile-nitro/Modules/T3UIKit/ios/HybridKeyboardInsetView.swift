@@ -63,6 +63,9 @@ final class KeyboardInsetHostView: UIView {
   private var userScrollLatched = false
   private var lastEmittedScrollState: KeyboardInsetScrollState?
   private var lastEmittedKeyboardHeight: Double?
+  private weak var lastRevealedResponder: UIView?
+  private var lastRevealedScrollHeight: CGFloat = -1
+  private var lastRevealedOverlap: CGFloat = -1
   /// The list painted with an ancestor's color so a theme change can repaint it.
   private weak var edgeFilledScrollView: UIScrollView?
 
@@ -253,6 +256,55 @@ final class KeyboardInsetHostView: UIView {
     // scroll indicator runs down behind the floating composer and only clears the keyboard. The
     // composer's own text view is a scroll view too, so only the other children are searched.
     applyInset(totalInset, indicator: overlap, searching: children.dropLast())
+    keepFocusedInputVisible(in: composer, overlap: overlap)
+  }
+
+  /// Keeps a focused TextInput inside a docked request card's ScrollView visible whenever the
+  /// keyboard opens or shrinks the card, leaving room for a trailing Save/Submit button below it.
+  private func keepFocusedInputVisible(in composer: UIView?, overlap: CGFloat) {
+    guard overlap > 0, let composer, let responder = firstResponder(in: composer) else {
+      lastRevealedResponder = nil
+      lastRevealedScrollHeight = -1
+      lastRevealedOverlap = -1
+      return
+    }
+    var cursor = responder.superview
+    var enclosingScroll: UIScrollView?
+    while let node = cursor, node !== composer {
+      if let scrollView = node as? UIScrollView {
+        enclosingScroll = scrollView
+        break
+      }
+      cursor = node.superview
+    }
+    guard let scrollView = enclosingScroll else { return }
+    let scrollHeight = scrollView.bounds.height
+    guard scrollHeight > 0 else { return }
+    if responder === lastRevealedResponder
+      && abs(scrollHeight - lastRevealedScrollHeight) < 1
+      && abs(overlap - lastRevealedOverlap) < 1
+    {
+      return
+    }
+    lastRevealedResponder = responder
+    lastRevealedScrollHeight = scrollHeight
+    lastRevealedOverlap = overlap
+    let frameInScroll = responder.convert(responder.bounds, to: scrollView)
+    let desiredHeight = min(scrollHeight, frameInScroll.height + 56)
+    let targetRect = CGRect(
+      x: frameInScroll.origin.x,
+      y: max(0, frameInScroll.origin.y - 8),
+      width: max(1, frameInScroll.width),
+      height: max(1, desiredHeight))
+    scrollView.scrollRectToVisible(targetRect, animated: false)
+  }
+
+  private func firstResponder(in view: UIView) -> UIView? {
+    if view.isFirstResponder { return view }
+    for subview in view.subviews {
+      if let found = firstResponder(in: subview) { return found }
+    }
+    return nil
   }
 
   /// How far to lower the composer so it ends level with the iPhone Duo's rail tab platter, where
