@@ -45,6 +45,8 @@ export function doesClientViewMatchDevice(
   },
 ): boolean;
 
+export function readLocalMacProcesses(options?: { readonly psBin?: string }): string;
+
 export function parseMacDictationProcesses(
   psOutput: string,
   frontmostOutput: string,

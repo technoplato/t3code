@@ -29,6 +29,7 @@ import {
 } from "../auth/http.ts";
 import {
   deriveAuthClientMetadata,
+  hasLoopbackHostHeader,
   isDirectLoopbackRequest,
   isDirectRouteRequest,
 } from "../auth/utils.ts";
@@ -898,32 +899,37 @@ const layerCuaScreenshotRoute = HttpRouter.add(
   ).pipe(HttpMiddleware.decompression({ maxDecompressedSize: MAX_REMOTE_CONTROL_BODY_BYTES })),
 );
 
-const layerDictationStatusRoute = HttpRouter.add(
-  "GET",
-  REMOTE_CONTROL_DICTATION_STATUS_PATH,
-  wrapAuthErrors(
-    Effect.gen(function* () {
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      if (!isDirectRouteRequest(request)) {
-        return forbiddenNonDirectResponse();
-      }
-      const isTrustedLoopback =
-        isDirectLoopbackRequest(request) &&
-        request.headers["origin"] === undefined &&
-        request.headers["sec-fetch-site"] === undefined;
-      if (!isTrustedLoopback) {
-        yield* authenticateTailnetOperateRoute();
-      }
-      const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
-      const snapshot = yield* remoteOpen.getDictationStatus;
-      return HttpServerResponse.jsonUnsafe(
-        {
-          ok: true,
-          ...snapshot,
-        },
-        { status: 200, headers: { "cache-control": "no-store" } },
-      );
-    }),
+// The service is a Context.Reference: read per request, it would resolve to its no-op default.
+const layerDictationStatusRoute = Layer.unwrap(
+  Effect.map(RemoteOpenService.RemoteOpenService, (remoteOpen) =>
+    HttpRouter.add(
+      "GET",
+      REMOTE_CONTROL_DICTATION_STATUS_PATH,
+      wrapAuthErrors(
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          if (!isDirectRouteRequest(request)) {
+            return forbiddenNonDirectResponse();
+          }
+          const isTrustedLoopback =
+            isDirectLoopbackRequest(request) &&
+            hasLoopbackHostHeader(request) &&
+            request.headers["origin"] === undefined &&
+            request.headers["sec-fetch-site"] === undefined;
+          if (!isTrustedLoopback) {
+            yield* authenticateTailnetOperateRoute();
+          }
+          const snapshot = yield* remoteOpen.getDictationStatus;
+          return HttpServerResponse.jsonUnsafe(
+            {
+              ok: true,
+              ...snapshot,
+            },
+            { status: 200, headers: { "cache-control": "no-store" } },
+          );
+        }),
+      ),
+    ),
   ),
 );
 

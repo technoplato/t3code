@@ -267,14 +267,15 @@ const make = Effect.gen(function* () {
     | undefined;
   let activeTranscriptions = 0;
   const activeTranscriptionsRef = yield* SubscriptionRef.make(0);
-  const incrementActiveTranscriptions = () => {
+  // Suspended, so building a release effect never changes the count before it runs.
+  const incrementActiveTranscriptions = Effect.suspend(() => {
     activeTranscriptions += 1;
     return SubscriptionRef.set(activeTranscriptionsRef, activeTranscriptions);
-  };
-  const decrementActiveTranscriptions = () => {
+  });
+  const decrementActiveTranscriptions = Effect.suspend(() => {
     activeTranscriptions = Math.max(0, activeTranscriptions - 1);
     return SubscriptionRef.set(activeTranscriptionsRef, activeTranscriptions);
-  };
+  });
   // One native request at a time; the slot is a promise so unload waits for it.
   let activeOperation: Promise<unknown> | undefined;
   let closing = false;
@@ -771,8 +772,7 @@ const make = Effect.gen(function* () {
             catch: (cause) => speechError("transcription", cause),
           });
           if (pcm.length === 0) return "";
-          yield* incrementActiveTranscriptions();
-          return yield* Effect.gen(function* () {
+          const transcribePcm = Effect.gen(function* () {
             const language = effectiveSpeechLanguage(definition, options.speechLanguage);
             const translateToEnglish =
               options.speechTranslateToEnglish &&
@@ -855,7 +855,12 @@ const make = Effect.gen(function* () {
               definition.id,
               customWords,
             );
-          }).pipe(Effect.ensuring(decrementActiveTranscriptions()));
+          });
+          return yield* Effect.acquireUseRelease(
+            incrementActiveTranscriptions,
+            () => transcribePcm,
+            () => decrementActiveTranscriptions,
+          );
         }),
         () => downloading?.modelId === selectedModel(settings).id,
       );
@@ -881,10 +886,10 @@ const make = Effect.gen(function* () {
       Effect.suspend(() => {
         if (closing || activeOperation) return Effect.fail(new SpeechBusyError({ operation }));
         activeOperation = released.promise;
-        return incrementActiveTranscriptions();
+        return incrementActiveTranscriptions;
       }),
       () =>
-        decrementActiveTranscriptions().pipe(
+        decrementActiveTranscriptions.pipe(
           Effect.andThen(
             Effect.sync(() => {
               if (activeOperation === released.promise) activeOperation = undefined;

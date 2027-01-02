@@ -37,6 +37,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { resolveLeaseTtlMs } from "../background/BackgroundPolicy.ts";
@@ -51,6 +52,7 @@ import * as SpeechService from "../speech/SpeechService.ts";
 export const INSTALLED_DEVICES_FILE_NAME = "installed-devices.json";
 export const ACTIVE_DICTATION_FILE_NAME = "active-dictation.json";
 export const DICTATION_LEASE_TTL_MS = 45_000;
+const SPEECH_STREAM_RENEW_MS = 20_000;
 const DICTATION_FILE_MODE = 0o600;
 
 const DEFAULT_APPLE_BUNDLE_ID = "xyz.pisspoursoftware.harness.t3";
@@ -74,6 +76,8 @@ export interface TrackedConnectedClient {
   readonly identity?: ClientActivityIdentity | undefined;
   readonly voiceInput?: ClientActivityVoiceInput | undefined;
   readonly voiceInputLeaseExpiresAtMs?: number | undefined;
+  /** The socket closed mid-dictation: kept for the dictation gate only, until the lease ends. */
+  readonly disconnected?: true | undefined;
   readonly updatedAtMs: number;
   readonly expiresAtMs: number;
 }
@@ -568,6 +572,25 @@ function mergeFleetDevicesWithTemplates(
   return merged;
 }
 
+function hasActiveVoiceLease(client: TrackedConnectedClient, nowMs: number): boolean {
+  return (
+    client.voiceInput?.active === true &&
+    (client.voiceInputLeaseExpiresAtMs ?? client.expiresAtMs) > nowMs
+  );
+}
+
+/** Several clients can dictate on one device: show the one recording, for as long as any does. */
+function mergeDictationEntries(
+  a: ActiveDictationDeviceEntry,
+  b: ActiveDictationDeviceEntry,
+): ActiveDictationDeviceEntry {
+  const aRecords = a.phase === "recording";
+  const bRecords = b.phase === "recording";
+  const shown =
+    aRecords === bRecords ? (b.leaseExpiresAtMs > a.leaseExpiresAtMs ? b : a) : aRecords ? a : b;
+  return { ...shown, leaseExpiresAtMs: Math.max(a.leaseExpiresAtMs, b.leaseExpiresAtMs) };
+}
+
 /**
  * Computes the structured dictation presence snapshot keyed by canonical fleet device ID
  * (`m5`, `oldmini`, `laptop`, `work-macbook`, `iphone`, `ipad`, `vision-pro`) from live
@@ -591,17 +614,21 @@ function buildActiveDictationSnapshot(input: {
 
   const recordDeviceEntry = (deviceId: string, entry: ActiveDictationDeviceEntry) => {
     const existing = devices[deviceId];
-    if (!existing || entry.leaseExpiresAtMs >= existing.leaseExpiresAtMs) {
-      devices[deviceId] = entry;
-    }
+    devices[deviceId] = existing ? mergeDictationEntries(existing, entry) : entry;
   };
 
+  const dictatingSessionIds = new Set(
+    nonSimClients
+      .filter((client) => hasActiveVoiceLease(client, input.nowMs))
+      .map((client) => client.sessionId),
+  );
+
   for (const client of nonSimClients) {
-    const hasClientVoice =
-      client.voiceInput?.active === true &&
-      (client.voiceInputLeaseExpiresAtMs ?? client.expiresAtMs) > input.nowMs;
+    const hasClientVoice = hasActiveVoiceLease(client, input.nowMs);
+    // The stream belongs to the tab that dictates, when one in this session says it does.
     const hasSpeechSession =
       input.activeSpeechSessionIds?.has(client.sessionId) === true &&
+      !dictatingSessionIds.has(client.sessionId) &&
       client.expiresAtMs > input.nowMs;
     if (!hasClientVoice && !hasSpeechSession) continue;
 
@@ -756,6 +783,8 @@ const make = Effect.gen(function* () {
   const speechServiceCountRef = yield* Ref.make(0);
   const eventsPubSub = yield* PubSub.unbounded<RemoteOpenThreadEvent>();
   const dictationExpiryWake = yield* Queue.sliding<void>(1);
+  const dictationExportSemaphore = yield* Semaphore.make(1);
+  let dictationExportClosed = false;
   let lastExportedDictationFingerprint: string | null = null;
   let lastExportedSnapshot: ActiveDictationSnapshot | null = null;
 
@@ -792,20 +821,23 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // Snapshot and write are one step, so a slower older snapshot never lands on a newer file.
   const syncDictationExport = Effect.fn("RemoteOpenService.syncDictationExport")(function* (
     forceWrite = false,
   ) {
     const snapshot = yield* computeDictationSnapshot();
     const fingerprint = activeDictationContentFingerprint(snapshot);
-    if (!forceWrite && fingerprint === lastExportedDictationFingerprint) {
-      return snapshot;
+    if (
+      dictationExportClosed ||
+      (!forceWrite && fingerprint === lastExportedDictationFingerprint)
+    ) {
+      return;
     }
     writeActiveDictationFileAtomically(config.stateDir, snapshot);
     lastExportedDictationFingerprint = fingerprint;
     lastExportedSnapshot = snapshot;
     Queue.offerUnsafe(dictationExpiryWake, undefined);
-    return snapshot;
-  });
+  }, dictationExportSemaphore.withPermits(1));
 
   if (Option.isSome(speechOption)) {
     const initialCount = yield* speechOption.value.activeTranscriptions.pipe(
@@ -825,12 +857,17 @@ const make = Effect.gen(function* () {
   yield* syncDictationExport(true);
 
   // Prune expired dictation leases automatically even if a client stops heartbeating without closing its WS.
+  // While a server speech stream runs, renew the file before the leases it holds can lapse.
   yield* Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
-    const expiryMs =
+    const streaming = (lastExportedSnapshot?.activeSpeechStreams ?? 0) > 0;
+    const leaseExpiryMs =
       lastExportedSnapshot === null
         ? null
         : nextDictationLeaseExpiryMs(lastExportedSnapshot, nowMs);
+    const expiryMs = streaming
+      ? Math.min(leaseExpiryMs ?? Number.POSITIVE_INFINITY, nowMs + SPEECH_STREAM_RENEW_MS)
+      : leaseExpiryMs;
     if (expiryMs === null) {
       yield* Queue.take(dictationExpiryWake);
     } else {
@@ -839,7 +876,7 @@ const make = Effect.gen(function* () {
         Effect.timeoutOption(Duration.millis(waitMs)),
       );
       if (Option.isNone(woke)) {
-        yield* syncDictationExport();
+        yield* syncDictationExport(streaming);
       }
     }
   }).pipe(Effect.ignoreCause, Effect.forever, Effect.forkScoped);
@@ -847,6 +884,7 @@ const make = Effect.gen(function* () {
   yield* Effect.addFinalizer(() =>
     Effect.flatMap(Clock.currentTimeMillis, (updatedAtMs) =>
       Effect.sync(() => {
+        dictationExportClosed = true;
         writeActiveDictationFileAtomically(config.stateDir, {
           version: ACTIVE_DICTATION_SCHEMA_VERSION,
           updatedAtMs,
@@ -854,7 +892,7 @@ const make = Effect.gen(function* () {
           activeSpeechStreams: 0,
           devices: {},
         });
-      }),
+      }).pipe(dictationExportSemaphore.withPermits(1)),
     ),
   );
 
@@ -877,9 +915,21 @@ const make = Effect.gen(function* () {
         }
       }
       const existing = next.get(key);
-      const hadActiveVoice =
-        existing?.voiceInput?.active === true &&
-        (existing.voiceInputLeaseExpiresAtMs ?? existing.expiresAtMs) > nowMs;
+      let hadActiveVoice = existing !== undefined && hasActiveVoiceLease(existing, nowMs);
+      // A reconnected client speaks for its closed socket. Browser tabs share a clientId, so an
+      // idle one proves nothing about the tab that was dictating; a phone has only one client.
+      if (nextVoiceInput !== undefined || input.clientKind === "mobile") {
+        for (const [entryKey, entry] of next) {
+          if (
+            entry.disconnected === true &&
+            entry.sessionId === sessionId &&
+            entry.clientId === input.clientId
+          ) {
+            next.delete(entryKey);
+            hadActiveVoice = true;
+          }
+        }
+      }
       next.set(key, {
         sessionId,
         rpcClientId,
@@ -910,20 +960,25 @@ const make = Effect.gen(function* () {
     sessionId: AuthSessionId,
     rpcClientId: RpcClientId,
   ) {
-    const removedDictatingClient = yield* Ref.modify(clientsRef, (current) => {
+    const nowMs = yield* Clock.currentTimeMillis;
+    yield* Ref.update(clientsRef, (current) => {
       const next = new Map(current);
-      let hadVoice = false;
-      for (const [key, entry] of next) {
-        if (entry.sessionId === sessionId && entry.rpcClientId === rpcClientId) {
-          if (entry.voiceInput?.active === true) hadVoice = true;
+      for (const [key, entry] of current) {
+        if (entry.sessionId !== sessionId || entry.rpcClientId !== rpcClientId) continue;
+        if (hasActiveVoiceLease(entry, nowMs)) {
+          // A dropped socket does not end a recording; its lease does.
+          next.set(key, {
+            ...entry,
+            disconnected: true,
+            expiresAtMs: entry.voiceInputLeaseExpiresAtMs ?? entry.expiresAtMs,
+          });
+        } else {
           next.delete(key);
         }
       }
-      return [hadVoice, next] as const;
+      return next;
     });
-    if (removedDictatingClient) {
-      yield* syncDictationExport();
-    }
+    yield* syncDictationExport();
   });
 
   const trackSpeechStream = <A, E, R>(
@@ -955,7 +1010,7 @@ const make = Effect.gen(function* () {
     const rawClients = yield* Ref.get(clientsRef);
     const connectedClients: TrackedConnectedClient[] = [];
     for (const entry of rawClients.values()) {
-      if (entry.expiresAtMs > nowMs) {
+      if (entry.expiresAtMs > nowMs && entry.disconnected !== true) {
         connectedClients.push(entry);
       }
     }

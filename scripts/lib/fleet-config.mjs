@@ -415,6 +415,52 @@ export function isPendingFleetStatus(status) {
   return status === "pending-offline" || status === "pending-busy";
 }
 
+/** Copies a device record without the reason an earlier install was put off. */
+export function withoutBusyFields(record) {
+  const { busySignal: _busySignal, busyPhase: _busyPhase, ...rest } = record ?? {};
+  return rest;
+}
+
+/** Copies a device record for a finished install: nothing waits for it any more. */
+export function withoutPendingFields(record) {
+  const { pendingBuildId: _pendingBuildId, ...rest } = withoutBusyFields(record);
+  return rest;
+}
+
+/** Whether `next` puts off the same build for the same reason, so there is nothing new to log. */
+export function isSameBusyDeferral(previous, next) {
+  return (
+    previous?.status === "pending-busy" &&
+    next?.status === "pending-busy" &&
+    previous.pendingBuildId === next.pendingBuildId &&
+    (previous.busySignal ?? null) === (next.busySignal ?? null) &&
+    (previous.busyPhase ?? null) === (next.busyPhase ?? null)
+  );
+}
+
+/** Exit code of a deploy: 1 when a device failed, 2 when one still waits, with how to finish it. */
+export function resolveDeployExit(rows, { allowPending = false } = {}) {
+  if (rows.some((row) => row.status === "failed")) return { exitCode: 1, hint: null };
+  const pending = rows.filter((row) => isPendingFleetStatus(row.status));
+  if (pending.length === 0 || allowPending) return { exitCode: 0, hint: null };
+  const steps = [];
+  if (pending.some((row) => row.id !== "m5")) {
+    steps.push(
+      "Run `vp run install:fleet:sync` or enable com.t3code.fleet-watch to install them when they are ready.",
+    );
+  }
+  // Plain --sync never restarts the M5.
+  if (pending.some((row) => row.id === "m5")) {
+    steps.push(
+      "This M5 waits for `node scripts/install-fleet.mjs --sync --swap-m5` once dictation ends.",
+    );
+  }
+  return {
+    exitCode: 2,
+    hint: `Still pending: ${pending.map((row) => `${row.id} (${row.status})`).join(", ")} (exit 2). ${steps.join(" ")}`,
+  };
+}
+
 export function evaluateFleetSyncPlan(state, targetIds) {
   if (!state || !state.desiredBuildId) {
     return {

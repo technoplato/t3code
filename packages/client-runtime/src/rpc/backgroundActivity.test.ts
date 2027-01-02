@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "@effect/vitest";
 import type { ClientActivityReportInput } from "@t3tools/contracts/background";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -179,6 +180,21 @@ describe("makeBackgroundActivity voiceInput reporting", () => {
         expect(reports).toHaveLength(countBeforeStop + 1);
         expect(reports.at(-1)?.voiceInput).toBeUndefined();
         expect(isUsedInBackground(environmentId)).toBe(false);
+
+        // Dictation that starts 10s before the next 20s tick still renews on that tick.
+        const untilTickMs =
+          VOICE_INPUT_HEARTBEAT_INTERVAL_MS -
+          ((yield* Clock.currentTimeMillis) % VOICE_INPUT_HEARTBEAT_INTERVAL_MS);
+        yield* TestClock.adjust(`${untilTickMs + 10_000} millis`);
+        const countBeforeRestart = reports.length;
+        voiceBridge.update(
+          voiceInputActivityFromState({ phase: "recording", ownerKey: "thread:1" }),
+        );
+        yield* TestClock.adjust("10 millis");
+        expect(reports).toHaveLength(countBeforeRestart + 1);
+        yield* TestClock.adjust("10 seconds");
+        expect(reports).toHaveLength(countBeforeRestart + 2);
+        expect(reports.at(-1)?.voiceInput).toMatchObject({ active: true, phase: "recording" });
       }),
   );
 });

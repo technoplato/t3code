@@ -589,9 +589,11 @@ export function makeBackgroundActivity<R>(options: {
               previous.lifecycleVersion === attemptLifecycleVersion &&
               previous.reassertEpoch === attemptReassertEpoch &&
               previous.fingerprint === fingerprint;
+            // A skipped dictation heartbeat waits a whole interval more, past the server's lease.
             if (
               unchanged &&
-              ((!foreground && !voiceActive) ||
+              !voiceActive &&
+              (!foreground ||
                 (observedAtNanos >= previous.sentAtNanos &&
                   observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS))
             ) {

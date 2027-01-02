@@ -525,8 +525,10 @@ export const layer = Layer.effectDiscard(
             previous.generation === generation &&
             previous.reassertEpoch === attemptReassertEpoch &&
             previous.fingerprint === fingerprint;
+          // A skipped dictation heartbeat waits a whole interval more, past the server's lease.
           if (
             unchanged &&
+            !voiceActive &&
             observedAtNanos >= previous.sentAtNanos &&
             observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS
           ) {

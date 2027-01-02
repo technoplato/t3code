@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   evaluateBundleKeychainContinuity,
+  evaluateInstalledDevice,
   parseEntitlementsXml,
 } from "./verify-mobile-post-install.mjs";
 
@@ -61,5 +62,21 @@ describe("verify-mobile-post-install", () => {
       },
     });
     expect(result).toEqual({ ok: true, errors: [] });
+  });
+
+  it("passes a phone whose install was put off and still fails one that should have the build", () => {
+    const evaluate = (fleetStatus, bundleVersion) =>
+      evaluateInstalledDevice({
+        device: { id: "iphone", bundleId: "xyz.pisspoursoftware.harness.t3" },
+        installed: { version: "2.3.0", bundleVersion },
+        expectedBuildVersion: "91",
+        fleetStatus,
+        activeSessionCount: 1,
+      });
+    expect(evaluate("pending-busy", "90")).toMatchObject({ ok: true });
+    expect(evaluate("pending-offline", "90")).toMatchObject({ ok: true });
+    expect(evaluate("installed", "90")).toMatchObject({ ok: false });
+    expect(evaluate(undefined, "90")).toMatchObject({ ok: false });
+    expect(evaluate("installed", "91")).toMatchObject({ ok: true });
   });
 });

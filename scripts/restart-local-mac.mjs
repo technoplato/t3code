@@ -2,6 +2,8 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { checkDeviceDictationGate } from "./lib/dictation-gate.mjs";
+import { createFleetDevices } from "./lib/fleet-config.mjs";
 import { refuseHeldApp } from "./lib/held-changes.mjs";
 import {
   evaluateRestartNeed,
@@ -84,11 +86,20 @@ function parseArgs(argv) {
   };
 }
 
+function reportDeferred(productName, reason) {
+  console.warn(
+    `[restart:mac] ${productName} was not restarted: ${reason} (exit 2). Run this again once dictation ends, or pass --force-while-dictating.`,
+  );
+  process.exitCode = 2;
+}
+
 function printHelp() {
   console.log(`restart-local-mac — gracefully restart installed T3 Code (Custom) when needed
 
 Usage:
   node scripts/restart-local-mac.mjs [options]
+
+Exits 2 when dictation puts the restart off.
 
 Options:
   --check                     Check whether restart is needed (exit 2 if needed, 0 otherwise)
@@ -164,6 +175,19 @@ async function main() {
     (opts.mode === "detached" || (opts.mode === "auto" && isRunningInsideMacApp(running)));
 
   if (useDetached) {
+    // The detached helper checks again, but nobody reads its exit code.
+    const gate = await checkDeviceDictationGate({
+      device: {
+        ...createFleetDevices().find((device) => device.role === "macos-local"),
+        productName: opts.productName,
+      },
+      stateDir: opts.stateDir,
+      forceWhileDictating: opts.forceWhileDictating,
+    });
+    if (gate.busy) {
+      reportDeferred(opts.productName, gate.reason);
+      return;
+    }
     const scheduled = scheduleDetachedMacAppRestart({
       installedAppPath: opts.installedAppPath,
       stagedAppPath: opts.stagedAppPath,
@@ -182,7 +206,7 @@ async function main() {
     return;
   }
 
-  await restartInstalledMacApp({
+  const receipt = await restartInstalledMacApp({
     installedAppPath: opts.installedAppPath,
     stagedAppPath: opts.stagedAppPath,
     fleetStatePath: opts.fleetStatePath,
@@ -193,6 +217,7 @@ async function main() {
     forceWhileDictating: opts.forceWhileDictating,
     delayMs: opts.mode === "sync" && process.argv.includes("--delay-ms") ? opts.delayMs : 0,
   });
+  if (receipt.status === "deferred-busy") reportDeferred(opts.productName, receipt.reason);
 }
 
 main().catch((error) => {

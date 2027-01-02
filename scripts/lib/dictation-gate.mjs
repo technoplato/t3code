@@ -15,6 +15,10 @@ const DEFAULT_CONTROL_TIMEOUT_MS = 2_500;
 const DEFAULT_SSH_TIMEOUT_MS = 5_000;
 const EVENTS_TAIL_MAX_BYTES = 64 * 1024;
 const CLIENT_VIEW_FALLBACK_MAX_AGE_MS = 120_000;
+const PS_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+const PS_TIMEOUT_MS = 10_000;
+// The server writes "desktop" to client-view.json for a client that reports "desktop-renderer".
+const MAC_CLIENT_KINDS = new Set(["desktop", "desktop-renderer", "web"]);
 
 export class DictationBusyError extends Error {
   constructor(gate, target = "") {
@@ -126,7 +130,8 @@ function inferClientViewPlatform(clientView) {
   if (os.includes("mac") || os.includes("darwin") || formFactor === "desktop") {
     return "macos";
   }
-  return clientView?.clientKind === "web" ? "web" : "unknown";
+  if (clientView?.clientKind === "web") return "web";
+  return !os && MAC_CLIENT_KINDS.has(clientView?.clientKind) ? "macos" : "unknown";
 }
 
 function isSimulatorClientView(clientView) {
@@ -177,7 +182,7 @@ export function doesClientViewMatchDevice(
     device.role === "macos-local" ||
     device.role === "macos-remote"
   ) {
-    if (clientKind !== "desktop-renderer" && clientKind !== "web") return false;
+    if (!MAC_CLIENT_KINDS.has(clientKind)) return false;
     if (platform !== "macos" && platform !== "web") return false;
 
     const installed = Array.isArray(installedDevices)
@@ -241,6 +246,22 @@ function readTailUtf8(filePath, maxBytes = EVENTS_TAIL_MAX_BYTES) {
       }
     }
   }
+}
+
+/**
+ * When the speech in a segment event ended. `atMs` is its start, so a long sentence that ended just
+ * now would look old. `observedAtMs` can trail by minutes on a backfilled segment, so it only
+ * stands in for a segment with no length yet.
+ */
+function segmentEndMs(event) {
+  const parsedAt = typeof event.at === "string" ? Date.parse(event.at) : Number.NaN;
+  const startMs = typeof event.atMs === "number" ? event.atMs : parsedAt;
+  const observedAtMs = typeof event.observedAtMs === "number" ? event.observedAtMs : Number.NaN;
+  if (!Number.isFinite(startMs)) return observedAtMs;
+  if (typeof event.start === "number" && typeof event.end === "number") {
+    return startMs + Math.max(0, event.end - event.start) * 1_000;
+  }
+  return Number.isFinite(observedAtMs) ? Math.max(startMs, observedAtMs) : startMs;
 }
 
 /**
@@ -327,14 +348,7 @@ function readRecentTandemSpeechForDevice(
           (typeof event.speakerId === "number" && hisIds.has(event.speakerId));
         if (!isHis) continue;
 
-        const atMs = Number(event.atMs);
-        const parsedAt = typeof event.at === "string" ? Date.parse(event.at) : Number.NaN;
-        const observedAtMs = Number(event.observedAtMs);
-        const eventTimeMs = Number.isFinite(atMs)
-          ? atMs
-          : Number.isFinite(parsedAt)
-            ? parsedAt
-            : observedAtMs;
+        const eventTimeMs = segmentEndMs(event);
         if (!Number.isFinite(eventTimeMs)) continue;
 
         const ageMs = nowMs - eventTimeMs;
@@ -470,6 +484,26 @@ function evaluateServerDictationSnapshot(
     }
   }
 
+  // Every client in the snapshot dictates against this M5 server, so its restart cuts them all off.
+  if (serverAlive && (device.id === "m5" || device.role === "macos-local")) {
+    const remote = Object.entries(devices).find(
+      ([, entry]) => entry?.active === true && Number(entry.leaseExpiresAtMs) > nowMs,
+    );
+    if (remote) {
+      const [deviceId, entry] = remote;
+      const phase = typeof entry.phase === "string" && entry.phase ? entry.phase : "recording";
+      return {
+        busy: true,
+        bypassed: false,
+        signal: "server-presence",
+        source,
+        phase,
+        clientId: typeof entry.clientId === "string" ? entry.clientId : null,
+        reason: `active T3 dictation (${phase}) from ${deviceId} on this M5 server via ${source}`,
+      };
+    }
+  }
+
   return null;
 }
 
@@ -559,12 +593,21 @@ async function fetchLoopbackDictationStatus(stateDir, { fetchFn, timeoutMs, chec
   }
 }
 
-function defaultReadLocalMacProcesses() {
-  const result = NodeChildProcess.spawnSync("/bin/ps", ["-axo", "pid=,args="], {
+/** `ps` output for this Mac, empty when it fails. Agents' arguments alone can pass 1 MiB. */
+export function readLocalMacProcesses({ psBin = "/bin/ps" } = {}) {
+  const result = NodeChildProcess.spawnSync(psBin, ["-axo", "pid=,args="], {
     encoding: "utf8",
-    timeout: 2_500,
+    timeout: PS_TIMEOUT_MS,
+    maxBuffer: PS_MAX_BUFFER_BYTES,
+    env: { ...process.env, LC_ALL: "C" },
   });
-  return result.status === 0 ? (result.stdout ?? "") : "";
+  if (result.error || result.status !== 0) {
+    console.warn(
+      `[dictation-gate] Could not list local processes (${result.error?.message ?? `exit ${result.status}`}).`,
+    );
+    return "";
+  }
+  return result.stdout ?? "";
 }
 
 function defaultReadLocalFrontmostApp() {
@@ -600,7 +643,7 @@ function buildRemoteMacDictationProbeScript(productName, bundleId) {
     "const done=(o)=>{try{s.destroy();}catch{}process.stdout.write(JSON.stringify(o));process.exit(0);};",
     "setTimeout(()=>done({}),2000);",
     's.setEncoding("utf8");',
-    's.on("connect",()=>s.write(JSON.stringify({version:1,requestId:"dictation-gate",type:"control",command:"status"})+"\\n"));',
+    's.on("connect",()=>s.write(JSON.stringify({version:1,requestId:crypto.randomUUID(),type:"control",command:"status"})+"\\n"));',
     's.on("data",(c)=>{buf+=c;const i=buf.indexOf("\\n");if(i!==-1){try{done(JSON.parse(buf.slice(0,i)));}catch{done({});}}});',
     's.on("error",()=>done({}));',
   ].join("");
@@ -632,8 +675,9 @@ for cand in /opt/homebrew/bin/node /usr/local/bin/node "$(command -v node 2>/dev
   if [ -n "$cand" ] && [ -x "$cand" ]; then NODE_BIN="$cand"; break; fi
 done
 if [ -n "$NODE_BIN" ]; then
-  CTRL_JSON="$(printf '%s' '${b64Node}' | /usr/bin/base64 -D | "$NODE_BIN" - 2>/dev/null || echo '{}')"
+  CTRL_JSON="$(printf '%s' '${b64Node}' | /usr/bin/base64 -D | "$NODE_BIN" - 2>/dev/null)" || CTRL_JSON=""
 fi
+[ -n "$CTRL_JSON" ] || CTRL_JSON='{}'
 printf '{"appleSpeech":%s,"dictationIm":%s,"t3Front":%s,"control":%s}\n' "$APPLE_SPEECH" "$DICTATION_IM" "$T3_FRONT" "$CTRL_JSON"`;
 }
 
@@ -802,7 +846,7 @@ export async function checkDeviceDictationGate({
     if (!skipHostProcessProbes) {
       const psOutput = deps.readLocalMacProcesses
         ? deps.readLocalMacProcesses()
-        : defaultReadLocalMacProcesses();
+        : readLocalMacProcesses();
       const frontmostOutput = deps.readLocalFrontmostApp
         ? deps.readLocalFrontmostApp()
         : defaultReadLocalFrontmostApp();

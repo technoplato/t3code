@@ -9,12 +9,15 @@ import {
   formatFleetSummaryTable,
   isPendingFleetStatus,
   isProfileCoveringDevices,
+  isSameBusyDeferral,
   parseDevicectlAppsJson,
   parseDevicectlDevicesJson,
   parseProvisioningProfilePlistXml,
   patchPbxprojSigningProfiles,
+  resolveDeployExit,
   selectFleetTargets,
   stampPlistBundleVersion,
+  withoutPendingFields,
 } from "./fleet-config.mjs";
 
 const IPHONE_UDID = "00008150-001915CC0178401C";
@@ -276,6 +279,44 @@ describe("patchPbxprojSigningProfiles & stampPlistBundleVersion", () => {
     const preserved = stampPlistBundleVersion(placeholderPlist, 7);
     expect(preserved.changed).toBe(false);
     expect(preserved.text).toBe(placeholderPlist);
+  });
+});
+
+describe("busy deferrals", () => {
+  it("exits 2 for a busy phone or M5, names the command for each, and exits 1 only for a failure", () => {
+    const installed = { id: "laptop", status: "installed" };
+    const phone = resolveDeployExit([installed, { id: "iphone", status: "pending-busy" }]);
+    expect(phone.exitCode).toBe(2);
+    expect(phone.hint).toContain("install:fleet:sync");
+    expect(phone.hint).not.toContain("--swap-m5");
+
+    const m5 = resolveDeployExit([installed, { id: "m5", status: "pending-busy" }]);
+    expect(m5.exitCode).toBe(2);
+    expect(m5.hint).toContain("node scripts/install-fleet.mjs --sync --swap-m5");
+    expect(m5.hint).not.toContain("install:fleet:sync");
+
+    const rows = [{ id: "iphone", status: "pending-busy" }];
+    expect(resolveDeployExit(rows, { allowPending: true }).exitCode).toBe(0);
+    expect(resolveDeployExit([...rows, { id: "ipad", status: "failed" }]).exitCode).toBe(1);
+    expect(resolveDeployExit([installed]).exitCode).toBe(0);
+  });
+
+  it("reports a deferral once until it changes and forgets it after the install", () => {
+    const deferral = {
+      status: "pending-busy",
+      pendingBuildId: "b2",
+      busySignal: "server-presence",
+      busyPhase: "recording",
+      detail: "3s ago",
+    };
+    expect(isSameBusyDeferral(deferral, { ...deferral, detail: "9s ago" })).toBe(true);
+    expect(isSameBusyDeferral(deferral, { ...deferral, busyPhase: "transcribing" })).toBe(false);
+    expect(isSameBusyDeferral(deferral, { ...deferral, pendingBuildId: "b3" })).toBe(false);
+    expect(isSameBusyDeferral({ status: "pending-offline" }, deferral)).toBe(false);
+    expect(withoutPendingFields({ ...deferral, status: "installed" })).toEqual({
+      status: "installed",
+      detail: "3s ago",
+    });
   });
 });
 

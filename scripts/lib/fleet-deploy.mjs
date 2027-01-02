@@ -233,31 +233,8 @@ function formatExitReason(code, signal) {
   return String(code ?? 1);
 }
 
-export async function deployMacAppToRemoteHost({
-  host,
-  sourceAppPath,
-  productName,
-  restart,
-  paths,
-  timeoutMs = DEFAULT_REMOTE_DEPLOY_TIMEOUT_MS,
-  killGraceMs = DEFAULT_CHILD_KILL_GRACE_MS,
-  spawnProducer,
-  spawnConsumer,
-  syncAnalytics,
-  checkDictationGate,
-}) {
-  if (restart !== false && typeof checkDictationGate === "function") {
-    const gate = await checkDictationGate();
-    if (gate?.busy) {
-      throw new DictationBusyError(gate, host);
-    }
-  }
-  const remoteScript = buildRemoteMacInstallAndRestartScript({
-    productName,
-    defaultHomeDirName: ".t3-custom",
-    restart,
-  });
-  const encodedScript = Buffer.from(remoteScript, "utf8").toString("base64");
+function sshArgsForScript(host, script) {
+  const encodedScript = Buffer.from(script, "utf8").toString("base64");
   const sshCommand = `SCRIPT="$(printf '%s' '${encodedScript}' | /usr/bin/base64 -D)" && /bin/sh -c "$SCRIPT"`;
   const sshArgs = [
     "-o",
@@ -271,6 +248,68 @@ export async function deployMacAppToRemoteHost({
     host,
     sshCommand,
   ];
+  return { sshCommand, sshArgs };
+}
+
+/** Runs a follow-up script that reads no archive. */
+async function runRemoteScriptOverSsh({ host, phase, script, timeoutMs }) {
+  const { sshArgs } = sshArgsForScript(host, script);
+  await new Promise((resolve, reject) => {
+    const ssh = NodeChildProcess.spawn("ssh", sshArgs, {
+      stdio: ["ignore", "inherit", "inherit"],
+      ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeout: timeoutMs } : {}),
+    });
+    ssh.on("error", reject);
+    ssh.on("exit", (code, signal) => {
+      if (code === 0) resolve(undefined);
+      else {
+        reject(new Error(`Remote ${phase} on ${host} failed (${formatExitReason(code, signal)})`));
+      }
+    });
+  });
+}
+
+/**
+ * Streams a signed Mac app to `host`, installs it and, unless `restart` is false, restarts it.
+ *
+ * With `checkDictationGate`, throws `DictationBusyError` instead of touching the running app. The
+ * transfer takes minutes, so the gate runs again once the app is staged there, right before the quit.
+ */
+export async function deployMacAppToRemoteHost({
+  host,
+  sourceAppPath,
+  productName,
+  defaultHomeDirName = ".t3-custom",
+  restart,
+  paths,
+  timeoutMs = DEFAULT_REMOTE_DEPLOY_TIMEOUT_MS,
+  killGraceMs = DEFAULT_CHILD_KILL_GRACE_MS,
+  spawnProducer,
+  spawnConsumer,
+  runRemoteScript = runRemoteScriptOverSsh,
+  syncAnalytics,
+  checkDictationGate,
+}) {
+  const refuseWhileDictating = async () => {
+    const gate = await checkDictationGate?.();
+    if (gate?.busy) throw new DictationBusyError(gate, host);
+  };
+  await refuseWhileDictating();
+
+  const recheckBeforeSwap = restart !== false && checkDictationGate !== undefined;
+  const stageToken = NodeCrypto.randomUUID();
+  const remoteScript = (phase) =>
+    buildRemoteMacInstallAndRestartScript({
+      productName,
+      defaultHomeDirName,
+      restart,
+      phase,
+      stageToken,
+    });
+  const { sshCommand, sshArgs } = sshArgsForScript(
+    host,
+    remoteScript(recheckBeforeSwap ? "stage" : "all"),
+  );
 
   console.log(`[fleet] Streaming signed ${productName}.app to ${host}...`);
   await new Promise((resolve, reject) => {
@@ -546,6 +585,22 @@ export async function deployMacAppToRemoteHost({
       }
     }
   });
+
+  if (recheckBeforeSwap) {
+    const runPhase = (phase) =>
+      runRemoteScript({ host, phase, script: remoteScript(phase), timeoutMs });
+    try {
+      await refuseWhileDictating();
+    } catch (error) {
+      await runPhase("discard").catch((discardError) => {
+        console.warn(
+          `[fleet] Could not delete the staged app on ${host}; the next install does: ${discardError instanceof Error ? discardError.message : String(discardError)}`,
+        );
+      });
+      throw error;
+    }
+    await runPhase("swap");
+  }
 
   if (paths && syncAnalytics) {
     syncAnalytics({ host, paths });

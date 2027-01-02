@@ -14,6 +14,7 @@ import {
   isPidAlive,
   withDeviceLock,
 } from "./lib/fleet-deploy.mjs";
+import { DictationBusyError } from "./lib/dictation-gate.mjs";
 import { resolveFleetPaths } from "./lib/fleet-config.mjs";
 
 const spawnedChildren: Array<NodeChildProcess.ChildProcess> = [];
@@ -369,6 +370,66 @@ describe("deployMacAppToRemoteHost", () => {
     expect(capturedSshArgs).toContain("ServerAliveCountMax=3");
     expect(syncAnalytics).toHaveBeenCalledTimes(1);
     expect(syncAnalytics).toHaveBeenCalledWith({ host: "oldmini", paths });
+  });
+
+  it("looks for dictation again once the app is staged, before it quits the running one", async () => {
+    const deploy = async (busyAt: number | null) => {
+      const steps: string[] = [];
+      let checks = 0;
+      const deployed = deployMacAppToRemoteHost({
+        host: "laptop-self",
+        sourceAppPath: "/tmp/T3 Code (Custom).app",
+        productName: "T3 Code (Custom)",
+        restart: true,
+        checkDictationGate: () => {
+          checks += 1;
+          steps.push("gate");
+          const busy = checks === busyAt;
+          return {
+            busy,
+            bypassed: false,
+            signal: busy ? "mac-system-dictation" : null,
+            source: null,
+            phase: null,
+            clientId: null,
+            reason: busy ? "dictating" : "clear",
+          };
+        },
+        spawnProducer: () =>
+          trackChild(
+            NodeChildProcess.spawn(process.execPath, ["-e", "process.stdout.end('app');"], {
+              stdio: ["ignore", "pipe", "pipe"],
+            }),
+          ),
+        spawnConsumer: ({ sshCommand }) => {
+          const script = Buffer.from(/'([A-Za-z0-9+/=]{100,})'/.exec(sshCommand)![1]!, "base64");
+          steps.push(script.includes("is untouched.") ? "stage" : "install");
+          return trackChild(
+            NodeChildProcess.spawn(process.execPath, ["-e", "process.stdin.resume();"], {
+              stdio: ["pipe", "pipe", "pipe"],
+            }),
+          );
+        },
+        runRemoteScript: async ({ phase }) => {
+          steps.push(phase);
+        },
+      });
+      const outcome = await deployed.then(
+        () => "installed",
+        (error: unknown) => (error instanceof DictationBusyError ? "busy" : String(error)),
+      );
+      return { outcome, steps };
+    };
+
+    expect(await deploy(null)).toEqual({
+      outcome: "installed",
+      steps: ["gate", "stage", "gate", "swap"],
+    });
+    expect(await deploy(1)).toEqual({ outcome: "busy", steps: ["gate"] });
+    expect(await deploy(2)).toEqual({
+      outcome: "busy",
+      steps: ["gate", "stage", "gate", "discard"],
+    });
   });
 });
 

@@ -838,6 +838,17 @@ describe("layer", () => {
         yield* TestClock.adjust("10 millis");
         expect(reports).toHaveLength(3);
         expect(reports[2]?.voiceInput).toBeUndefined();
+
+        // Dictation that starts 10s before the next 20s tick still renews on that tick.
+        const untilTickMs = 20_000 - ((yield* Clock.currentTimeMillis) % 20_000);
+        yield* TestClock.adjust(`${untilTickMs + 10_000} millis`);
+        reports.length = 0;
+        setWebVoiceInputActivity({ active: true, phase: "recording", ownerKey: "composer:1" });
+        yield* TestClock.adjust("10 millis");
+        expect(reports).toHaveLength(1);
+        yield* TestClock.adjust("10 seconds");
+        expect(reports).toHaveLength(2);
+        expect(reports[1]?.voiceInput).toMatchObject({ active: true, phase: "recording" });
       }),
   );
 });

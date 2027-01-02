@@ -24,6 +24,7 @@ import {
   parseMacAppProcesses,
   parseParentPidTable,
   readAutoResumeReadiness,
+  recordM5InstalledInFleetState,
   recoverPendingM5Swap,
   resolveInstalledBundleMtimeMs,
   restartInstalledMacApp,
@@ -1015,6 +1016,28 @@ describe("buildRemoteMacInstallAndRestartScript", () => {
     });
     expect(syntaxCheckNoRestart.status).toBe(0);
   });
+
+  it("stages without touching the app, then swaps or discards what it staged", () => {
+    const script = (phase: "stage" | "swap" | "discard") => {
+      const text = buildRemoteMacInstallAndRestartScript({
+        productName: PRODUCT_NAME,
+        phase,
+        stageToken: "token-1",
+      });
+      expect(NodeChildProcess.spawnSync("/bin/sh", ["-n"], { input: text }).status).toBe(0);
+      expect(text).toContain("staging.gate-token-1");
+      return text;
+    };
+    const stage = script("stage");
+    expect(stage.indexOf("codesign --verify")).toBeLessThan(stage.indexOf("\nexit 0"));
+    expect(stage.indexOf("\nexit 0")).toBeLessThan(stage.indexOf("/bin/kill -TERM"));
+    expect(script("swap")).not.toContain("ditto -x");
+    const discard = script("discard");
+    expect(discard.indexOf("\nexit 0")).toBeLessThan(discard.indexOf("/bin/kill -TERM"));
+    expect(() =>
+      buildRemoteMacInstallAndRestartScript({ productName: PRODUCT_NAME, phase: "swap" }),
+    ).toThrow("stage token");
+  });
 });
 
 describe("fail-closed process scanning and bundle swap guards", () => {
@@ -1597,6 +1620,17 @@ describe("dictation-safety gate in restartInstalledMacApp & recoverPendingM5Swap
 
       expect(recovered.status).toBe("scheduled-detached");
       expect(scheduleDetached).toHaveBeenCalledTimes(1);
+      const readM5 = () => JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8")).devices.m5;
+      expect(readM5()).toMatchObject({ status: "pending-swap", pendingBuildId: "build-2" });
+      expect(readM5()).not.toHaveProperty("busySignal");
+
+      const deferred = { ...readM5(), busySignal: "server-presence", busyPhase: "recording" };
+      NodeFS.writeFileSync(fleetStatePath, JSON.stringify({ devices: { m5: deferred } }));
+      recordM5InstalledInFleetState(fleetStatePath, { buildId: "build-2" });
+      expect(readM5()).toMatchObject({ status: "installed", installedBuildId: "build-2" });
+      for (const key of ["pendingBuildId", "busySignal", "busyPhase"]) {
+        expect(readM5()).not.toHaveProperty(key);
+      }
     } finally {
       NodeFS.rmSync(tmpDir, { recursive: true, force: true });
     }

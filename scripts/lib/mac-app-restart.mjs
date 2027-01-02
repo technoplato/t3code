@@ -11,6 +11,7 @@ import {
 } from "../../packages/shared/src/antigravityEnv.mjs";
 import { sendControlRequest } from "../t3-control.mjs";
 import { checkDeviceDictationGate } from "./dictation-gate.mjs";
+import { withoutBusyFields, withoutPendingFields } from "./fleet-config.mjs";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 25_000;
 const DEFAULT_STALL_QUIT_WAIT_MS = 5_000;
@@ -905,13 +906,12 @@ export function recordM5InstalledInFleetState(
     const resolvedBuildId =
       buildId ?? prev.pendingBuildId ?? state.desiredBuildId ?? prev.installedBuildId ?? null;
     const nextM5 = {
-      ...prev,
+      ...withoutPendingFields(prev),
       status: "installed",
       installedBuildId: resolvedBuildId,
       updatedAt: new Date(now()).toISOString(),
       detail,
     };
-    delete nextM5.pendingBuildId;
     delete nextM5.stagedAppPath;
     delete nextM5.restartHelperPid;
     state.devices.m5 = nextM5;
@@ -971,7 +971,7 @@ function recordM5SwapFailureInFleetState(
     const prev = state.devices.m5 ?? {};
     const nowIso = new Date(now()).toISOString();
     const nextM5 = {
-      ...prev,
+      ...withoutBusyFields(prev),
       status: "pending-swap",
       pendingBuildId: buildId ?? prev.pendingBuildId ?? state.desiredBuildId ?? null,
       stagedAppPath: stagedAppPath ?? prev.stagedAppPath ?? state.artifacts?.macos?.path ?? null,
@@ -1660,7 +1660,7 @@ export async function recoverPendingM5Swap({
       delayMs,
     });
     state.devices.m5 = {
-      ...m5Record,
+      ...withoutBusyFields(m5Record),
       status: "pending-swap",
       restartHelperPid: scheduled.pid,
       updatedAt: new Date(now()).toISOString(),
@@ -1773,12 +1773,21 @@ function shellQuote(value) {
  * Build a POSIX shell script run via `ssh <host> sh -s` that receives a `ditto -c -k --keepParent`
  * archive of `<productName>.app` on stdin, stages + strips quarantine + verifies code signature +
  * atomically swaps `/Applications/<productName>.app`, and gracefully restarts it if running.
+ *
+ * `phase` splits that at the last moment the running app is untouched, for a caller that has to
+ * look again once the transfer is over: `stage` reads the archive, `swap` installs what it left
+ * under `stageToken`, and `discard` deletes it.
  */
 export function buildRemoteMacInstallAndRestartScript({
   productName,
   defaultHomeDirName = ".t3-custom",
   restart = true,
+  phase = "all",
+  stageToken = null,
 }) {
+  if (phase !== "all" && !/^[\w-]+$/.test(stageToken ?? "")) {
+    throw new Error(`Remote install phase "${phase}" needs a stage token.`);
+  }
   const appName = `${productName}.app`;
   const installedAppPath = `/Applications/${appName}`;
   const execPath = `${installedAppPath}/Contents/MacOS/${productName}`;
@@ -1793,25 +1802,41 @@ PRODUCT_NAME=${shellQuote(productName)}
 INSTALLED_APP=${shellQuote(installedAppPath)}
 EXEC_PATH=${shellQuote(execPath)}
 HOME_DIR_REL=${shellQuote(homeDirRel)}
-STAGING_DIR="/Applications/.$APP_NAME.staging.$$"
+STAGING_DIR="/Applications/.$APP_NAME.staging.${phase === "all" ? "$$" : `gate-${stageToken}`}"
+STAGING_APP="$STAGING_DIR/$APP_NAME"
 BACKUP_APP="/Applications/.$APP_NAME.backup.$$"
 
 cleanup() {
   rm -rf "$STAGING_DIR"
 }
 trap cleanup EXIT
-
-rm -rf "$STAGING_DIR" "$BACKUP_APP"
+${
+  phase === "discard"
+    ? "exit 0"
+    : phase === "swap"
+      ? `if [ ! -d "$STAGING_APP" ]; then
+  echo "[install:mac][remote] Staged app not found at $STAGING_APP" >&2
+  exit 1
+fi`
+      : `
+${phase === "stage" ? `rm -rf "/Applications/.$APP_NAME.staging.gate-"*` : `rm -rf "$STAGING_DIR" "$BACKUP_APP"`}
 mkdir -p "$STAGING_DIR"
 /usr/bin/ditto -x -k - "$STAGING_DIR"
-STAGING_APP="$STAGING_DIR/$APP_NAME"
 if [ ! -d "$STAGING_APP" ]; then
   echo "[install:mac][remote] Extracted app not found at $STAGING_APP" >&2
   exit 1
 fi
 
 /usr/bin/xattr -dr com.apple.quarantine "$STAGING_APP" 2>/dev/null || true
-/usr/bin/codesign --verify --deep --strict "$STAGING_APP"
+/usr/bin/codesign --verify --deep --strict "$STAGING_APP"${
+          phase === "stage"
+            ? `
+trap - EXIT
+echo "[install:mac][remote] Staged $STAGING_APP; $INSTALLED_APP is untouched."
+exit 0`
+            : ""
+        }`
+}
 
 find_main_pids() {
   _ps_out="$(LC_ALL=C /bin/ps -axo pid=,command=)" || {

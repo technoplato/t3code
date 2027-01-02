@@ -345,4 +345,6 @@ export function buildRemoteMacInstallAndRestartScript(options: {
   readonly productName: string;
   readonly defaultHomeDirName?: string;
   readonly restart?: boolean;
+  readonly phase?: "all" | "stage" | "swap" | "discard";
+  readonly stageToken?: string | null;
 }): string;

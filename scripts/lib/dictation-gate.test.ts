@@ -11,6 +11,7 @@ import {
   checkDeviceDictationGate,
   doesClientViewMatchDevice,
   parseMacDictationProcesses,
+  readLocalMacProcesses,
 } from "./dictation-gate.mjs";
 import { createFleetDevices } from "./fleet-config.mjs";
 
@@ -172,6 +173,58 @@ describe("checkDeviceDictationGate", () => {
     });
   });
 
+  it("keeps M5 up while another device dictates against its server", async () => {
+    const stateDir = makeTempDir();
+    const nowMs = 1_800_000_000_000;
+    const gateAt = (id: string, atMs: number) =>
+      checkDeviceDictationGate({
+        device: byId(id),
+        stateDir,
+        nowMs: atMs,
+        tandemLiveDirs: [],
+        skipHostProcessProbes: true,
+        deps: {
+          fetchFn: null,
+          checkPidAlive: () => true,
+          queryControl: async () => ({ ok: false }),
+        },
+      });
+    for (const key of ["iphone", "client:browser-1"]) {
+      writeJson(NodePath.join(stateDir, ACTIVE_DICTATION_FILE_NAME), {
+        version: 1,
+        updatedAtMs: nowMs,
+        serverPid: 4242,
+        activeSpeechStreams: 0,
+        devices: {
+          [key]: {
+            active: true,
+            phase: "recording",
+            clientId: "c",
+            leaseExpiresAtMs: nowMs + 30_000,
+          },
+        },
+      });
+      expect(await gateAt("m5", nowMs)).toMatchObject({ busy: true, signal: "server-presence" });
+      expect((await gateAt("laptop", nowMs)).busy).toBe(false);
+      expect((await gateAt("m5", nowMs + 31_000)).busy).toBe(false);
+    }
+  });
+
+  it("finds the speech helper past 1 MiB of process arguments", () => {
+    const psBin = NodePath.join(makeTempDir(), "ps");
+    NodeFS.writeFileSync(
+      psBin,
+      `#!/bin/sh
+head -c 3000000 /dev/zero | tr '\\0' 'x'
+printf '\\n4242 /opt/t3/t3-apple-speech transcribe\\n'
+`,
+      { mode: 0o755 },
+    );
+    const output = readLocalMacProcesses({ psBin });
+    expect(output.length).toBeGreaterThan(1024 * 1024);
+    expect(parseMacDictationProcesses(output, "")).toMatchObject({ signal: "mac-apple-speech" });
+  });
+
   it("enforces Signal 2 (client-view focused on device + Tandem Michael speech within 20s)", async () => {
     const root = makeTempDir();
     const stateDir = NodePath.join(root, "userdata");
@@ -252,6 +305,34 @@ describe("checkDeviceDictationGate", () => {
     });
     expect(quiet.busy).toBe(false);
 
+    // A long sentence counts from its end, and a late write does not make an old one recent.
+    const gateWithSegment = async (segment: Record<string, unknown>) => {
+      NodeFS.writeFileSync(
+        NodePath.join(recDir, "events.jsonl"),
+        `${JSON.stringify({ v: 1, kind: "segment.final", speaker: "🎩", ...segment })}\n`,
+      );
+      return checkDeviceDictationGate({
+        device: byId("iphone"),
+        stateDir,
+        nowMs,
+        tandemLiveDirs: [liveDir],
+        skipHostProcessProbes: true,
+        deps: { fetchFn: null },
+      });
+    };
+    expect(await gateWithSegment({ atMs: nowMs - 40_000, start: 100, end: 135 })).toMatchObject({
+      busy: true,
+      signal: "client-view-tandem-speech",
+    });
+    expect(
+      await gateWithSegment({
+        atMs: nowMs - 600_000,
+        start: 100,
+        end: 105,
+        observedAtMs: nowMs - 1_000,
+      }),
+    ).toMatchObject({ busy: false });
+
     // Different device (iPad) does not match iPhone client-view.
     expect(
       doesClientViewMatchDevice(
@@ -261,6 +342,28 @@ describe("checkDeviceDictationGate", () => {
       ),
     ).toBe(false);
   });
+
+  it.each(["desktop", "desktop-renderer", "web"])(
+    "matches a focused Mac whose client-view.json says %s",
+    (clientKind) => {
+      const nowMs = 1_800_000_000_000;
+      const clientView = {
+        version: 1,
+        capturedAtMs: nowMs - 5_000,
+        leaseExpiresAtMs: nowMs + 35_000,
+        clientKind,
+        deviceName: "laptop.local",
+        client: { clientId: "desktop-1", connection: "direct" },
+        state: "active",
+        focused: true,
+      };
+      const installedDevices = [{ id: "laptop", hostnames: ["laptop.local"] }];
+      const options = { nowMs, localHostName: "m5.local", installedDevices };
+      expect(doesClientViewMatchDevice(clientView, byId("laptop"), options)).toBe(true);
+      expect(doesClientViewMatchDevice(clientView, byId("oldmini"), options)).toBe(false);
+      expect(doesClientViewMatchDevice(clientView, byId("iphone"), options)).toBe(false);
+    },
+  );
 
   it("enforces Signal 3 on local M5 and remote Macs (t3-control status, t3-apple-speech, frontmost DictationIM)", async () => {
     const stateDir = makeTempDir();

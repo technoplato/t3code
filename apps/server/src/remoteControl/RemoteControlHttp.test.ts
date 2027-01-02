@@ -8,6 +8,7 @@ import { it as effectIt } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
+import * as Layer from "effect/Layer";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerConfig from "../config.ts";
@@ -93,7 +94,7 @@ describe("RemoteControlHttp", () => {
   });
 
   effectIt.effect(
-    "serves GET /api/remote-control/dictation-status on direct loopback and rejects proxied/cf-ray requests",
+    "serves GET /api/remote-control/dictation-status on direct loopback and rejects rebound, proxied and cf-ray requests",
     () =>
       Effect.gen(function* () {
         const snapshot = {
@@ -119,7 +120,6 @@ describe("RemoteControlHttp", () => {
         const requestContext = Context.make(ServerConfig.ServerConfig, {
           stateDir: NodeOS.tmpdir(),
         } as ServerConfig.ServerConfig["Service"]).pipe(
-          Context.add(RemoteOpenService.RemoteOpenService, fakeRemoteOpen),
           Context.add(EnvironmentAuth.EnvironmentAuth, {
             authenticateHttpRequest: () => {
               authAttempts += 1;
@@ -131,14 +131,22 @@ describe("RemoteControlHttp", () => {
         const makeReq = (remoteAddress: string, headers: Record<string, string> = {}) => {
           const webReq = new Request("http://127.0.0.1:3773/api/remote-control/dictation-status", {
             method: "GET",
-            headers,
+            headers: { host: "127.0.0.1:3773", ...headers },
           });
           Object.defineProperty(webReq, "remoteAddress", { value: remoteAddress });
           return webReq;
         };
 
         yield* Effect.acquireUseRelease(
-          Effect.sync(() => HttpRouter.toWebHandler(remoteControlLayer, { disableLogger: true })),
+          // Provided to the layer and not to the request, as server.ts does.
+          Effect.sync(() =>
+            HttpRouter.toWebHandler(
+              remoteControlLayer.pipe(
+                Layer.provide(Layer.succeed(RemoteOpenService.RemoteOpenService, fakeRemoteOpen)),
+              ),
+              { disableLogger: true },
+            ),
+          ),
           ({ handler }) =>
             Effect.promise(async () => {
               // Direct loopback without Origin/Sec-Fetch-Site succeeds without interactive auth.
@@ -154,6 +162,25 @@ describe("RemoteControlHttp", () => {
               );
               expect(originResponse.status).not.toBe(200);
               expect(authAttempts).toBe(1);
+
+              // A rebound DNS name reaches the loopback socket but still names itself in Host.
+              for (const [index, host] of [
+                "evil.example:3773",
+                "localhost.evil.example",
+                "127.0.0.1@evil.example",
+                "",
+              ].entries()) {
+                const reboundResponse = await handler(
+                  makeReq("127.0.0.1", { host }),
+                  requestContext,
+                );
+                expect(reboundResponse.status, host).not.toBe(200);
+                expect(authAttempts, host).toBe(2 + index);
+              }
+              for (const host of ["localhost:3773", "[::1]:3773", "LOCALHOST"]) {
+                const localResponse = await handler(makeReq("127.0.0.1", { host }), requestContext);
+                expect(localResponse.status, host).toBe(200);
+              }
 
               // Cloudflare Tunnel / non-direct requests are always forbidden (403).
               const cfResponse = await handler(
