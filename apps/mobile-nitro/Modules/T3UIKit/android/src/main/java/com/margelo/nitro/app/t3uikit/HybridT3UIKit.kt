@@ -1997,6 +1997,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
           KeyEvent.KEYCODE_I -> "toggleInspector"
           KeyEvent.KEYCODE_X -> "toggleFullscreenComposer"
           KeyEvent.KEYCODE_F -> "toggleCaptainThreads"
+          KeyEvent.KEYCODE_L -> "toggleTandemListen"
           KeyEvent.KEYCODE_DPAD_UP -> "returnToOrigin"
           KeyEvent.KEYCODE_DPAD_DOWN -> "scrollToEnd"
           else -> null

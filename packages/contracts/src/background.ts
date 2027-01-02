@@ -214,6 +214,13 @@ export const FocusedThreadEntry = Schema.Struct({
 });
 export type FocusedThreadEntry = typeof FocusedThreadEntry.Type;
 
+export const FocusedThreadTandemListen = Schema.Struct({
+  active: Schema.Boolean,
+  threadId: Schema.NullOr(ThreadId),
+  startedAt: Schema.NullOr(IsoDateTime),
+});
+export type FocusedThreadTandemListen = typeof FocusedThreadTandemListen.Type;
+
 export const FocusedThreadSnapshot = Schema.Struct({
   schemaVersion: Schema.Literal(FOCUSED_THREAD_SCHEMA_VERSION),
   updatedAt: IsoDateTime,
@@ -239,6 +246,7 @@ export const FocusedThreadSnapshot = Schema.Struct({
   recentFocused: Schema.Array(FocusedThreadEntry).check(
     Schema.isMaxLength(FOCUSED_THREAD_MAX_RECENT),
   ),
+  tandemListen: Schema.optionalKey(FocusedThreadTandemListen),
 });
 export type FocusedThreadSnapshot = typeof FocusedThreadSnapshot.Type;
 

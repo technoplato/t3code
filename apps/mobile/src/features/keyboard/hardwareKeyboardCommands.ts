@@ -29,6 +29,7 @@ export type HardwareKeyboardCommand =
   | "toggleFullscreenComposer"
   | "toggleCaptainThreads"
   | "exitFullscreenComposer"
+  | "toggleTandemListen"
   | "cycleHost"
   | "previousMessage"
   | "nextMessage"

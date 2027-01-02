@@ -217,6 +217,11 @@ import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { resolveDictationDockMode } from "@t3tools/client-runtime/voice-input";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { extractStoppedTandemDraftForThread } from "@t3tools/client-runtime/tandem-listen";
+import { getBackgroundActivityClientId } from "../../lib/backgroundActivityReporter";
+import { tandemListenEnvironment, useTandemListenState } from "../../state/tandemListen";
+import { buildTandemListenBannerItem, ComposerTandemListenButton } from "./ComposerTandemListen";
 import {
   useEnvironmentSpeechInput,
   type VoiceInputPersistentDraft,
@@ -500,6 +505,7 @@ export interface ChatComposerHandle {
   stepReasoningEffort: (direction: 1 | -1) => void;
   toggleModelPicker: () => void;
   toggleFullscreen: () => boolean;
+  toggleTandemListen: () => boolean;
   isFullscreen: () => boolean;
   openControl: (command: KeybindingCommand) => void;
   isModelPickerOpen: () => boolean;
@@ -2622,6 +2628,104 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     modelPickerOpen: isComposerModelPickerOpen,
     ...(backgroundThread ? { targetRef: composerFormRef } : {}),
   });
+  const tandemListenShortcutLabel = shortcutLabelForCommand(keybindings, "composer.tandemListen", {
+    platform: navigator.platform,
+    context: {
+      terminalFocus: false,
+      terminalOpen,
+    },
+  });
+  const {
+    state: tandemListenState,
+    latestEvent: tandemListenEvent,
+    autoSend: tandemListenAutoSend,
+  } = useTandemListenState(environmentId, activeThreadId);
+  const startTandemListen = useAtomCommand(tandemListenEnvironment.start, {
+    reportFailure: false,
+  });
+  const stopTandemListen = useAtomCommand(tandemListenEnvironment.stop, {
+    reportFailure: false,
+  });
+  const cancelTandemListen = useAtomCommand(tandemListenEnvironment.cancel, {
+    reportFailure: false,
+  });
+  const [tandemListenBusy, setTandemListenBusy] = useState(false);
+  const handledTandemDraftKeyRef = useRef<string | null>(null);
+
+  const reportTandemListenFailure = (title: string, error: unknown) => {
+    toastManager.add({
+      type: "error",
+      title,
+      description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+    });
+  };
+
+  const handleStartTandemListen = async () => {
+    if (activeThreadId === null || !canOperateThread || tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const clientId = getBackgroundActivityClientId();
+    const result = await startTandemListen({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        ...(clientId ? { clientId } : {}),
+        autoSend: tandemListenAutoSend,
+      },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      reportTandemListenFailure(
+        m(msg("Failed to start Tandem Listen")),
+        squashAtomCommandFailure(result),
+      );
+    }
+  };
+
+  const handleStopTandemListen = async (send: boolean) => {
+    if (activeThreadId === null || tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const result = await stopTandemListen({
+      environmentId,
+      input: { threadId: activeThreadId, send },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      reportTandemListenFailure(
+        m(msg("Failed to stop Tandem Listen")),
+        squashAtomCommandFailure(result),
+      );
+    }
+  };
+
+  const handleCancelTandemListen = async () => {
+    if (activeThreadId === null || tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const result = await cancelTandemListen({
+      environmentId,
+      input: { threadId: activeThreadId },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      reportTandemListenFailure(
+        m(msg("Failed to cancel Tandem Listen")),
+        squashAtomCommandFailure(result),
+      );
+    }
+  };
+
+  const toggleTandemListen = (): boolean => {
+    if (!tandemListenState.visible || activeThreadId === null || !canOperateThread) return false;
+    if (tandemListenState.listeningHere) {
+      void handleStopTandemListen(tandemListenAutoSend);
+    } else {
+      void handleStartTandemListen();
+    }
+    return true;
+  };
+  const toggleTandemListenStable = useStableCallback(toggleTandemListen);
+  const stopTandemAndSendStable = useStableCallback(() => void handleStopTandemListen(true));
+  const stopTandemToDraftStable = useStableCallback(() => void handleStopTandemListen(false));
+  const cancelTandemListenStable = useStableCallback(() => void handleCancelTandemListen());
   const speechDownload = speechInput.state.phase === "idle" ? (speechInput.download ?? null) : null;
   const downloadSpeechModel = useStableCallback(() => void speechInput.setup.download());
   const cancelSpeechModelDownload = useStableCallback(
@@ -3799,12 +3903,24 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       ]
     : [];
+  const tandemListenBannerItem = buildTandemListenBannerItem({
+    state: tandemListenState,
+    busy: tandemListenBusy,
+    resolve: m,
+    onStopAndSend: stopTandemAndSendStable,
+    onStopToDraft: stopTandemToDraftStable,
+    onCancel: cancelTandemListenStable,
+  });
+  const baseBannerItems: readonly ComposerBannerStackItem[] = [
+    ...props.bannerItems,
+    ...replyBannerItems,
+    ...(tandemListenBannerItem ? [tandemListenBannerItem] : []),
+  ];
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...replyBannerItems]
+      ? baseBannerItems
       : [
-          ...props.bannerItems,
-          ...replyBannerItems,
+          ...baseBannerItems,
           {
             id: "managed-runtime-mode",
             variant: "warning",
@@ -4180,6 +4296,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return inserted;
   };
   const insertComposerTextAtEndStable = useStableCallback(insertComposerTextAtEnd);
+  const stoppedTandemDraft = extractStoppedTandemDraftForThread(tandemListenEvent, activeThreadId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- inserts unsent Tandem Listen transcript into the composer draft once per stop event
+  useEffect(() => {
+    if (stoppedTandemDraft === null) return;
+    if (handledTandemDraftKeyRef.current === stoppedTandemDraft.eventKey) return;
+    handledTandemDraftKeyRef.current = stoppedTandemDraft.eventKey;
+    insertComposerTextAtEndStable(stoppedTandemDraft.text, { ensureLeadingBoundary: true });
+    focusComposer();
+  }, [stoppedTandemDraft, insertComposerTextAtEndStable, focusComposer]);
 
   const insertComposerFolders = async (
     folders: readonly { readonly name: string; readonly path: string | null }[],
@@ -4972,6 +5097,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
       },
       toggleFullscreen: toggleComposerFullscreenStable,
+      toggleTandemListen: toggleTandemListenStable,
       isFullscreen: () => isFullscreen,
       openControl: (command) => {
         if (composerBlurFrameRef.current !== null) {
@@ -5146,6 +5272,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       activeThreadId,
       isFullscreen,
       toggleComposerFullscreenStable,
+      toggleTandemListenStable,
       addComposerAttachments,
       stageComposerAttachments,
       fileStagingLimit,
@@ -6086,6 +6213,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
+                    <ComposerTandemListenButton
+                      state={tandemListenState}
+                      disabled={!canOperateThread || primaryActionEnvironmentUnavailable}
+                      busy={tandemListenBusy}
+                      shortcutLabel={tandemListenShortcutLabel}
+                      onToggle={toggleTandemListenStable}
+                    />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

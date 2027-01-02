@@ -161,6 +161,7 @@
     "./orchestrationV2Timeline": "./src/orchestrationV2Timeline.ts",
     "./t3McpToolPresentation": "./src/t3McpToolPresentation.ts",
     "./t3McpToolPresentationCopy": "./src/t3McpToolPresentationCopy.ts",
+    "./tandemVoiceCommands": "./src/tandemVoiceCommands.ts",
     "./Array": "./src/Array.ts",
     "./orchestrationV2PendingBackgroundWork": "./src/orchestrationV2PendingBackgroundWork.ts",
     "./orchestrationV2ManualContinuation": "./src/orchestrationV2ManualContinuation.ts",

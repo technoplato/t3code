@@ -16,6 +16,7 @@ const COMPOSER_SHORTCUT_KEYS = [
   "composer.branch",
   "composer.previousWorktree",
   "composer.toggleFullscreen",
+  "composer.tandemListen",
 ] as const satisfies readonly KeybindingCommand[];
 
 export const COMPOSER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set(
@@ -58,6 +59,10 @@ export function composerShortcutCommands(
     "composer.toggleFullscreen": ({ event }) => {
       if (event.repeat || !composerRef.current) return false;
       return composerRef.current.toggleFullscreen();
+    },
+    "composer.tandemListen": ({ event }) => {
+      if (event.repeat || !composerRef.current) return false;
+      return composerRef.current.toggleTandemListen();
     },
   } satisfies Record<(typeof COMPOSER_SHORTCUT_KEYS)[number], ChatShortcutHandler>;
 }

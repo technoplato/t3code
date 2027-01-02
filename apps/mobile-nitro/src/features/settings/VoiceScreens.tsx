@@ -727,6 +727,8 @@ export function VoiceScreen() {
   const m = useMessages();
   const dictationEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.dictationEnabled);
   const rawAudioEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.rawAudioEnabled);
+  const tandemListenEnabled = useAtomValue(preferencesAtom, (prefs) => prefs.tandemListenEnabled);
+  const tandemListenAutoSend = useAtomValue(preferencesAtom, (prefs) => prefs.tandemListenAutoSend);
   const preferencesLoaded = useAtomValue(preferencesLoadedAtom);
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
   const { presentations, grant, grantEnvironment } = useGrantEnvironment();
@@ -736,14 +738,24 @@ export function VoiceScreen() {
   const grantEnvironmentId = grantEnvironment?.entry.target.environmentId ?? null;
   const grantLabel = grantEnvironment?.entry.target.label ?? "";
 
-  async function saveToggle(key: "dictationEnabled" | "rawAudioEnabled", value: boolean) {
+  async function saveToggle(
+    key: "dictationEnabled" | "rawAudioEnabled" | "tandemListenEnabled" | "tandemListenAutoSend",
+    value: boolean,
+  ) {
     try {
       await savePreferences({ [key]: value });
     } catch {
       if (readPreferences()[key] !== value) return;
       const retry = await confirmAlert({
         title: m(msg("Could not save settings")),
-        message: key === "dictationEnabled" ? m(msg("Enable dictation")) : m(msg("Raw audio")),
+        message:
+          key === "dictationEnabled"
+            ? m(msg("Enable dictation"))
+            : key === "rawAudioEnabled"
+              ? m(msg("Raw audio"))
+              : key === "tandemListenEnabled"
+                ? m(msg("Tandem Listen"))
+                : m(msg("Auto-send on Stop")),
         confirmTitle: m(msg("Retry")),
       });
       if (retry && readPreferences()[key] === value) void saveToggle(key, value);
@@ -758,6 +770,26 @@ export function VoiceScreen() {
           value={dictationEnabled}
           disabled={!preferencesLoaded}
           onChange={(value) => void saveToggle("dictationEnabled", value)}
+        />
+      </GroupedSection>
+      <GroupedSection title={m(msg("Tandem Listen"))}>
+        <ToggleRow
+          title={m(msg("Tandem Listen"))}
+          description={m(
+            msg("Show the Listen button in threads when a live Tandem recording is active."),
+          )}
+          value={tandemListenEnabled}
+          disabled={!preferencesLoaded}
+          onChange={(value) => void saveToggle("tandemListenEnabled", value)}
+        />
+        <ToggleRow
+          title={m(msg("Auto-send on Stop"))}
+          description={m(
+            msg("Send captured Tandem speech immediately when you press or say Stop."),
+          )}
+          value={tandemListenAutoSend}
+          disabled={!preferencesLoaded || !tandemListenEnabled}
+          onChange={(value) => void saveToggle("tandemListenAutoSend", value)}
         />
       </GroupedSection>
       <GroupedSection title={m(msg("Transcribe on"))}>

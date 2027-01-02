@@ -5,6 +5,7 @@ import {
   type FocusedThreadCaptainKind,
   type FocusedThreadEntry,
   type FocusedThreadSnapshot,
+  type FocusedThreadTandemListen,
 } from "@t3tools/contracts/background";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { threadLinkHref } from "@t3tools/shared/threadLinks";
@@ -46,6 +47,7 @@ export function emptyFocusedThreadSnapshot(input: {
   readonly environmentId: EnvironmentId | null;
   readonly serverPid: number;
   readonly nowMs: number;
+  readonly tandemListen?: FocusedThreadTandemListen | undefined;
 }): FocusedThreadSnapshot {
   return {
     schemaVersion: FOCUSED_THREAD_SCHEMA_VERSION,
@@ -70,6 +72,7 @@ export function emptyFocusedThreadSnapshot(input: {
     leaseExpiresAt: null,
     device: null,
     recentFocused: [],
+    ...(input.tandemListen === undefined ? {} : { tandemListen: input.tandemListen }),
   };
 }
 
@@ -124,6 +127,7 @@ interface BuildFocusedThreadSnapshotInput {
   readonly localEnvironmentId: EnvironmentId;
   readonly serverPid: number;
   readonly nowMs: number;
+  readonly tandemListen?: FocusedThreadTandemListen | undefined;
   readonly readThreadSummary: (threadId: ThreadId) => Effect.Effect<FocusedThreadSummary | null>;
   readonly describeClient: (tracked: TrackedClientView) => Effect.Effect<ViewClientDescription>;
 }
@@ -220,6 +224,7 @@ export const buildFocusedThreadSnapshot = Effect.fn("FocusedThreadProjection.bui
         environmentId: input.localEnvironmentId,
         serverPid: input.serverPid,
         nowMs: input.nowMs,
+        ...(input.tandemListen === undefined ? {} : { tandemListen: input.tandemListen }),
       }),
       watchedThreadIds,
       watchedProjectIds,
@@ -250,6 +255,7 @@ export const buildFocusedThreadSnapshot = Effect.fn("FocusedThreadProjection.bui
       leaseExpiresAt: winner.leaseExpiresAt,
       device: winner.device,
       recentFocused,
+      ...(input.tandemListen === undefined ? {} : { tandemListen: input.tandemListen }),
     },
     watchedThreadIds,
     watchedProjectIds,
@@ -280,6 +286,7 @@ export function focusedThreadSemanticKey(snapshot: FocusedThreadSnapshot): strin
     appActive: snapshot.appActive,
     visible: snapshot.visible,
     device: snapshot.device,
+    tandemListen: snapshot.tandemListen ?? null,
     recentFocused: snapshot.recentFocused.map((entry) => ({
       windowId: entry.windowId,
       focusedThreadId: entry.focusedThreadId,

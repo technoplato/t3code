@@ -52,6 +52,7 @@ import {
   PencilIcon,
   PinIcon,
   PinOffIcon,
+  RadioIcon,
   RefreshCwIcon,
   RotateCcwIcon,
   SmartphoneIcon,
@@ -95,6 +96,8 @@ import {
 import { serverEnvironment } from "../state/server";
 import { useEnvironmentScope } from "../state/session";
 import { remoteOpenEnvironment, useRemoteOpenDevices } from "../state/remoteOpen";
+import { tandemListenEnvironment, useTandemListenState } from "../state/tandemListen";
+import { getBackgroundActivityClientId } from "../lib/backgroundActivityReporter";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -199,6 +202,10 @@ function renderPaletteIcon(icon: CurrentThreadPaletteIcon, className: string): R
     case "read-aloud-off":
       return <VolumeXIcon className={className} />;
     case "read-aloud-stop":
+      return <SquareIcon className={className} />;
+    case "tandem-listen":
+      return <RadioIcon className={className} />;
+    case "tandem-listen-stop":
       return <SquareIcon className={className} />;
     case "archive":
       return <ArchiveIcon className={className} />;
@@ -316,6 +323,19 @@ export function useCommandPaletteCurrentThreadItems(
     reportFailure: false,
   });
   const remoteOpenDevices = useRemoteOpenDevices(activeThread?.environmentId ?? null);
+  const startTandemListen = useAtomCommand(tandemListenEnvironment.start, {
+    reportFailure: false,
+  });
+  const stopTandemListen = useAtomCommand(tandemListenEnvironment.stop, {
+    reportFailure: false,
+  });
+  const cancelTandemListen = useAtomCommand(tandemListenEnvironment.cancel, {
+    reportFailure: false,
+  });
+  const { state: tandemListenState, autoSend: tandemListenAutoSend } = useTandemListenState(
+    activeThread?.environmentId ?? null,
+    activeThread?.id ?? null,
+  );
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
@@ -394,6 +414,11 @@ export function useCommandPaletteCurrentThreadItems(
         enabled: readAloudSettings.provider !== "off",
         isReading: isReadAloudActive(readAloudState),
         hasAssistantReply: latestReply !== null,
+      },
+      tandemListen: {
+        available: tandemListenState.visible,
+        activeHere: tandemListenState.listeningHere,
+        lineCount: tandemListenState.lineCount,
       },
     },
     messages,
@@ -496,6 +521,38 @@ export function useCommandPaletteCurrentThreadItems(
     }
     if (actionId === "read-aloud:stop") {
       readAloudController.stop();
+      return;
+    }
+    if (actionId === "tandem-listen:toggle") {
+      if (tandemListenState.listeningHere) {
+        await reportFailure(m(msg("Failed to stop Tandem Listen")), () =>
+          stopTandemListen({
+            environmentId: threadRef.environmentId,
+            input: { threadId: threadRef.threadId, send: tandemListenAutoSend },
+          }),
+        );
+      } else {
+        const clientId = getBackgroundActivityClientId();
+        await reportFailure(m(msg("Failed to start Tandem Listen")), () =>
+          startTandemListen({
+            environmentId: threadRef.environmentId,
+            input: {
+              threadId: threadRef.threadId,
+              ...(clientId ? { clientId } : {}),
+              autoSend: tandemListenAutoSend,
+            },
+          }),
+        );
+      }
+      return;
+    }
+    if (actionId === "tandem-listen:cancel") {
+      await reportFailure(m(msg("Failed to cancel Tandem Listen")), () =>
+        cancelTandemListen({
+          environmentId: threadRef.environmentId,
+          input: { threadId: threadRef.threadId },
+        }),
+      );
       return;
     }
     if (actionId === "read-aloud:read-last") {

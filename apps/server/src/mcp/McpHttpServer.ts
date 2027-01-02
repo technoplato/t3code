@@ -111,6 +111,8 @@ import * as ShareHandlers from "./toolkits/share/handlers.ts";
 import { ScribeTailToolkit } from "./toolkits/scribeTail/tools.ts";
 import * as ScribeTailHandlers from "./toolkits/scribeTail/handlers.ts";
 import * as ScribeTailService from "../scribe/ScribeTailService.ts";
+import { TandemListenToolkit } from "./toolkits/tandemListen/tools.ts";
+import * as TandemListenHandlers from "./toolkits/tandemListen/handlers.ts";
 import { GoldStandardToolkit } from "./toolkits/goldStandard/tools.ts";
 import * as GoldStandardHandlers from "./toolkits/goldStandard/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
@@ -1713,6 +1715,10 @@ const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, Workflow
 
 const layerShareToolkit = toolkitRegistration(ShareToolkit, ShareHandlers.layer);
 const layerRemoteOpenToolkit = toolkitRegistration(RemoteOpenToolkit, RemoteOpenHandlers.layer);
+const layerTandemListenToolkit = toolkitRegistration(
+  TandemListenToolkit,
+  TandemListenHandlers.layer,
+);
 
 const layerScribeTailToolkit = toolkitRegistration(
   ScribeTailToolkit,
@@ -1845,6 +1851,7 @@ export const layerTools = Layer.mergeAll(
   layerEnvironmentToolkit,
   layerThemeToolkit,
   layerRemoteOpenToolkit,
+  layerTandemListenToolkit,
   layerHomeWidgetToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,

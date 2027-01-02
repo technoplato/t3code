@@ -714,6 +714,8 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
+  tandemListenEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  tandemListenAutoSend: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   readAloud: ReadAloudPreference,
   /** Timestamp of the latest Read Aloud save on this device (0 means pre-sync default/unset). */
   readAloudUpdatedAt: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),

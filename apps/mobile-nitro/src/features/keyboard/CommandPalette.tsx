@@ -117,6 +117,8 @@ import { preferencesAtom, savePreferences } from "../../state/preferences.ts";
 import { projectEnvironment, projectGroupsAtom } from "../../state/projects.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { remoteOpenEnvironment, useRemoteOpenDevices } from "../../state/remoteOpen.ts";
+import { tandemListenEnvironment, useTandemListenState } from "../../state/tandemListen.ts";
+import { currentNitroClientId } from "../../connection/backgroundActivity.ts";
 import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
 import {
@@ -208,6 +210,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   toggleInspector: "sidebar.right",
   toggleFullscreenComposer: "arrow.up.left.and.arrow.down.right",
   toggleCaptainThreads: "person.2",
+  toggleTandemListen: "waveform",
   previousMessage: "chevron.up",
   nextMessage: "chevron.down",
   jumpToLastRead: "bookmark.fill",
@@ -236,6 +239,10 @@ function nitroDeviceIcon(icon: CurrentThreadPaletteIcon): string {
     case "read-aloud-off":
       return "slash.circle";
     case "read-aloud-stop":
+      return "stop.fill";
+    case "tandem-listen":
+      return "waveform";
+    case "tandem-listen-stop":
       return "stop.fill";
     default:
       return "square.and.arrow.up";
@@ -570,6 +577,10 @@ function OpenCommandPaletteContent() {
     remoteOpenEnvironment.openThread.permissionAtom(activeThreadRef?.environmentId ?? null),
   );
   const remoteOpenDevices = useRemoteOpenDevices(activeThreadRef?.environmentId ?? null);
+  const { state: tandemListenState, autoSend: tandemListenAutoSend } = useTandemListenState(
+    activeThreadRef?.environmentId ?? null,
+    activeThreadRef?.threadId ?? null,
+  );
 
   const contentMatchByKey = useMemo(
     () =>
@@ -965,6 +976,65 @@ function OpenCommandPaletteContent() {
       });
     }
 
+    if (activeThreadRef && tandemListenState.visible) {
+      actions.push({
+        key: "toggleTandemListen",
+        kind: "action",
+        icon: tandemListenState.listeningHere ? "stop.fill" : "waveform",
+        title: tandemListenState.listeningHere
+          ? m(msg("Stop Tandem Listen"))
+          : m(msg("Start Tandem Listen")),
+        detail: tandemListenState.listeningHere
+          ? tandemListenState.lineCount > 0
+            ? m(msg("Send captured speech"))
+            : m(msg("Listening"))
+          : m(msg("Capture live Tandem speech in this thread")),
+        searchTerms: [
+          "tandem",
+          "listen",
+          "start listen",
+          "stop listen",
+          "voice",
+          "speech",
+          "hands free",
+        ],
+        run: () => {
+          if (tandemListenState.listeningHere) {
+            void runAtomCommand(appAtomRegistry, tandemListenEnvironment.stop, {
+              environmentId: activeThreadRef.environmentId,
+              input: { threadId: activeThreadRef.threadId, send: tandemListenAutoSend },
+            });
+          } else {
+            const clientId = currentNitroClientId();
+            void runAtomCommand(appAtomRegistry, tandemListenEnvironment.start, {
+              environmentId: activeThreadRef.environmentId,
+              input: {
+                threadId: activeThreadRef.threadId,
+                ...(clientId ? { clientId } : {}),
+                autoSend: tandemListenAutoSend,
+              },
+            });
+          }
+        },
+      });
+      if (tandemListenState.listeningHere) {
+        actions.push({
+          key: "current-thread:tandem-listen:cancel",
+          kind: "action",
+          icon: "stop.fill",
+          title: m(msg("Cancel Tandem Listen")),
+          detail: m(msg("Discard captured lines")),
+          searchTerms: ["tandem", "listen", "cancel", "discard", "voice"],
+          run: () => {
+            void runAtomCommand(appAtomRegistry, tandemListenEnvironment.cancel, {
+              environmentId: activeThreadRef.environmentId,
+              input: { threadId: activeThreadRef.threadId },
+            });
+          },
+        });
+      }
+    }
+
     const latestReply = selectSpeakableReplies(activeThreadProjection?.projection ?? null).latest;
     const readAloudDescriptors = buildReadAloudPaletteActions(
       {
@@ -1229,6 +1299,10 @@ function OpenCommandPaletteContent() {
     projects,
     publishedThemes,
     registeredCommands,
+    tandemListenAutoSend,
+    tandemListenState.lineCount,
+    tandemListenState.listeningHere,
+    tandemListenState.visible,
     threads,
     triageEnvironmentId,
     unreadCount,

@@ -35,6 +35,8 @@ export type CurrentThreadPaletteIcon =
   | "read-aloud"
   | "read-aloud-off"
   | "read-aloud-stop"
+  | "tandem-listen"
+  | "tandem-listen-stop"
   | "archive"
   | "delete";
 
@@ -74,6 +76,8 @@ export type CurrentThreadPaletteActionId =
   | "read-aloud:toggle"
   | "read-aloud:read-last"
   | "read-aloud:stop"
+  | "tandem-listen:toggle"
+  | "tandem-listen:cancel"
   | "archive"
   | "delete";
 
@@ -136,6 +140,12 @@ export interface CurrentThreadPaletteReadAloudInput {
   readonly hasAssistantReply: boolean;
 }
 
+export interface CurrentThreadPaletteTandemListenInput {
+  readonly available: boolean;
+  readonly activeHere: boolean;
+  readonly lineCount: number;
+}
+
 export interface CurrentThreadPaletteInput {
   readonly canOperate: boolean;
   readonly canFork?: boolean;
@@ -176,6 +186,7 @@ export interface CurrentThreadPaletteInput {
     readonly hasOverride: boolean;
   };
   readonly readAloud?: CurrentThreadPaletteReadAloudInput;
+  readonly tandemListen?: CurrentThreadPaletteTandemListenInput;
 }
 
 const THINKING_ORDER: ReadonlyArray<ThinkingVisibility> = ["expanded", "collapsed", "hidden"];
@@ -770,6 +781,57 @@ export function buildCurrentThreadPaletteActions(
 
   if (input.readAloud !== undefined) {
     items.push(...buildReadAloudPaletteActions(input.readAloud, resolve));
+  }
+
+  if (input.canOperate && input.tandemListen?.available) {
+    items.push(
+      input.tandemListen.activeHere
+        ? {
+            kind: "action",
+            id: "tandem-listen:toggle",
+            title: resolve(msg("Stop Tandem Listen")),
+            detail:
+              input.tandemListen.lineCount > 0
+                ? resolve(msg("Send captured speech"))
+                : resolve(msg("Listening")),
+            searchTerms: [
+              "tandem",
+              "listen",
+              "stop listen",
+              "stop tandem listen",
+              "voice",
+              "speech",
+              "dictation",
+            ],
+            icon: "tandem-listen-stop",
+          }
+        : {
+            kind: "action",
+            id: "tandem-listen:toggle",
+            title: resolve(msg("Start Tandem Listen")),
+            detail: resolve(msg("Capture live Tandem speech in this thread")),
+            searchTerms: [
+              "tandem",
+              "listen",
+              "start listen",
+              "tandem listen",
+              "voice",
+              "speech",
+              "dictation",
+            ],
+            icon: "tandem-listen",
+          },
+    );
+    if (input.tandemListen.activeHere) {
+      items.push({
+        kind: "action",
+        id: "tandem-listen:cancel",
+        title: resolve(msg("Cancel Tandem Listen")),
+        detail: resolve(msg("Discard captured lines")),
+        searchTerms: ["tandem", "listen", "cancel", "discard", "voice"],
+        icon: "tandem-listen-stop",
+      });
+    }
   }
 
   if (input.canOperate && input.canFork) {

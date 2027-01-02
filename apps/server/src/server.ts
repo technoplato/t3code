@@ -220,6 +220,7 @@ import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as PrivateNetworkListener from "./environment/PrivateNetworkListener.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as RemoteOpenService from "./remoteOpen/RemoteOpenService.ts";
+import * as TandemListenService from "./tandem/TandemListenService.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -1143,7 +1144,9 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(
     Layer.mergeAll(
       ProvenanceService.layer.pipe(Layer.provide(layerKnownWorkspaces)),
-      RemoteOpenService.layer.pipe(Layer.provide(ProcessRunner.layer)),
+      TandemListenService.layer.pipe(
+        Layer.provideMerge(RemoteOpenService.layer.pipe(Layer.provide(ProcessRunner.layer))),
+      ),
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
       GoldStandardService.layer.pipe(
         Layer.provide(

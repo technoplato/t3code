@@ -264,6 +264,7 @@ class T3KeyboardCommandsView(
       mapOf(
         KeyEvent.KEYCODE_X to "toggleFullscreenComposer",
         KeyEvent.KEYCODE_F to "toggleCaptainThreads",
+        KeyEvent.KEYCODE_L to "toggleTandemListen",
         KeyEvent.KEYCODE_DPAD_UP to "returnToOrigin",
         KeyEvent.KEYCODE_DPAD_DOWN to "scrollToEnd"
       )

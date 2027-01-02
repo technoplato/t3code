@@ -1,6 +1,7 @@
 import {
   type ClientActivityReportInput,
   FocusedThreadSnapshot,
+  type FocusedThreadTandemListen,
 } from "@t3tools/contracts/background";
 import {
   type AuthSessionId,
@@ -146,6 +147,7 @@ export class ClientViewExport extends Context.Reference<{
     sessionId: AuthSessionId,
     rpcClientId: RpcClientId,
   ) => Effect.Effect<void>;
+  readonly setTandemListenState: (state: FocusedThreadTandemListen | null) => Effect.Effect<void>;
   readonly getFocusedThread: Effect.Effect<FocusedThreadSnapshot>;
   readonly streamFocusedThread: Stream.Stream<FocusedThreadSnapshot>;
 }>("t3/background/ClientViewExport", {
@@ -153,6 +155,7 @@ export class ClientViewExport extends Context.Reference<{
     enabled: false,
     reportClientActivity: () => Effect.void,
     removeRpcClient: () => Effect.void,
+    setTandemListenState: () => Effect.void,
     getFocusedThread: defaultFocusedThreadSnapshot,
     streamFocusedThread: Stream.fromEffect(defaultFocusedThreadSnapshot).pipe(
       Stream.concat(Stream.never),
@@ -383,6 +386,7 @@ const make = Effect.gen(function* () {
   const viewedProjectRef = yield* Ref.make<ProjectId | null>(null);
   const watchedFocusedThreadsRef = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
   const watchedFocusedProjectsRef = yield* Ref.make<ReadonlySet<ProjectId>>(new Set());
+  const tandemListenRef = yield* Ref.make<FocusedThreadTandemListen | null>(null);
   const dirty = yield* Queue.sliding<void>(1);
   const focusedDirty = yield* Queue.sliding<void>(1);
   const focusedSemaphore = yield* Semaphore.make(1);
@@ -483,12 +487,14 @@ const make = Effect.gen(function* () {
           pruneExpiredClientViews(registry, nowMs),
         );
         const rankedViews = rankedClientViews(currentRegistry, nowMs);
+        const tandemListen = yield* Ref.get(tandemListenRef);
         const { snapshot, watchedThreadIds, watchedProjectIds } = yield* buildFocusedThreadSnapshot(
           {
             rankedViews,
             localEnvironmentId,
             serverPid,
             nowMs,
+            ...(tandemListen === null ? {} : { tandemListen }),
             readThreadSummary: readThreadSummaryForFocused,
             describeClient: (tracked) =>
               describeTrackedClient(tracked).pipe(Effect.map(({ client }) => client)),
@@ -718,6 +724,19 @@ const make = Effect.gen(function* () {
         );
       },
     ),
+    setTandemListenState: Effect.fn("ClientViewExport.setTandemListenState")(function* (state) {
+      const changed = yield* Ref.modify(tandemListenRef, (current) => {
+        const same =
+          current?.active === state?.active &&
+          current?.threadId === state?.threadId &&
+          current?.startedAt === state?.startedAt &&
+          (current === null) === (state === null);
+        return [!same, state] as const;
+      });
+      if (changed) {
+        yield* markFocusedDirty;
+      }
+    }),
     getFocusedThread,
     streamFocusedThread,
   });

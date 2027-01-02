@@ -154,6 +154,15 @@ describe("FocusedThreadSnapshot", () => {
       recentFocused: [entry],
     });
     expect(decodeFocusedSnapshotJson(encodeFocusedSnapshotJson(active))).toEqual(active);
+    const withListen = decodeFocusedSnapshot({
+      ...active,
+      tandemListen: {
+        active: true,
+        threadId: entry.focusedThreadId,
+        startedAt: "2027-01-02T05:22:35.000Z",
+      },
+    });
+    expect(decodeFocusedSnapshotJson(encodeFocusedSnapshotJson(withListen))).toEqual(withListen);
 
     const empty = decodeFocusedSnapshot({
       schemaVersion: FOCUSED_THREAD_SCHEMA_VERSION,

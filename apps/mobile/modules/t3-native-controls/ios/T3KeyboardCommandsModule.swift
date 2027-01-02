@@ -80,6 +80,7 @@ public final class T3KeyboardCommandsView: ExpoView {
         || id == "paletteDismiss"
         || id == "toggleFullscreenComposer"
         || id == "exitFullscreenComposer"
+        || id == "toggleTandemListen"
         || id == "jumpToLastRead"
         || id == "returnToOrigin"
         || id == "scrollToEnd"
@@ -128,6 +129,12 @@ public final class T3KeyboardCommandsView: ExpoView {
         input: "f",
         modifiers: [.command, .alternate],
         title: "Toggle Live Threads on Captain Card"
+      ),
+      enabledCommand(
+        "toggleTandemListen",
+        input: "l",
+        modifiers: [.command, .alternate],
+        title: "Toggle Tandem Listen"
       ),
       enabledCommands.contains("paletteDismiss")
         ? nil

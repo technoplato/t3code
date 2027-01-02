@@ -184,6 +184,8 @@ const ACTION_ICONS: Record<string, AppSymbolName> = {
   review: PullRequestGlyph.pullRequest,
   copyThreadReference: "link",
   shareLink: "square.and.arrow.up",
+  toggleFullscreenComposer: "arrow.up.left.and.arrow.down.right",
+  toggleTandemListen: "waveform",
   previousMessage: "chevron.up",
   nextMessage: "chevron.down",
   jumpToLastRead: "bookmark.fill",
@@ -899,6 +901,16 @@ export function CommandPalette(props: {
         title: gt`Toggle live threads on the captain card`,
         searchTerms: ["captain", "live threads", "fold", "unfold", "expand", "collapse", "list"],
         run: () => runCommand("toggleCaptainThreads"),
+      });
+    }
+    if (registeredCommands.has("toggleTandemListen")) {
+      actions.push({
+        key: "toggleTandemListen",
+        kind: "action",
+        icon: "waveform",
+        title: gt`Toggle Tandem Listen`,
+        searchTerms: ["tandem", "listen", "voice", "speech", "hands free"],
+        run: () => runCommand("toggleTandemListen"),
       });
     }
     if (activeThread === null) {

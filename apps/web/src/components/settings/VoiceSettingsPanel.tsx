@@ -1877,6 +1877,37 @@ export function VoiceSettingsPanel() {
             />
           }
         />
+        <SettingsRow
+          {...setting("tandem-listen")}
+          title={gt`Tandem Listen`}
+          devicePreference
+          description={gt`Show the Tandem Listen button in threads when a live Tandem recording is active on this machine.`}
+          control={
+            <Switch
+              aria-label={gt`Tandem Listen`}
+              checked={settings.tandemListenEnabled}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ tandemListenEnabled: checked })
+              }
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("tandem-listen-auto-send")}
+          title={gt`Auto-send on Stop`}
+          devicePreference
+          description={gt`Send captured Tandem speech immediately when you press or say Stop. Turn off to review in the composer first.`}
+          control={
+            <Switch
+              aria-label={gt`Auto-send on Stop`}
+              disabled={!settings.tandemListenEnabled}
+              checked={settings.tandemListenAutoSend}
+              onCheckedChange={(checked) =>
+                void updateClientSettings({ tandemListenAutoSend: checked })
+              }
+            />
+          }
+        />
         <AdvancedSettings targetIds={advancedTargetIds} keepsState>
           <AdvancedGroup id="voice-input" title={gt`Microphone`}>
             <SettingsRow

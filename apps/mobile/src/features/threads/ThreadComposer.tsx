@@ -165,6 +165,16 @@ import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/compo
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { ComposerDictationError } from "../voice-input/ComposerDictationControl";
 import { DictationMorphDock, DictationOrbTrigger } from "../voice-input/DictationMorphDock";
+import {
+  ComposerTandemListenButton,
+  TandemListenPreviewCard,
+} from "../voice-input/TandemListenControls";
+import {
+  extractStoppedTandemDraftForThread,
+  mergeTandemTranscriptIntoDraft,
+} from "@t3tools/client-runtime/tandem-listen";
+import { getCurrentMobileClientId } from "../../connection/background-activity";
+import { tandemListenEnvironment, useTandemListenState } from "../../state/tandemListen";
 import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { rawAudioChoiceAtom } from "../voice-input/VoiceInputProvider";
@@ -762,6 +772,83 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const canTapSend = isRecordingDictation
     ? canSendAfterDictation && pendingNativeImageCount === 0 && !voiceInput.sendPending
     : canSend;
+  const {
+    state: tandemListenState,
+    latestEvent: tandemListenEvent,
+    autoSend: tandemListenAutoSend,
+  } = useTandemListenState(props.environmentId, props.selectedThread.id);
+  const startTandemListen = useAtomCommand(tandemListenEnvironment.start);
+  const stopTandemListen = useAtomCommand(tandemListenEnvironment.stop);
+  const cancelTandemListen = useAtomCommand(tandemListenEnvironment.cancel);
+  const [tandemListenBusy, setTandemListenBusy] = useState(false);
+  const handledTandemDraftKeyRef = useRef<string | null>(null);
+
+  const handleStartTandemListen = async () => {
+    if (!props.canOperateThread || tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const clientId = getCurrentMobileClientId();
+    const result = await startTandemListen({
+      environmentId: props.environmentId,
+      input: {
+        threadId: props.selectedThread.id,
+        ...(clientId ? { clientId } : {}),
+        autoSend: tandemListenAutoSend,
+      },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure") {
+      Dialog.alert(gt`Failed to start Tandem Listen`, gt`Please try again.`);
+    }
+  };
+
+  const handleStopTandemListen = async (send: boolean) => {
+    if (tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const result = await stopTandemListen({
+      environmentId: props.environmentId,
+      input: { threadId: props.selectedThread.id, send },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure") {
+      Dialog.alert(gt`Failed to stop Tandem Listen`, gt`Please try again.`);
+    }
+  };
+
+  const handleCancelTandemListen = async () => {
+    if (tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const result = await cancelTandemListen({
+      environmentId: props.environmentId,
+      input: { threadId: props.selectedThread.id },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure") {
+      Dialog.alert(gt`Failed to cancel Tandem Listen`, gt`Please try again.`);
+    }
+  };
+
+  const toggleTandemListen = () => {
+    if (!tandemListenState.visible || !props.canOperateThread) return;
+    if (tandemListenState.listeningHere) {
+      void handleStopTandemListen(tandemListenAutoSend);
+    } else {
+      void handleStartTandemListen();
+    }
+  };
+
+  const stoppedTandemDraft = extractStoppedTandemDraftForThread(
+    tandemListenEvent,
+    props.selectedThread.id,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- inserts unsent Tandem Listen transcript into the mobile draft once per stop event
+  useEffect(() => {
+    if (stoppedTandemDraft === null) return;
+    if (handledTandemDraftKeyRef.current === stoppedTandemDraft.eventKey) return;
+    handledTandemDraftKeyRef.current = stoppedTandemDraft.eventKey;
+    onChangeDraftMessage(mergeTandemTranscriptIntoDraft(draftMessage, stoppedTandemDraft.text));
+    props.onSummonedChange?.(true);
+  }, [stoppedTandemDraft, draftMessage, onChangeDraftMessage, props]);
+
   const dictationDockMode = resolveDictationDockMode({
     phase: voiceInput.state.phase,
     errorCode: voiceInput.state.errorCode,
@@ -832,11 +919,24 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     },
   );
   const fullscreenKeyboardCommands = useMemo((): ReadonlyArray<HardwareKeyboardCommand> => {
-    if (!showFullscreenToggle) return [];
-    return isFullscreen && !exitFullscreenBlockedByModal
-      ? ["toggleFullscreenComposer", "exitFullscreenComposer"]
-      : ["toggleFullscreenComposer"];
-  }, [exitFullscreenBlockedByModal, isFullscreen, showFullscreenToggle]);
+    const commands: Array<HardwareKeyboardCommand> = [];
+    if (showFullscreenToggle) {
+      commands.push("toggleFullscreenComposer");
+      if (isFullscreen && !exitFullscreenBlockedByModal) {
+        commands.push("exitFullscreenComposer");
+      }
+    }
+    if (tandemListenState.visible && props.canOperateThread) {
+      commands.push("toggleTandemListen");
+    }
+    return commands;
+  }, [
+    exitFullscreenBlockedByModal,
+    isFullscreen,
+    props.canOperateThread,
+    showFullscreenToggle,
+    tandemListenState.visible,
+  ]);
   useAnimatedReaction(
     () => compactEditor.rowHeight.get(),
     (height) => rowHeight?.set(height),
@@ -1239,6 +1339,11 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       toggleFullscreenFromButton();
       return true;
     }
+    if (command === "toggleTandemListen") {
+      if (!tandemListenState.visible || !props.canOperateThread) return false;
+      toggleTandemListen();
+      return true;
+    }
     return false;
   });
 
@@ -1253,6 +1358,15 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           paddingBottom: (props.bottomInset ?? 0) + THREAD_COMPOSER_BOTTOM_GUTTER,
         }}
       >
+        <View className="w-full self-center" style={{ maxWidth: props.contentMaxWidth }}>
+          <TandemListenPreviewCard
+            state={tandemListenState}
+            busy={tandemListenBusy}
+            onStopAndSend={() => void handleStopTandemListen(true)}
+            onStopToDraft={() => void handleStopTandemListen(false)}
+            onCancel={() => void handleCancelTandemListen()}
+          />
+        </View>
         <View
           pointerEvents="box-none"
           className="w-full self-center flex-row items-center justify-end"
@@ -1301,6 +1415,24 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
               </ComposerSurface>
             </View>
           </GestureDetector>
+          {tandemListenState.visible ? (
+            <ComposerSurface
+              animateLayout={false}
+              style={{
+                borderRadius: Math.round((usesLargeControls ? 58 : 52) / 2),
+                borderCurve: "circular",
+                overflow: "hidden",
+              }}
+            >
+              <ComposerTandemListenButton
+                state={tandemListenState}
+                size={usesLargeControls ? "large" : "regular"}
+                disabled={!props.canOperateThread}
+                busy={tandemListenBusy}
+                onToggle={toggleTandemListen}
+              />
+            </ComposerSurface>
+          ) : null}
           {dictationDockMode.kind === "trigger" ? (
             <DictationOrbTrigger
               mode={dictationDockMode}
@@ -1412,6 +1544,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             onPress={openSettings}
           />
         ) : null}
+        <TandemListenPreviewCard
+          state={tandemListenState}
+          busy={tandemListenBusy}
+          onStopAndSend={() => void handleStopTandemListen(true)}
+          onStopToDraft={() => void handleStopTandemListen(false)}
+          onCancel={() => void handleCancelTandemListen()}
+        />
 
         <View
           className="relative"
@@ -1778,6 +1917,13 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                             />
                           </Pressable>
                         ) : null}
+                        <ComposerTandemListenButton
+                          state={tandemListenState}
+                          size={usesLargeControls ? "large" : "regular"}
+                          disabled={!props.canOperateThread}
+                          busy={tandemListenBusy}
+                          onToggle={toggleTandemListen}
+                        />
                         {showStopAction && !dictationOwnsSend ? (
                           <ComposerActionButton
                             size={usesLargeControls ? "large" : "regular"}

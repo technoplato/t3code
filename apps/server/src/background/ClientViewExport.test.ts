@@ -918,4 +918,62 @@ describe("FocusedThread projection & stream", () => {
         ),
       ),
   );
+
+  it.effect(
+    "publishes tandemListen state into focused-thread.json and SSE events immediately",
+    () =>
+      withFocusedExport(({ views, focusedWritten, summaries }) =>
+        Effect.gen(function* () {
+          summaries.set(THREAD, {
+            id: THREAD,
+            projectId: PROJECT,
+            projectTitle: "t3code",
+            title: "captain t3",
+            captain: { kind: "chief" },
+            lineage: { parentThreadId: null, relationshipToParent: null },
+            deletedAt: null,
+          });
+
+          const sseEvents = yield* Queue.unbounded<FocusedThreadSnapshot>();
+          const collector = yield* views.streamFocusedThread.pipe(
+            Stream.runForEach((snapshot) => Queue.offer(sseEvents, snapshot).pipe(Effect.asVoid)),
+            Effect.forkScoped,
+          );
+          yield* TestClock.adjust("0 millis");
+          const initial = yield* Queue.take(sseEvents);
+          assert.isUndefined(initial.tandemListen);
+
+          yield* views.setTandemListenState({
+            active: true,
+            threadId: THREAD,
+            startedAt: "2027-01-02T05:43:30.000Z",
+          });
+          yield* TestClock.adjust("0 millis");
+          const activeDisk = yield* Queue.take(focusedWritten);
+          const activeSse = yield* Queue.take(sseEvents);
+          assert.deepStrictEqual(activeDisk.tandemListen, {
+            active: true,
+            threadId: THREAD,
+            startedAt: "2027-01-02T05:43:30.000Z",
+          });
+          assert.deepStrictEqual(activeSse.tandemListen, activeDisk.tandemListen);
+
+          yield* views.setTandemListenState({
+            active: false,
+            threadId: null,
+            startedAt: null,
+          });
+          yield* TestClock.adjust("0 millis");
+          const inactiveDisk = yield* Queue.take(focusedWritten);
+          const inactiveSse = yield* Queue.take(sseEvents);
+          assert.deepStrictEqual(inactiveDisk.tandemListen, {
+            active: false,
+            threadId: null,
+            startedAt: null,
+          });
+          assert.deepStrictEqual(inactiveSse.tandemListen, inactiveDisk.tandemListen);
+          yield* Fiber.interrupt(collector);
+        }),
+      ),
+  );
 });

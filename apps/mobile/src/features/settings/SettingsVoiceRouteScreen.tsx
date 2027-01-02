@@ -298,6 +298,31 @@ export function SettingsVoiceRouteScreen() {
             onValueChange={(dictationEnabled) => void savePreferences({ dictationEnabled })}
           />
         </SettingsSection>
+        <SettingsSection title={gt`Tandem Listen`}>
+          <SettingsSwitchRow
+            label={gt`Tandem Listen`}
+            subtitle={gt`Show the Listen button in threads when a live Tandem recording is active.`}
+            value={
+              !AsyncResult.isSuccess(preferences) || preferences.value.tandemListenEnabled !== false
+            }
+            disabled={!AsyncResult.isSuccess(preferences) || preferences.waiting}
+            onValueChange={(tandemListenEnabled) => void savePreferences({ tandemListenEnabled })}
+          />
+          <SettingsSwitchRow
+            label={gt`Auto-send on Stop`}
+            subtitle={gt`Send captured Tandem speech immediately when you press or say Stop.`}
+            value={
+              !AsyncResult.isSuccess(preferences) ||
+              preferences.value.tandemListenAutoSend !== false
+            }
+            disabled={
+              !AsyncResult.isSuccess(preferences) ||
+              preferences.waiting ||
+              preferences.value.tandemListenEnabled === false
+            }
+            onValueChange={(tandemListenAutoSend) => void savePreferences({ tandemListenAutoSend })}
+          />
+        </SettingsSection>
         <SettingsSection title={gt`Transcribe on`}>
           <ListChoiceRow
             label={gt`This device`}

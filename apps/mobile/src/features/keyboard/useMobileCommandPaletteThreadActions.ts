@@ -58,6 +58,8 @@ import {
   useMobileThreadToolCallExpansionPreference,
 } from "../../state/thread-tool-calls";
 import { remoteOpenEnvironment, useRemoteOpenDevices } from "../../state/remoteOpen";
+import { tandemListenEnvironment, useTandemListenState } from "../../state/tandemListen";
+import { getCurrentMobileClientId } from "../../connection/background-activity";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useQuietThreadStructure } from "../../state/use-thread-detail";
@@ -159,6 +161,10 @@ function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
       return "slash.circle";
     case "read-aloud-stop":
       return "stop.fill";
+    case "tandem-listen":
+      return "waveform";
+    case "tandem-listen-stop":
+      return "stop.fill";
     case "archive":
       return "archivebox";
     case "delete":
@@ -223,6 +229,13 @@ export function useMobileCommandPaletteThreadActions(input: {
   const forkFromRun = useAtomCommand(threadEnvironment.forkFromRun, "fork thread");
   const openThreadOnDevice = useAtomCommand(remoteOpenEnvironment.openThread);
   const remoteOpenDevices = useRemoteOpenDevices(activeThread?.environmentId ?? null);
+  const startTandemListen = useAtomCommand(tandemListenEnvironment.start);
+  const stopTandemListen = useAtomCommand(tandemListenEnvironment.stop);
+  const cancelTandemListen = useAtomCommand(tandemListenEnvironment.cancel);
+  const { state: tandemListenState, autoSend: tandemListenAutoSend } = useTandemListenState(
+    activeThread?.environmentId ?? null,
+    activeThread?.id ?? null,
+  );
   const selectDetail = useSelectWorkspaceDetail();
   const selectedThreadProjection = useQuietThreadStructure(
     activeThread ? { environmentId: activeThread.environmentId, threadId: activeThread.id } : null,
@@ -367,6 +380,11 @@ export function useMobileCommandPaletteThreadActions(input: {
         isReading: isReadAloudActive(readAloudState),
         hasAssistantReply: latestReply !== null,
       },
+      tandemListen: {
+        available: tandemListenState.visible,
+        activeHere: tandemListenState.listeningHere,
+        lineCount: tandemListenState.lineCount,
+      },
     },
     m,
   );
@@ -433,6 +451,32 @@ export function useMobileCommandPaletteThreadActions(input: {
       markMobileGlobalInlineAssetsChange(threadKey);
       void savePreferences({
         expandInlineAssetsByDefault: actionId === "inline-assets:global:expanded",
+      });
+      return;
+    }
+    if (actionId === "tandem-listen:toggle") {
+      if (tandemListenState.listeningHere) {
+        void stopTandemListen({
+          environmentId: activeThread.environmentId,
+          input: { threadId: activeThread.id, send: tandemListenAutoSend },
+        });
+      } else {
+        const clientId = getCurrentMobileClientId();
+        void startTandemListen({
+          environmentId: activeThread.environmentId,
+          input: {
+            threadId: activeThread.id,
+            ...(clientId ? { clientId } : {}),
+            autoSend: tandemListenAutoSend,
+          },
+        });
+      }
+      return;
+    }
+    if (actionId === "tandem-listen:cancel") {
+      void cancelTandemListen({
+        environmentId: activeThread.environmentId,
+        input: { threadId: activeThread.id },
       });
       return;
     }
