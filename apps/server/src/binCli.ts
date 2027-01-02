@@ -33,6 +33,7 @@ import type { serveCommand, startCommand } from "./cli/serverCommand.ts";
 import { sharedServerCommandFlags } from "./cli/serverFlags.ts";
 import type { serviceCommand } from "./cli/service.ts";
 import type { servicePreflightCommand } from "./cli/servicePreflight.ts";
+import type { setupCommand } from "./cli/setup.ts";
 import type { speechWorkerCommand } from "./cli/speechWorker.ts";
 import type { sshHelperCommand } from "./cli/sshHelper.ts";
 import type { themeCommand } from "./cli/theme.ts";
@@ -141,6 +142,7 @@ type LoadedCliSubcommand =
   | typeof upCommand
   | typeof statusCommand
   | typeof serviceCommand
+  | typeof setupCommand
   | typeof updateCommand
   | typeof installCommand
   | typeof uninstallCommand
@@ -280,6 +282,12 @@ function makeSubcommandEntries(
       name: "service",
       description: "Manage the T3 Code background service.",
       load: () => import("./cli/service.ts").then((m) => m.serviceCommand),
+    },
+    {
+      name: "setup",
+      description:
+        "Detect installed coding agents and configure T3 Code providers from flags or a handoff file.",
+      load: () => import("./cli/setup.ts").then((m) => m.setupCommand),
     },
     {
       name: "update",
@@ -457,6 +465,7 @@ const LOCAL_ONLY_CLI_SUBCOMMANDS = new Set([
   "workflow",
   "status",
   "service",
+  "setup",
   "install",
   "uninstall",
   "__service-launcher",
@@ -495,6 +504,9 @@ const SUBCOMMAND_BOOLEAN_FLAGS = new Set([
   "--verbose",
   "--connect",
   "--headless",
+  "--detect",
+  "--dry-run",
+  "--disable-unselected",
 ]);
 
 function isHelpOrVersionFlag(arg: string): boolean {
