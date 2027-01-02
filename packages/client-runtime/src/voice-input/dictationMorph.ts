@@ -181,8 +181,6 @@ export const DICTATION_MORPH_VISION_BAR_HEIGHT = 100;
 export const DICTATION_MORPH_PHONE_MAX_ACTION_BUTTON_WIDTH = 124;
 /** Maximum single Send/Stop tile width on wide iPad / Vision Pro surfaces before capping. */
 export const DICTATION_MORPH_LARGE_MAX_ACTION_BUTTON_WIDTH = 136;
-/** Maximum combined Send + Stop action-group width (px) on wide web / desktop viewports. */
-export const DICTATION_MORPH_WEB_MAX_ACTION_GROUP_WIDTH = 264;
 /** Minimum touch-target side length (pt) for Cancel and narrow-window action fallback. */
 export const DICTATION_MORPH_MIN_TOUCH_TARGET = 44;
 

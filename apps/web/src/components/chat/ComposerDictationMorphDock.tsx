@@ -240,7 +240,7 @@ export function ComposerDictationMorphDock(props: {
       const bottomInset = Math.max(0, toRect.bottom - fromRect.bottom);
       const leftInset = Math.max(0, fromRect.left - toRect.left);
       const dy = (fromRect.top + fromRect.height / 2 - (toRect.top + toRect.height / 2)) * 0.25;
-      const radius = toRect.height <= 60 ? "9999px" : "1.5rem";
+      const radius = toRect.height <= 60 ? "9999px" : "var(--radius-3xl)";
       const animation = element.animate(
         [
           {
@@ -511,7 +511,7 @@ export function ComposerDictationMorphDock(props: {
                       disabled={!morphedMode.canSend || morphedMode.sendPending}
                       onPointerDown={keepFocus}
                       onClick={props.onSend}
-                      className="flex h-[76px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-2xl border border-primary bg-primary text-primary-foreground shadow-xs outline-none transition-[transform,background-color,opacity] duration-150 hover:bg-primary/90 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-primary-foreground focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none sm:h-[80px]"
+                      className="flex h-[76px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-xl border border-primary bg-primary text-primary-foreground shadow-xs outline-none transition-[transform,background-color,opacity] duration-150 hover:bg-primary/90 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-primary-foreground focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none sm:h-[80px]"
                     />
                   }
                   label={props.sendLabel}
@@ -538,7 +538,7 @@ export function ComposerDictationMorphDock(props: {
                       aria-label={gt`Stop voice input`}
                       onPointerDown={keepFocus}
                       onClick={props.onStop}
-                      className="flex h-[76px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-2xl border border-border bg-secondary text-secondary-foreground shadow-xs outline-none transition-[transform,background-color,opacity] duration-150 hover:bg-secondary/80 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none sm:h-[80px]"
+                      className="flex h-[76px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-xl border border-border bg-secondary text-secondary-foreground shadow-xs outline-none transition-[transform,background-color,opacity] duration-150 hover:bg-secondary/80 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none sm:h-[80px]"
                     />
                   }
                   label={
