@@ -753,9 +753,11 @@ describe("macOS launch marker", () => {
     expect(launch(["job", "UNIT=argument"], ["HOME=/"]).value).toBeUndefined();
   });
 
+  const MAC_TEST_EPOCH_MS = Date.parse("2027-01-01T20:00:00.000Z");
   const formatMacLstart = (ms: number) => {
-    const [dow, day, mon, year, time] = new Date(ms).toUTCString().replace(",", "").split(/\s+/);
-    return `${dow} ${mon} ${day!.padStart(2, " ")} ${time} ${year}`;
+    const seconds = Math.floor((ms - MAC_TEST_EPOCH_MS) / 1000);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `Fri Jan  1 20:${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)} 2027`;
   };
 
   const encodeMacProcArgs2 = (
@@ -982,15 +984,13 @@ describe("macOS launch marker", () => {
   it.effect(
     "reapMacJobs skips T3CODE_DETACHED_JOB=1 subtrees and .app bundles while still reaping unmarked setsid orphans on stop",
     () =>
-      withFakeMac(({ scope, setPsRows, setProcArgs, baseTimeMs }) =>
-        Effect.gen(function* () {
-          const signals: Array<readonly [number, string | number | undefined]> = [];
-          const killSpy = vi.spyOn(process, "kill").mockImplementation((pid, sig) => {
-            signals.push([pid, sig]);
-            return true;
-          });
-          yield* Effect.addFinalizer(() => Effect.sync(() => killSpy.mockRestore()));
-
+      withFakeMac(({ scope, setPsRows, setProcArgs, baseTimeMs }) => {
+        const signals: Array<readonly [number, string | number | undefined]> = [];
+        const killSpy = vi.spyOn(process, "kill").mockImplementation((pid, sig) => {
+          signals.push([pid, sig]);
+          return true;
+        });
+        return Effect.gen(function* () {
           const launch = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
           assert(launch.unit !== undefined);
           const jobStart = baseTimeMs + 5_000;
@@ -1038,7 +1038,7 @@ describe("macOS launch marker", () => {
             [8002, "SIGTERM"],
             [8001, "SIGKILL"],
           ]);
-        }),
-      ),
+        }).pipe(Effect.ensuring(Effect.sync(() => killSpy.mockRestore())));
+      }),
   );
 });

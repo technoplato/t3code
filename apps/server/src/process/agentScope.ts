@@ -206,11 +206,8 @@ function macLineage(table: MacProcessTable, pid: number): ReadonlyArray<number> 
 const EMPTY_PID_SET: ReadonlySet<number> = new Set();
 
 /**
- * The processes of every tree whose root launchd runs and that started since `since`. What an
- * ended agent left is among them: launchd adopts it, and it is younger than the agent.
- * Lineages passing through `excludeAncestors` (such as the T3 server or a still-live agent) are
- * left out so a server or agent launched within the same second is never mistaken for a detached
- * job.
+ * Processes of every launchd-rooted tree started since `since`, excluding lineages passing through
+ * `excludeAncestors` (such as the server or a still-live agent).
  */
 export function macTreesStartedSince(
   table: MacProcessTable,

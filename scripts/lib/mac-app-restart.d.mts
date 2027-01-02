@@ -332,7 +332,7 @@ export function scheduleDetachedMacAppRestart(options: {
       options: {
         readonly detached: boolean;
         readonly stdio: ReadonlyArray<"ignore" | number>;
-        readonly env: NodeJS.ProcessEnv;
+        readonly env: Record<string, string | undefined>;
       },
     ) => { readonly pid?: number; unref: () => void };
   };
