@@ -34,12 +34,16 @@ export function computePreferredTitleMenuWidth(input: {
   readonly barWidth: number;
   readonly leadingCount: number;
   readonly trailingCount: number;
+  readonly trailingSlotWidth?: number;
   readonly fixedSpacerWidth?: number;
 }): number {
   return computePreferredHeaderTitleWidth({
     barWidth: input.barWidth,
     leadingCount: input.leadingCount,
     trailingCount: input.trailingCount,
+    ...(input.trailingSlotWidth === undefined
+      ? {}
+      : { trailingSlotWidth: input.trailingSlotWidth }),
     ...(input.fixedSpacerWidth === undefined ? {} : { fixedSpacerWidth: input.fixedSpacerWidth }),
   });
 }
@@ -59,6 +63,9 @@ export function resolveIosAppBarTrailing(input: {
   readonly visibleActions: ReadonlyArray<AppBarAction>;
   readonly visibleMenus: ReadonlyArray<AppBarMenu>;
 } {
+  const allItemsShareBackground =
+    input.actions.length + input.menus.length > 0 &&
+    [...input.actions, ...input.menus].every((item) => item.separateBackground === false);
   const partitioned = partitionHeaderTrailingItems({
     actions: input.actions,
     menus: input.menus,
@@ -68,7 +75,9 @@ export function resolveIosAppBarTrailing(input: {
     minTitleWidth: IOS_HEADER_SLOT_METRICS.minTitleWidth,
     minPinnedTitleWidth: IOS_HEADER_SLOT_METRICS.minPinnedTitleWidth,
     trailingSlotWidth: IOS_HEADER_SLOT_METRICS.trailingSlotWidth,
-    pinnedTrailingSlotWidth: IOS_HEADER_SLOT_METRICS.pinnedTrailingSlotWidth,
+    ...(allItemsShareBackground
+      ? { pinnedTrailingSlotWidth: IOS_HEADER_SLOT_METRICS.pinnedTrailingSlotWidth }
+      : {}),
     reservedTrailingCount: input.reservedTrailingCount,
     hasTitle: input.hasTitle,
     forceOverflowAll: input.forceOverflowAll,

@@ -287,7 +287,10 @@ export function ThreadRouteView({
   const isExcludedFromHistory =
     visitedThread !== null && isExcludedFromThreadHistoryShell(visitedThread);
   useRecordThreadVisit(
-    serverThreadRef !== null && visitedThread !== null && !isExcludedFromHistory
+    serverThreadRef !== null &&
+      visitedThread !== null &&
+      !isExcludedFromHistory &&
+      !hiddenByTagFilter
       ? {
           environmentId: serverThreadRef.environmentId,
           threadId: serverThreadRef.threadId,

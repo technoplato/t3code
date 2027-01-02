@@ -209,6 +209,7 @@ internal val PIERRE_SYMBOLS: Map<String, String> = mapOf(
   "star" to "ic_pierre_star",
   "star.fill" to "ic_pierre_star_fill",
   "stethoscope" to "ic_pierre_stethoscope",
+  "stop.circle" to "ic_pierre_stop_fill",
   "stop.fill" to "ic_pierre_stop_fill",
   "sun.max" to "ic_pierre_color_mode_light",
   "tag" to "ic_pierre_tag",

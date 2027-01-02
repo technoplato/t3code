@@ -691,18 +691,22 @@ function ThreadHistoryDialogContent({
   });
 
   const currentThread = useThreadRouteRef();
-  const syncedHistory = mergeThreadNavigationHistories([
-    history,
-    ...Array.from(
-      serverConfigs.values(),
-      (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
-    ),
-    shellOpensToThreadVisits(shells),
-  ]);
+  const hiddenThreadKeys = useHiddenThreadKeys();
+  const syncedHistory = mergeThreadNavigationHistories(
+    [
+      history,
+      ...Array.from(
+        serverConfigs.values(),
+        (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
+      ),
+      shellOpensToThreadVisits(shells, { hiddenThreadKeys, limit: null }),
+    ],
+    { limit: null },
+  );
   const rows = resolveThreadHistoryRows({
     history: syncedHistory,
     shells,
-    hiddenThreadKeys: useHiddenThreadKeys(),
+    hiddenThreadKeys,
     hidingAnywhere: useAnyEnvironmentHiding(),
     currentThread,
     sortOrder: menuState.sortOrder,

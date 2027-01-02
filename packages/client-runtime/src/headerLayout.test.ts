@@ -352,6 +352,28 @@ describe("resolveHeaderTrailingSlots / partitionHeaderTrailingItems", () => {
     expect(twoPinned.directOverflowableCount).toBe(0);
   });
 
+  it("charges reservedTrailingCount at standard trailingSlotWidth, not shared-pill width", () => {
+    // 390pt bar, 1 leading (48pt), chrome (56pt), minPinnedTitle (148pt) => 138pt remaining.
+    // Charging 1 reserved trailing button at 56pt leaves 82pt (< 2 * 44pt = 88pt), so History folds
+    // into overflow rather than squeezing the title below minPinnedTitleWidth.
+    const partitioned = partitionHeaderTrailingItems({
+      actions: sampleActions,
+      menus: sampleMenus,
+      barWidth: 390,
+      chromeOverheadWidth: IOS_HEADER_SLOT_METRICS.chromeOverheadWidth,
+      leadingWidth: IOS_HEADER_SLOT_METRICS.leadingSlotWidth,
+      minTitleWidth: IOS_HEADER_SLOT_METRICS.minTitleWidth,
+      minPinnedTitleWidth: IOS_HEADER_SLOT_METRICS.minPinnedTitleWidth,
+      trailingSlotWidth: IOS_HEADER_SLOT_METRICS.trailingSlotWidth,
+      pinnedTrailingSlotWidth: IOS_HEADER_SLOT_METRICS.pinnedTrailingSlotWidth,
+      reservedTrailingCount: 1,
+      hasTitle: true,
+      forceOverflowAll: false,
+    });
+    expect(partitioned.visibleActions).toEqual([]);
+    expect(partitioned.showOverflowButton).toBe(true);
+  });
+
   it("computes preferred header title width clamped cleanly", () => {
     expect(
       computePreferredHeaderTitleWidth({

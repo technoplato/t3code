@@ -31,6 +31,11 @@ export function recordThreadVisit(threadKey: string): void {
   visits = [{ key: threadKey, visitedAt }, ...visits.filter((entry) => entry.key !== threadKey)];
 }
 
+export function removeWindowThreadVisit(threadKey: string): void {
+  if (!visits.some((entry) => entry.key === threadKey)) return;
+  visits = visits.filter((entry) => entry.key !== threadKey);
+}
+
 export function resetThreadVisitsForTests(): void {
   visits = [];
   lastVisitTimestamp = 0;

@@ -224,13 +224,15 @@ export function resolveHeaderTrailingSlots(
   const pinnedSlotWidth = Math.max(1, input.pinnedTrailingSlotWidth ?? slotWidth);
   const nonTrailingOverhead = input.chromeOverheadWidth + Math.max(0, input.leadingWidth);
 
-  const slotsAtMinTitle =
-    Math.floor((input.barWidth - nonTrailingOverhead - scaledMinTitleWidth) / slotWidth) -
-    reservedTrailingCount;
-  const slotsAtPinnedFloor =
-    Math.floor(
-      (input.barWidth - nonTrailingOverhead - scaledMinPinnedTitleWidth) / pinnedSlotWidth,
-    ) - reservedTrailingCount;
+  const reservedTrailingWidth = reservedTrailingCount * slotWidth;
+  const slotsAtMinTitle = Math.floor(
+    (input.barWidth - nonTrailingOverhead - reservedTrailingWidth - scaledMinTitleWidth) /
+      slotWidth,
+  );
+  const slotsAtPinnedFloor = Math.floor(
+    (input.barWidth - nonTrailingOverhead - reservedTrailingWidth - scaledMinPinnedTitleWidth) /
+      pinnedSlotWidth,
+  );
 
   // Never wrap a single non-explicit item inside an ellipsis menu (saves zero slots).
   if (explicitOverflowCount === 0 && totalCandidates <= 1) {

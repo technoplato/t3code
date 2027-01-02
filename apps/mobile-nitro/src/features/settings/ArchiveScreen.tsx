@@ -38,6 +38,7 @@ import { useEnvironmentSymbol } from "../../state/environmentSymbol.ts";
 import { environmentPresentations, environmentShell } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { readEnvironmentScope } from "../../state/server.ts";
+import { removeNitroThreadVisit } from "../../state/threadNavigationHistory.ts";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { type SwipeActionSpec, SwipeActions } from "../../ui/SwipeActions.tsx";
@@ -162,6 +163,9 @@ async function runThreadAction(
     input: { threadId: thread.id },
   });
   if (result._tag === "Success") {
+    if (action === "delete") {
+      removeNitroThreadVisit({ environmentId: thread.environmentId, threadId: thread.id });
+    }
     appAtomRegistry.refresh(archivedSnapshotAtom(thread.environmentId));
     return true;
   }

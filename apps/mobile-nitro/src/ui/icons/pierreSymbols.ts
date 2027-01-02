@@ -391,6 +391,7 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   star: pierre_star,
   "star.fill": pierre_star_fill,
   stethoscope: pierre_stethoscope,
+  "stop.circle": pierre_stop_fill,
   "stop.fill": pierre_stop_fill,
   "sun.max": pierre_color_mode_light,
   tag: pierre_tag,

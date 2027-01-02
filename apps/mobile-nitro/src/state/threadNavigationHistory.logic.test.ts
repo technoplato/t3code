@@ -55,6 +55,7 @@ describe("mobile-nitro thread navigation history logic", () => {
     expect(plan.serverPatches).toEqual([
       {
         environmentId: ENV_A,
+        isSeed: true,
         visits: [
           visit(ENV_A, "current", "Current thread", 500),
           visit(ENV_B, "from-mac", "From Mac", 150),
@@ -63,6 +64,7 @@ describe("mobile-nitro thread navigation history logic", () => {
       },
       {
         environmentId: ENV_B,
+        isSeed: false,
         visits: [visit(ENV_A, "current", "Current thread", 500)],
       },
     ]);

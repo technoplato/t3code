@@ -29,6 +29,7 @@ import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
 import { useMemo, useState } from "react";
+import { Platform } from "nitro-ui-core";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -47,7 +48,7 @@ import { environmentProjects, environmentThreadShells, warmThread } from "../../
 import { ContextMenu, type MenuEntry } from "../../ui/ContextMenu.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { ButtonChip, ChipRow, FilterMenuChip } from "../../ui/MenuChips.tsx";
-import { NavigationBar } from "../../ui/NavigationBar.tsx";
+import { NavigationBar, useSearchField } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
@@ -409,6 +410,7 @@ export function ThreadHistoryScreen() {
   const [sortOrder, setSortOrder] = useState<ThreadHistorySortOrder>(
     DEFAULT_THREAD_HISTORY_SORT_ORDER,
   );
+  const searchField = useSearchField();
 
   const currentThread: ScopedThreadRef | null =
     params?.environmentId !== undefined && params?.threadId !== undefined
@@ -426,15 +428,18 @@ export function ThreadHistoryScreen() {
 
   const mergedHistory = useMemo(
     () =>
-      mergeThreadNavigationHistories([
-        localHistory,
-        ...Array.from(
-          serverConfigs.values(),
-          (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
-        ),
-        shellOpensToThreadVisits(shells),
-      ]),
-    [localHistory, serverConfigs, shells],
+      mergeThreadNavigationHistories(
+        [
+          localHistory,
+          ...Array.from(
+            serverConfigs.values(),
+            (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
+          ),
+          shellOpensToThreadVisits(shells, { hiddenThreadKeys, limit: null }),
+        ],
+        { limit: null },
+      ),
+    [hiddenThreadKeys, localHistory, serverConfigs, shells],
   );
 
   const resolvedRows = useMemo(
@@ -590,6 +595,7 @@ export function ThreadHistoryScreen() {
     setSelectedProjectKey(null);
     setSortOrder(DEFAULT_THREAD_HISTORY_SORT_ORDER);
     setSearchQuery("");
+    searchField.setText("");
   };
 
   const handleSelectRow = (row: NitroThreadHistoryRow) => {
@@ -621,6 +627,9 @@ export function ThreadHistoryScreen() {
       );
     }
     warmThread({ environmentId: row.environmentId, threadId: row.threadId });
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    }
     openAppLink({
       kind: "thread",
       environmentId: row.environmentId,
@@ -673,11 +682,16 @@ export function ThreadHistoryScreen() {
         search={{
           placeholder: m(msg("Search threads or projects…")),
           onChange: setSearchQuery,
+          field: searchField,
         }}
-        actions={{
-          items: [{ id: "close", title: m(msg("Close")), systemImage: "xmark" }],
-          onSelect: () => navigation.goBack(),
-        }}
+        {...(Platform.OS === "android"
+          ? {
+              actions: {
+                items: [{ id: "close", title: m(msg("Close")), systemImage: "xmark" }],
+                onSelect: () => navigation.goBack(),
+              },
+            }
+          : {})}
       />
       <ScrollPage lazy gap={10} paddingHorizontal={16} paddingTop={6} paddingBottom={28}>
         {rows.length > 0 ? (

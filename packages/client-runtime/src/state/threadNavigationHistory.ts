@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import {
   THREAD_NAVIGATION_HISTORY_LIMIT,
   ThreadNavigationHistory,
@@ -30,18 +31,18 @@ export function isSubagentThreadId(threadId: string): boolean {
 
 export function isExcludedFromThreadHistoryShell(
   shell: Pick<EnvironmentThreadShell, "id"> & {
+    readonly hidden?: boolean | undefined;
     readonly lineage?:
-      | (Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> & {
-          readonly sideChat?: boolean | undefined;
-          readonly workflowStep?: boolean | undefined;
-        })
+      | Pick<
+          EnvironmentThreadShell["lineage"],
+          "relationshipToParent" | "sideChat" | "workflowStep"
+        >
       | undefined;
   },
 ): boolean {
   return (
-    shell.lineage?.relationshipToParent === "subagent" ||
-    shell.lineage?.sideChat === true ||
-    shell.lineage?.workflowStep === true ||
+    shell.hidden === true ||
+    (shell.lineage !== undefined && !isListedThreadLineage(shell.lineage)) ||
     isSubagentThreadId(shell.id)
   );
 }
@@ -83,10 +84,12 @@ export function withoutThreadVisit(
  */
 export function mergeThreadNavigationHistories(
   histories: ReadonlyArray<ReadonlyArray<ThreadVisit>>,
+  options?: { readonly limit?: number | null },
 ): ReadonlyArray<ThreadVisit> {
   const byKey = new Map<string, ThreadVisit>();
   for (const list of histories) {
     for (const entry of list) {
+      if (isSubagentThreadId(entry.threadId)) continue;
       const key = threadKey(entry);
       const existing = byKey.get(key);
       if (existing === undefined || entry.visitedAt > existing.visitedAt) {
@@ -94,9 +97,9 @@ export function mergeThreadNavigationHistories(
       }
     }
   }
-  return [...byKey.values()]
-    .sort((left, right) => right.visitedAt - left.visitedAt)
-    .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);
+  const sorted = [...byKey.values()].sort((left, right) => right.visitedAt - left.visitedAt);
+  if (options?.limit === null) return sorted;
+  return sorted.slice(0, options?.limit ?? THREAD_NAVIGATION_HISTORY_LIMIT);
 }
 
 /**
@@ -110,19 +113,31 @@ export function shellOpensToThreadVisits(
       EnvironmentThreadShell,
       "environmentId" | "id" | "projectId" | "title" | "archivedAt" | "deletedAt" | "opens"
     > & {
+      readonly hidden?: boolean | undefined;
       readonly lineage?:
-        | (Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> & {
-            readonly sideChat?: boolean | undefined;
-            readonly workflowStep?: boolean | undefined;
-          })
+        | Pick<
+            EnvironmentThreadShell["lineage"],
+            "relationshipToParent" | "sideChat" | "workflowStep"
+          >
         | undefined;
     }
   >,
+  options?: {
+    readonly hiddenThreadKeys?: ReadonlySet<string>;
+    readonly limit?: number | null;
+  },
 ): ReadonlyArray<ThreadVisit> {
   const visits: ThreadVisit[] = [];
   for (const shell of shells) {
     if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
     if (isExcludedFromThreadHistoryShell(shell)) continue;
+    if (
+      options?.hiddenThreadKeys?.has(
+        threadKey({ environmentId: shell.environmentId, threadId: shell.id }),
+      )
+    ) {
+      continue;
+    }
     const openedAt = shell.opens?.openedAt;
     if (typeof openedAt !== "number" || !Number.isFinite(openedAt) || openedAt <= 0) continue;
     visits.push({
@@ -133,9 +148,9 @@ export function shellOpensToThreadVisits(
       visitedAt: openedAt,
     });
   }
-  return visits
-    .sort((left, right) => right.visitedAt - left.visitedAt)
-    .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);
+  const sorted = visits.sort((left, right) => right.visitedAt - left.visitedAt);
+  if (options?.limit === null) return sorted;
+  return sorted.slice(0, options?.limit ?? THREAD_NAVIGATION_HISTORY_LIMIT);
 }
 
 export type ThreadHistorySortOrder = "visited" | "last_user_message" | "created_at";
@@ -151,11 +166,12 @@ export type ThreadHistoryRowShell = Pick<
       "opens" | "createdAt" | "latestUserAuthoredMessageAt" | "latestUserMessageAt"
     >
   > & {
+    readonly hidden?: boolean | undefined;
     readonly lineage?:
-      | (Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> & {
-          readonly sideChat?: boolean | undefined;
-          readonly workflowStep?: boolean | undefined;
-        })
+      | Pick<
+          EnvironmentThreadShell["lineage"],
+          "relationshipToParent" | "sideChat" | "workflowStep"
+        >
       | undefined;
   };
 

@@ -14,7 +14,6 @@ import {
   resolveThreadHistoryRows,
   shellOpensToThreadVisits,
   ThreadNavigationHistory,
-  type ThreadVisit,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
@@ -44,7 +43,7 @@ import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "../../state/environments";
 import { environmentThreadShells } from "../../state/threads";
 import {
-  recordThreadVisit as recordSyncedThreadVisit,
+  removeThreadVisit as removeSyncedThreadVisit,
   THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
 } from "../../threadNavigationHistory";
 import {
@@ -83,6 +82,7 @@ import { recentThreadList } from "./recentThreadVisits.logic";
 import {
   readThreadVisitEntries,
   recordThreadVisit,
+  removeWindowThreadVisit,
   setRecentThreadSwitcherOpen,
 } from "./recentThreadVisitsStore";
 
@@ -93,13 +93,24 @@ interface SwitcherView {
   readonly open: SwitcherOpen;
   // Read once, when the switcher opens.
   readonly now: string;
-  readonly fallbackVisitsByKey: ReadonlyMap<string, ThreadVisit>;
 }
 
 type Dispatch = (event: SwitcherEvent) => void;
 
 const threadKeyOf = (thread: Pick<EnvironmentThreadShell, "environmentId" | "id">) =>
   scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+
+function isEligibleRecentShell(
+  thread: EnvironmentThreadShell,
+  excludedKeys: ReadonlySet<string>,
+): boolean {
+  return (
+    thread.archivedAt === null &&
+    thread.deletedAt === null &&
+    !isExcludedFromThreadHistoryShell(thread) &&
+    !excludedKeys.has(threadKey(scopeThreadRef(thread.environmentId, thread.id)))
+  );
+}
 
 // Drafts share the list with threads. Thread keys start with their environment id, never a colon.
 const DRAFT_KEY_PREFIX = ":draft:";
@@ -139,20 +150,41 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     const moved = movedThreadCopyKeys(visibleShells);
     const excludedKeys =
       moved.size === 0 ? hiddenThreadKeys : new Set([...hiddenThreadKeys, ...moved]);
+    const shellByKey = new Map(visibleShells.map((shell) => [threadKeyOf(shell), shell]));
     const serverConfigs = registry.get(environmentServerConfigsAtom);
     const localHistory = readLocalStorageValue(
       THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
       EMPTY_THREAD_NAVIGATION_HISTORY,
       ThreadNavigationHistory,
     );
-    const mergedHistory = mergeThreadNavigationHistories([
-      localHistory,
-      ...Array.from(
-        serverConfigs.values(),
-        (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
-      ),
-      shellOpensToThreadVisits(visibleShells),
-    ]);
+    const mergedHistory = mergeThreadNavigationHistories(
+      [
+        localHistory,
+        ...Array.from(
+          serverConfigs.values(),
+          (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
+        ),
+        shellOpensToThreadVisits(visibleShells, { hiddenThreadKeys: excludedKeys, limit: null }),
+      ],
+      { limit: null },
+    );
+    // Purge any stale excluded entries (e.g. pre-fix subagents, side chats, or workflow steps)
+    // once their thread ID or loaded shell confirms exclusion.
+    const purgedKeys = new Set<string>();
+    for (const entry of [...localHistory, ...mergedHistory]) {
+      const ref = scopeThreadRef(entry.environmentId, entry.threadId);
+      const key = scopedThreadKey(ref);
+      if (purgedKeys.has(key)) continue;
+      const shell = shellByKey.get(key);
+      if (
+        isSubagentThreadId(entry.threadId) ||
+        (shell !== undefined && isExcludedFromThreadHistoryShell(shell))
+      ) {
+        purgedKeys.add(key);
+        removeSyncedThreadVisit(ref);
+        removeWindowThreadVisit(key);
+      }
+    }
     const syncedRows = resolveThreadHistoryRows({
       history: mergedHistory,
       shells: visibleShells,
@@ -160,12 +192,8 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
       hidingAnywhere,
       currentThread,
     });
-    const eligibleShells = visibleShells.filter(
-      (thread) =>
-        thread.archivedAt === null &&
-        thread.deletedAt === null &&
-        !isExcludedFromThreadHistoryShell(thread) &&
-        !excludedKeys.has(threadKey(scopeThreadRef(thread.environmentId, thread.id))),
+    const eligibleShells = visibleShells.filter((thread) =>
+      isEligibleRecentShell(thread, excludedKeys),
     );
     const { draftThreadsByThreadKey, draftsByThreadKey } = useComposerDraftStore.getState();
     const openableDraftKeys = readThreadVisitEntries()
@@ -180,17 +208,11 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
           composerDraftHasUserContent(draftsByThreadKey[draftId])
         );
       });
-    const fallbackVisitsByKey = new Map<string, ThreadVisit>();
     const openableKeys = new Set<string>(openableDraftKeys);
-    for (const row of syncedRows) {
-      const key = scopedThreadKey(scopeThreadRef(row.environmentId, row.threadId));
-      openableKeys.add(key);
-      fallbackVisitsByKey.set(key, row);
-    }
     for (const shell of eligibleShells) {
       openableKeys.add(threadKeyOf(shell));
     }
-    return { syncedRows, openableKeys, fallbackVisitsByKey, visibleShells };
+    return { syncedRows, openableKeys };
   };
 
   const openableKeys = () => readSyncedHistorySnapshot(null).openableKeys;
@@ -207,48 +229,12 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     }
     const ref = parseScopedThreadKey(key);
     if (ref === null || isSubagentThreadId(ref.threadId)) return;
-    const shell = registry
-      .get(environmentThreadShells.visibleThreadShellsAtom)
-      .find(
-        (candidate) =>
-          candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
-      );
-    if (shell !== undefined) {
-      if (!isExcludedFromThreadHistoryShell(shell)) {
-        recordSyncedThreadVisit(
-          {
-            environmentId: shell.environmentId,
-            threadId: shell.id,
-            projectId: shell.projectId,
-            title: shell.title,
-          },
-          { refreshTimestamp: true },
-        );
-      }
-    } else {
-      const fallback = view?.fallbackVisitsByKey.get(key);
-      if (fallback !== undefined) {
-        recordSyncedThreadVisit(
-          {
-            environmentId: fallback.environmentId,
-            threadId: fallback.threadId,
-            projectId: fallback.projectId,
-            title: fallback.title,
-          },
-          { refreshTimestamp: true },
-        );
-      }
-    }
     markThreadSwitchIntent("recent-switcher", key);
     void router.navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(ref) });
   };
 
-  const apply = (
-    result: SwitcherResult,
-    now = view?.now ?? "",
-    fallbackVisitsByKey = view?.fallbackVisitsByKey ?? new Map<string, ThreadVisit>(),
-  ) => {
-    view = result.state === null ? null : { open: result.state, now, fallbackVisitsByKey };
+  const apply = (result: SwitcherResult, now = view?.now ?? "") => {
+    view = result.state === null ? null : { open: result.state, now };
     setRecentThreadSwitcherOpen(view !== null);
     for (const listener of listeners) listener();
     if (view === null) {
@@ -275,11 +261,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
       currentKey === null || draftIdOf(currentKey) !== null
         ? null
         : parseScopedThreadKey(currentKey);
-    const {
-      syncedRows,
-      openableKeys: allowedKeys,
-      fallbackVisitsByKey,
-    } = readSyncedHistorySnapshot(currentThread);
+    const { syncedRows, openableKeys: allowedKeys } = readSyncedHistorySnapshot(currentThread);
     const { keys, ownCount } = recentThreadList({
       windowVisits: readThreadVisitEntries(),
       syncedVisits: syncedRows.map((row) => ({
@@ -292,7 +274,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     // The first row is covered unless the window is on its thread. The latest location already
     // names a switch that has not resolved yet, so a quick second tap sees where the first went.
     const covered = keys[0] !== currentKey;
-    return { keys, fallbackVisitsByKey, options: { backwards, covered, ownCount } };
+    return { keys, options: { backwards, covered, ownCount } };
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -320,11 +302,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
       if (target !== null) navigateTo(target);
       return;
     }
-    apply(
-      openSwitcher(list.keys, list.options),
-      new Date().toISOString(),
-      list.fallbackVisitsByKey,
-    );
+    apply(openSwitcher(list.keys, list.options), new Date().toISOString());
     if (view === null) return;
     // Capture scopes run newest first, so this one beats any a component (the composer's stash)
     // registered since mount.
@@ -347,14 +325,24 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
       return;
     }
     const ref = parseScopedThreadKey(key);
-    if (ref === null || isSubagentThreadId(ref.threadId)) return;
+    if (ref === null) return;
+    if (isSubagentThreadId(ref.threadId)) {
+      removeSyncedThreadVisit(ref);
+      removeWindowThreadVisit(key);
+      return;
+    }
+    if (registry.get(environmentThreadShells.hiddenThreadKeysAtom).has(threadKey(ref))) return;
     const shell = registry
       .get(environmentThreadShells.visibleThreadShellsAtom)
       .find(
         (candidate) =>
           candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
       );
-    if (shell !== undefined && isExcludedFromThreadHistoryShell(shell)) return;
+    if (shell !== undefined && isExcludedFromThreadHistoryShell(shell)) {
+      removeSyncedThreadVisit(ref);
+      removeWindowThreadVisit(key);
+      return;
+    }
     recordThreadVisit(key);
   };
 
@@ -520,7 +508,6 @@ function RecentThreadRow(props: {
   const draft = useComposerDraftStore((store) =>
     draftId === null ? undefined : store.draftThreadsByThreadKey[draftId],
   );
-  const fallbackVisit = view.fallbackVisitsByKey.get(threadKey);
   const resolve = useMessages();
   const draftText = useComposerDraftStore((store) => {
     const composer = draftId === null ? undefined : store.draftsByThreadKey[draftId];
@@ -528,11 +515,11 @@ function RecentThreadRow(props: {
   });
   const gt = useGT();
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
-  const target = thread ?? draft ?? fallbackVisit;
+  const target = thread ?? draft;
   if (!target || (thread !== null && thread.archivedAt !== null)) return null;
   const current = index === 0 && !view.open.covered;
   const selected = index === view.open.highlight;
-  const title = thread?.title ?? fallbackVisit?.title ?? (draftText || gt`Unsent draft`);
+  const title = thread?.title ?? (draftText || gt`Unsent draft`);
   const projectKey = `${target.environmentId}:${target.projectId}`;
   const project = props.projectLookups.projectByKey.get(projectKey) ?? null;
   const environmentLabel = props.environmentLabelById.get(target.environmentId) ?? null;

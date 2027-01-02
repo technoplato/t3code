@@ -1,6 +1,7 @@
 import * as NodeModule from "node:module";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  resolveIosHistoryThreadAction,
   selectWorkspaceDetail,
   setNativelyPoppingWorkspaceRoute,
   workspaceDetailLinkAction,
@@ -82,19 +83,55 @@ describe("selectWorkspaceDetail", () => {
     expect(second.routes[1]?.params).toEqual(threadB.params);
   });
 
-  it("keeps stack depth flat across repeated ThreadHistory modal hops without stacking Thread cards", () => {
+  it("stacks iOS History hops for swipe-back and pops existing threads without duplicates", () => {
     const first = select(home(), threadA);
     const historyFromA = push(first, "ThreadHistory");
-    const second = select(historyFromA, threadB);
-    expect(page(second)).toEqual({ names: ["Home", "Thread"], index: 1 });
+    const openBAction = resolveIosHistoryThreadAction(historyFromA, threadB.params, "replaceModal");
+    expect(openBAction).toEqual({
+      type: "REPLACE",
+      payload: { name: "Thread", params: threadB.params },
+    });
+    const second = apply(historyFromA, openBAction as unknown as RouterAction);
+    expect(page(second)).toEqual({ names: ["Home", "Thread", "Thread"], index: 2 });
     expect(second.routes[1]?.key).toBe(first.routes[1]?.key);
-    expect(second.routes[1]?.params).toEqual(threadB.params);
+    expect(second.routes[1]?.params).toEqual(threadA.params);
+    expect(second.routes[2]?.params).toEqual(threadB.params);
 
+    // Hopping back to thread A via ThreadHistory pops to the existing A card instead of stacking a copy.
     const historyFromB = push(second, "ThreadHistory");
-    const third = select(historyFromB, threadC);
-    expect(page(third)).toEqual({ names: ["Home", "Thread"], index: 1 });
-    expect(third.routes[1]?.key).toBe(first.routes[1]?.key);
-    expect(third.routes[1]?.params).toEqual(threadC.params);
+    const backToAAction = resolveIosHistoryThreadAction(
+      historyFromB,
+      threadA.params,
+      "replaceModal",
+    );
+    expect(backToAAction).toEqual({ type: "POP", payload: { count: 2 } });
+    const backToA = apply(historyFromB, backToAAction as unknown as RouterAction);
+    expect(page(backToA)).toEqual({ names: ["Home", "Thread"], index: 1 });
+    expect(backToA.routes[1]?.key).toBe(first.routes[1]?.key);
+    expect(backToA.routes[1]?.params).toEqual(threadA.params);
+
+    // Back-menu push stacks a new thread and deduplicates back to an existing thread on revisit.
+    const menuPushB = resolveIosHistoryThreadAction(backToA, threadB.params, "push");
+    expect(menuPushB).toEqual({
+      type: "PUSH",
+      payload: { name: "Thread", params: threadB.params },
+    });
+    const stackedAB = apply(backToA, menuPushB as unknown as RouterAction);
+    expect(page(stackedAB)).toEqual({ names: ["Home", "Thread", "Thread"], index: 2 });
+
+    const menuPushC = resolveIosHistoryThreadAction(stackedAB, threadC.params, "push");
+    expect(menuPushC).toEqual({
+      type: "PUSH",
+      payload: { name: "Thread", params: threadC.params },
+    });
+    const stackedABC = apply(stackedAB, menuPushC as unknown as RouterAction);
+    expect(page(stackedABC)).toEqual({ names: ["Home", "Thread", "Thread", "Thread"], index: 3 });
+
+    const menuBackA = resolveIosHistoryThreadAction(stackedABC, threadA.params, "push");
+    expect(menuBackA).toEqual({ type: "POP", payload: { count: 2 } });
+    const poppedA = apply(stackedABC, menuBackA as unknown as RouterAction);
+    expect(page(poppedA)).toEqual({ names: ["Home", "Thread"], index: 1 });
+    expect(poppedA.routes[1]?.key).toBe(first.routes[1]?.key);
   });
 
   it.each([

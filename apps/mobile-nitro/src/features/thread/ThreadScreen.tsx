@@ -85,6 +85,7 @@ import {
   type ThreadTraversalState,
 } from "@t3tools/client-runtime/state/thread-traversal";
 import { THREAD_SCROLL_SYNC_DEBOUNCE_MS } from "@t3tools/client-runtime/state/thread-scroll-position";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isExcludedFromThreadHistoryShell } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
@@ -722,8 +723,12 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
     void visitThread(threadRef);
   }, [shellReadyForVisit, threadRef]);
 
+  const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const isHiddenThread =
+    shell !== null &&
+    hiddenThreadKeys.has(threadKey({ environmentId: shell.environmentId, threadId: shell.id }));
   const historyVisit =
-    shell !== null && !isExcludedFromThreadHistoryShell(shell)
+    shell !== null && !isExcludedFromThreadHistoryShell(shell) && !isHiddenThread
       ? {
           environmentId: shell.environmentId,
           threadId: shell.id,

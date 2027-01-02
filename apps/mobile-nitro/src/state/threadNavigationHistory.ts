@@ -70,6 +70,20 @@ export function recordNitroThreadVisit(
     ...(options === undefined ? {} : { options }),
   });
   if (plan.skipped) return;
+  const seedPatches = plan.serverPatches.filter((patch) => patch.isSeed);
+  if (seedPatches.length > 0) {
+    const generationsByEnv = new Map(
+      appAtomRegistry
+        .get(nitroThreadNavigationHistorySyncTargetsAtom)
+        .map((target) => [target.environmentId, target.generation]),
+    );
+    for (const patch of seedPatches) {
+      const generation = generationsByEnv.get(patch.environmentId);
+      if (generation !== undefined) {
+        attemptedHistorySeedGenerations.set(patch.environmentId, generation);
+      }
+    }
+  }
   void savePreferences({ threadNavigationHistory: plan.nextLocalHistory });
   for (const patch of plan.serverPatches) {
     void runAtomCommand(

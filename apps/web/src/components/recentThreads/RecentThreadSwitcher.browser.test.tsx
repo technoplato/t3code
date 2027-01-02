@@ -424,10 +424,11 @@ it("taps back to an unsent draft with text", async () => {
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(pathOf(threadC)));
 });
 
-it("excludes unvisited and subagent threads and includes synced cross-device history", async () => {
+it("prioritizes window visits, excludes unloaded/subagent, and purges stale entries", async () => {
   resetThreadVisitsForTests();
   removeLocalStorageItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY);
-  // Seed a synced visit from another device (threadB) while threadUnvisited and threadSubagent exist.
+  // Seed a synced visit from another device (threadB, far in the future to simulate clock skew),
+  // an unloaded thread from an unpaired environment, and a stale subagent entry.
   setLocalStorageItem(
     THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
     [
@@ -436,14 +437,21 @@ it("excludes unvisited and subagent threads and includes synced cross-device his
         threadId: threadB.id,
         projectId: PROJECT_ID,
         title: threadB.title,
-        visitedAt: Date.parse("2026-03-17T19:10:00.000Z"),
+        visitedAt: Date.parse("2099-01-01T00:01:00.000Z"),
+      },
+      {
+        environmentId: EnvironmentId.make("environment-offline"),
+        threadId: ThreadId.make("thread-unloaded"),
+        projectId: PROJECT_ID,
+        title: "Offline thread",
+        visitedAt: Date.parse("2099-01-01T00:03:00.000Z"),
       },
       {
         environmentId: ENVIRONMENT_ID,
         threadId: threadSubagent.id,
         projectId: PROJECT_ID,
         title: threadSubagent.title,
-        visitedAt: Date.parse("2026-03-17T19:12:00.000Z"),
+        visitedAt: Date.parse("2099-01-01T00:02:00.000Z"),
       },
     ],
     ThreadNavigationHistory,
@@ -471,7 +479,15 @@ it("excludes unvisited and subagent threads and includes synced cross-device his
   );
   await expect.element(page.getByText(`Answer 0 for ${threadA.id}.`)).toBeVisible();
 
-  // Visiting a subagent in main view must not add it to recent switcher history.
+  // Visit threadC in this window, then a subagent (must not enter history), then return to threadA.
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: threadC.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${threadC.id}.`)).toBeVisible();
+
   await act(() =>
     router.navigate({
       to: "/$environmentId/$threadId",
@@ -480,7 +496,6 @@ it("excludes unvisited and subagent threads and includes synced cross-device his
   );
   await expect.element(page.getByText(`Answer 0 for ${threadSubagent.id}.`)).toBeVisible();
 
-  // Return to threadA and open the switcher list: only threadA and synced threadB appear.
   await act(() =>
     router.navigate({
       to: "/$environmentId/$threadId",
@@ -489,11 +504,18 @@ it("excludes unvisited and subagent threads and includes synced cross-device his
   );
   await expect.element(page.getByText(`Answer 0 for ${threadA.id}.`)).toBeVisible();
 
+  // Window visits (threadA, threadC) come before cross-device synced threadB even though threadB
+  // has a newer timestamp; unvisited, unloaded, and subagent entries are excluded.
   await userEvent.keyboard("{Control>}{Tab}{Tab}");
   await expect.element(recentThreads()).toBeVisible();
   const options = recentThreads().getByRole("option");
-  await expect.element(options).toHaveLength(2);
+  await expect.element(options).toHaveLength(3);
   await expect.element(options.nth(0)).toHaveAccessibleName(/Thread thread-a/);
-  await expect.element(options.nth(1)).toHaveAccessibleName(/Thread thread-b/);
+  await expect.element(options.nth(1)).toHaveAccessibleName(/Thread thread-c/);
+  await expect.element(options.nth(2)).toHaveAccessibleName(/Thread thread-b/);
   await userEvent.keyboard("{Escape}{/Control}");
+
+  // The stale subagent visit was purged from localStorage when its excluded shell was observed.
+  const storedRaw = window.localStorage.getItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY) ?? "";
+  expect(storedRaw).not.toContain(threadSubagent.id);
 });

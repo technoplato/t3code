@@ -20,7 +20,14 @@ import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Haptics from "expo-haptics";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, ScrollView, TextInput, useWindowDimensions, View } from "react-native";
+import {
+  Platform,
+  Pressable,
+  ScrollView,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import Animated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -38,7 +45,11 @@ import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { workspaceRoutesOf } from "../layout/workspace-overlay-routes";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
-import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import {
+  startOpeningDetail,
+  useSelectWorkspaceDetail,
+} from "../layout/workspace/useSelectWorkspaceDetail";
+import { resolveIosHistoryThreadAction } from "../layout/workspace/workspace-detail-selection";
 import { recordMobileThreadVisit } from "../../state/thread-navigation-history";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import {
@@ -1222,12 +1233,27 @@ export function ThreadHistorySheet({
         );
       }
     }
+    const targetParams = {
+      environmentId: String(ref.environmentId),
+      threadId: String(ref.threadId),
+    };
+    // Stack directly over the active thread on iOS so Back / swipe-back returns to the previous
+    // chat, popping back to an existing instance instead of stacking duplicate copies.
+    if (currentThread !== null && Platform.OS === "ios") {
+      startOpeningDetail({ name: "Thread", params: targetParams });
+      const action = resolveIosHistoryThreadAction(
+        navigation.getState(),
+        targetParams,
+        "replaceModal",
+      );
+      if (action !== null) {
+        navigation.dispatch(action);
+      }
+      return;
+    }
     selectDetail({
       name: "Thread",
-      params: {
-        environmentId: String(ref.environmentId),
-        threadId: String(ref.threadId),
-      },
+      params: targetParams,
     });
   };
 

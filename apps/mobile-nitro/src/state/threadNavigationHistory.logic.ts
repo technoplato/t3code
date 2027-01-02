@@ -18,6 +18,7 @@ export interface NitroConnectedHistoryServer {
 export interface NitroThreadHistoryPatch {
   readonly environmentId: EnvironmentId;
   readonly visits: ReadonlyArray<ThreadVisit>;
+  readonly isSeed: boolean;
 }
 
 export interface NitroThreadVisitRecordPlan {
@@ -70,7 +71,7 @@ export function planNitroThreadVisitRecord(input: {
         ]))
       : [entry];
     if (visits.length === 0) continue;
-    serverPatches.push({ environmentId: server.environmentId, visits });
+    serverPatches.push({ environmentId: server.environmentId, visits, isSeed: shouldSeed });
   }
 
   return { skipped: false, nextLocalHistory, serverPatches };
