@@ -12,7 +12,10 @@ from pathlib import Path
 module = Path(sys.argv[1])
 source = (module / "ios/T3ComposerEditorView.swift").read_text()
 source = source.replace("import ExpoModulesCore\n", "")
+# The checks paste from a clipboard of their own, never the one of whoever runs them.
+source = source.replace("UIPasteboard.general", "composerPasteboard")
 stubs = """
+let composerPasteboard = UIPasteboard.withUniqueName()
 public final class AppContext {}
 open class ExpoView: UIView {
   public required init(appContext: AppContext? = nil) { super.init(frame: .zero) }

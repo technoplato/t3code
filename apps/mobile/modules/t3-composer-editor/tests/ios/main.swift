@@ -301,19 +301,49 @@ for readOnly in [true, false] {
 }
 
 func interceptedPaste(_ items: [String]) -> String? {
-  let savedItems = UIPasteboard.general.items
-  defer { UIPasteboard.general.items = savedItems }
   let editor = ComposerTextView()
   editor.textPasteThresholdBytes = 32 * 1024
   var intercepted: String?
   editor.onPasteText = { text, _ in intercepted = text }
-  UIPasteboard.general.items = items.map { [UTType.utf8PlainText.identifier: $0] }
+  composerPasteboard.items = items.map { [UTType.utf8PlainText.identifier: $0] }
   editor.paste(nil)
   return intercepted
 }
 let halfA = String(repeating: "A", count: 20_000)
 let halfB = String(repeating: "B", count: 20_000)
 check(interceptedPaste([halfA, halfB]) == halfA + halfB, "Text items that together reach the threshold must fold")
+
+// Words copied with pictures arrive as one text item and an item for each picture.
+func pasteWordsWithPictures(_ words: [String], thresholdBytes: Int = 32 * 1024) -> (draft: String, folded: String?, pictures: Int) {
+  let editor = ComposerTextView()
+  editor.textPasteThresholdBytes = thresholdBytes
+  editor.text = "Draft: "
+  editor.selectedRange = NSRange(location: 7, length: 0)
+  var folded: String?
+  var pictures = 0
+  editor.onPasteText = { text, _ in folded = text }
+  editor.onPasteImagesPending = { pictures += max(0, $0) }
+  composerPasteboard.items =
+    words.map { [UTType.utf8PlainText.identifier: $0] }
+    + [[UTType.png.identifier: image.pngData()!], [UTType.png.identifier: image.pngData()!]]
+  editor.paste(nil)
+  return (editor.text, folded, pictures)
+}
+private let mixed = pasteWordsWithPictures(["0:10 Look at these\n0:12 two"])
+check(mixed.draft == "Draft: 0:10 Look at these\n0:12 two" && mixed.folded == nil && mixed.pictures == 2,
+      "Words copied beside pictures must be pasted with them: \(mixed)")
+private let longMixed = pasteWordsWithPictures([halfA, halfB])
+check(longMixed.folded == halfA + halfB && longMixed.draft == "Draft: " && longMixed.pictures == 2,
+      "Long words copied beside pictures must fold, and the pictures attach")
+private let picturesOnly = pasteWordsWithPictures([])
+check(picturesOnly.draft == "Draft: " && picturesOnly.folded == nil && picturesOnly.pictures == 2,
+      "Pictures alone must add no text")
+// A picture copied from a page carries its address in the same item: that is not text beside it.
+private let addressed = ComposerTextView()
+composerPasteboard.items = [[UTType.png.identifier: image.pngData()!, UTType.utf8PlainText.identifier: "https://example.com/a.png"]]
+addressed.paste(nil)
+check(addressed.text.isEmpty, "A picture's own address must not be pasted beside it")
+print("Composer words-with-pictures checks passed")
 
 // Two-frame animated GIF: a mixed paste keeps the GIF's original bytes and the still image's PNG, in order.
 private let gifBytes = Data(base64Encoded: "R0lGODlhAQABAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAQABAAAIBAABBAQAIfkEAAoAAAAsAAAAAAEAAQCBAP8AAAAAAAAAAAAACAQAAQQEADs=")!
