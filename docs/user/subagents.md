@@ -32,7 +32,7 @@ A captain is a thread that runs other threads for you. You talk to the captain, 
 
 In the sidebar, a captain's card says in its own words, in up to two lines, where the work stands, such as "Fixes pushed, waiting on CI". It keeps that up to date as things change, and stopping the captain clears it.
 
-While its threads are busy, the card also lists up to three of them, those that need you first. Click one to open it; on a phone, tap one that needs you to open it, or any other for the whole list. **N threads** opens the whole list too. The arrow beside it (`mod+alt+f`) folds the lines away, and the card stays that way until you unfold it.
+While its threads are busy, the card also lists up to three of them, those that need you first. Click one to open it; on a phone, tap one that needs you to open it, or any other for the whole list. **N threads** opens the whole list too. The arrow beside it (`mod+alt+f`) folds the lines away, and the card stays that way until you unfold it. Once only failed threads are left, the lines fold away by themselves and a warning sign stays on the card.
 
 When a thread needs something only you can give, it shows up above the message box in the captain's chat: a question with its choices, an approval, a secret or a sign-in. Your answer goes straight to the thread, so you never have to open it. A sign-in shows what to do instead, and you finish it outside T3 Code. The captain answers the questions it can settle itself. When it needs a decision of its own from you, that shows up in the same place while it keeps working. Pick an answer, or just write back: writing anything else closes its question.
 

@@ -7,7 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/captain";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useMessages } from "gt-react-native";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -27,10 +27,12 @@ interface RowTone {
   readonly time: string;
 }
 
-// The status line is 17 pt high; the slop makes each of its two buttons a 44 pt target.
-const COUNT_HIT_SLOP = { top: 14, bottom: 14, left: 12, right: 4 } as const;
-const FOLD_HIT_SLOP = { top: 14, bottom: 14, left: 4, right: 20 } as const;
-const PREVIEW_HIT_SLOP = { top: 4, bottom: 8 } as const;
+// A finger's height. `hitSlop` stops at the parent's edge, so each button is a real box this size.
+const TARGET = Platform.OS === "android" ? 48 : 44;
+const STATUS_LINE_HEIGHT = 17;
+const REACH = TARGET - STATUS_LINE_HEIGHT;
+const CONTROL = { minWidth: TARGET, minHeight: TARGET } as const;
+const CONTROL_REACHING_UP = { ...CONTROL, marginTop: -REACH, paddingTop: REACH } as const;
 
 function LineContent(props: {
   readonly line: CaptainPreviewLine;
@@ -45,7 +47,10 @@ function LineContent(props: {
       <Text className={cn("min-w-0 flex-1 text-xs", props.tone.time)} numberOfLines={1}>
         {props.line.title}
       </Text>
-      <Text className={cn("text-xs", props.selected ? props.tone.time : tone.label)}>
+      <Text
+        className={cn("shrink-0 text-xs", props.selected ? props.tone.time : tone.label)}
+        numberOfLines={1}
+      >
         {captainPreviewLineLabel(props.line, m)}
       </Text>
     </>
@@ -66,60 +71,93 @@ export function CaptainRowThreads(props: {
   readonly selected: boolean;
   /** Off while threads are being picked, so a tap anywhere picks the captain. */
   readonly interactive: boolean;
+  /** Nothing to tap stands beside the title, so the buttons may use its room. */
+  readonly reachesUp: boolean;
   readonly onToggle: () => void;
   readonly onShowAll: () => void;
   readonly onOpen: (thread: ScopedThreadRef) => void;
 }) {
   const m = useMessages();
   const { preview, tone } = props;
-  const asking = preview.lines.filter((line) => line.state === "needs-you");
-  const others = preview.lines.filter((line) => line.state !== "needs-you");
+  const shown = props.folded ? [] : preview.lines;
+  const asking = shown.filter((line) => line.state === "needs-you");
+  const others = shown.filter((line) => line.state !== "needs-you");
+  const control = props.reachesUp ? CONTROL_REACHING_UP : CONTROL;
+  const count =
+    preview.total > 0 ? (
+      <Pressable
+        className={props.status === null ? "items-start" : "items-end"}
+        style={control}
+        onPress={props.onShowAll}
+      >
+        <Text className={cn("text-xs tabular-nums", tone.text)} numberOfLines={1}>
+          {captainThreadsText(preview.total, m)}
+        </Text>
+      </Pressable>
+    ) : null;
   return (
     <View pointerEvents={props.interactive ? "auto" : "none"}>
       <View className="flex-row items-start gap-2">
-        <Text className={cn("min-w-0 flex-1 text-xs", tone.time)} numberOfLines={2}>
-          {props.status ?? ""}
-        </Text>
+        {props.status === null ? (
+          <>
+            {count}
+            <View className="flex-1" />
+          </>
+        ) : (
+          <Text className={cn("min-w-0 flex-1 text-xs", tone.time)} numberOfLines={2}>
+            {props.status}
+          </Text>
+        )}
         {props.folded && props.working > 0 ? (
           <View className="flex-row items-center gap-1">
             <SymbolView name="robot" size={12} tintColorClassName={tone.icon} />
             <Text className={cn("text-xs tabular-nums", tone.text)}>{props.working}</Text>
           </View>
         ) : null}
-        {preview.total > 0 ? (
-          <Pressable hitSlop={COUNT_HIT_SLOP} onPress={props.onShowAll}>
-            <Text className={cn("text-xs tabular-nums", tone.text)}>
-              {captainThreadsText(preview.total, m)}
-            </Text>
-          </Pressable>
-        ) : null}
-        {preview.lines.length > 0 ? (
-          <Pressable className="py-0.5" hitSlop={FOLD_HIT_SLOP} onPress={props.onToggle}>
+        {props.folded && preview.failed > 0 ? (
+          <View className="flex-row items-center gap-1">
             <SymbolView
-              name={props.folded ? "chevron.right" : "chevron.down"}
+              name="exclamationmark.triangle"
               size={12}
-              tintColorClassName={tone.icon}
+              tintColorClassName={props.selected ? tone.icon : "accent-danger-foreground"}
             />
+            <Text
+              className={cn(
+                "text-xs tabular-nums",
+                props.selected ? tone.text : "text-danger-foreground",
+              )}
+            >
+              {preview.failed}
+            </Text>
+          </View>
+        ) : null}
+        {props.status === null ? null : count}
+        {preview.lines.length > 0 ? (
+          <Pressable className="items-end" style={control} onPress={props.onToggle}>
+            <View className="py-0.5">
+              <SymbolView
+                name={props.folded ? "chevron.right" : "chevron.down"}
+                size={12}
+                tintColorClassName={tone.icon}
+              />
+            </View>
           </Pressable>
         ) : null}
       </View>
-      {props.folded
-        ? null
-        : asking.map((line) => (
-            <Pressable
-              key={scopedThreadKey(line.environmentId, line.threadId)}
-              className="min-h-[44px] flex-row items-center gap-2 android:min-h-[48px]"
-              onPress={() =>
-                props.onOpen({ environmentId: line.environmentId, threadId: line.threadId })
-              }
-            >
-              <LineContent line={line} tone={tone} selected={props.selected} />
-            </Pressable>
-          ))}
-      {!props.folded && (others.length > 0 || preview.more > 0) ? (
+      {asking.map((line) => (
         <Pressable
-          className={cn("gap-1", asking.length === 0 && "mt-1")}
-          hitSlop={PREVIEW_HIT_SLOP}
+          key={scopedThreadKey(line.environmentId, line.threadId)}
+          className="min-h-[44px] flex-row items-center gap-2 android:min-h-[48px]"
+          onPress={() =>
+            props.onOpen({ environmentId: line.environmentId, threadId: line.threadId })
+          }
+        >
+          <LineContent line={line} tone={tone} selected={props.selected} />
+        </Pressable>
+      ))}
+      {others.length > 0 || (!props.folded && preview.more > 0) ? (
+        <Pressable
+          className="min-h-[44px] justify-center gap-1 android:min-h-[48px]"
           onPress={props.onShowAll}
         >
           {others.map((line) => (

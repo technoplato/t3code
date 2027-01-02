@@ -32,7 +32,7 @@ import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
 } from "./threadRequests.ts";
-import { resolveSubagentMetadata } from "./subagentDisplay.ts";
+import { formatSubagentDisplayTitle, resolveSubagentMetadata } from "./subagentDisplay.ts";
 import { threadGroupCollapsed, toggleThreadGroupCollapse } from "./threadGroups.ts";
 import { isAnsweringChildQuestion } from "./threadShell.ts";
 import type { ThreadListStatus } from "./threadStatus.ts";
@@ -883,22 +883,36 @@ export function withCaptainRequests<
 export interface CaptainThread extends ScopedThreadRef {
   readonly title: string;
   readonly state: "working" | "waiting" | "failed" | "idle";
-  /** What it asks, whether or not the captain still has the first go at it. */
-  readonly requestKind: "approval" | "question" | "action" | null;
   /** Its own, one of a thread it runs, or a side chat, which its thread count leaves out. */
   readonly place: "own" | "nested" | "side";
 }
 
 export interface CaptainPreviewLine extends Omit<CaptainThread, "state" | "place"> {
   readonly state: "needs-you" | "working" | "waiting" | "failed";
+  /** What a thread that needs the user asks for. */
+  readonly requestKind?: "approval" | "question" | "action";
 }
 
 export interface CaptainPreview {
   readonly lines: ReadonlyArray<CaptainPreviewLine>;
   /** Threads that would have a line too, were there room. */
   readonly more: number;
-  /** All its threads, idle ones included. */
+  /** All its threads, idle ones included. Side chats are left out, so a line can stand at zero. */
   readonly total: number;
+  readonly failed: number;
+}
+
+/** Whether a captain's card has anything to fold or to open a list of. */
+export const captainHasThreads = (preview: CaptainPreview): boolean =>
+  preview.total > 0 || preview.lines.length > 0;
+
+function captainRequestKind(
+  thread: EnvironmentThreadShell,
+): NonNullable<CaptainPreviewLine["requestKind"]> {
+  const request = thread.source.pendingRuntimeRequest;
+  // A secret, a sign-in or a wait the user has to end is no question to answer.
+  if (!request || request.kind === "auth_refresh" || request.userOnly === true) return "action";
+  return request.kind === "user_input" ? "question" : "approval";
 }
 
 /**
@@ -910,25 +924,34 @@ export function captainRowPreview(
   needsYou: ReadonlyArray<EnvironmentThreadShell>,
   limit = 3,
 ): CaptainPreview {
+  // The card's count of threads that need the user reads the same list, hidden ones included.
   const waiting = threadKeys(needsYou);
-  const ranked: Record<CaptainPreviewLine["state"], CaptainPreviewLine[]> = {
-    "needs-you": [],
+  const asking = needsYou.map((thread): CaptainPreviewLine => ({
+    environmentId: thread.environmentId,
+    threadId: thread.id,
+    title: formatSubagentDisplayTitle(thread.title),
+    state: "needs-you",
+    requestKind: captainRequestKind(thread),
+  }));
+  const ranked: Record<"working" | "waiting" | "failed", CaptainPreviewLine[]> = {
     working: [],
     waiting: [],
     failed: [],
   };
   let total = 0;
-  for (const { place, state: own, ...thread } of threads) {
+  for (const { place, state, ...thread } of threads) {
     if (place !== "side") total += 1;
-    const state = waiting.has(threadKey(thread))
-      ? "needs-you"
-      : place === "own" && own !== "idle"
-        ? own
-        : null;
-    if (state !== null) ranked[state].push({ ...thread, state });
+    if (place === "own" && state !== "idle" && !waiting.has(threadKey(thread))) {
+      ranked[state].push({ ...thread, state });
+    }
   }
-  const live = [...ranked["needs-you"], ...ranked.working, ...ranked.waiting, ...ranked.failed];
-  return { lines: live.slice(0, limit), more: Math.max(0, live.length - limit), total };
+  const live = [...asking, ...ranked.working, ...ranked.waiting, ...ranked.failed];
+  return {
+    lines: live.slice(0, limit),
+    more: Math.max(0, live.length - limit),
+    total,
+    failed: ranked.failed.length,
+  };
 }
 
 export function captainPreviewLineLabel(line: CaptainPreviewLine, resolve: M): string {
@@ -962,12 +985,16 @@ export const captainThreadsText = (total: number, resolve: M): string =>
     )}`,
   );
 
+export const captainFailedText = (failed: number, resolve: M): string =>
+  resolve(msg`${{ count: failed }} failed`);
+
 /** What a screen reader says of a captain's threads, after the captain's status. */
 export function captainPreviewText(preview: CaptainPreview, folded: boolean, resolve: M): string {
   const parts = folded
     ? []
     : preview.lines.map((line) => `${line.title}: ${captainPreviewLineLabel(line, resolve)}`);
   if (!folded && preview.more > 0) parts.push(captainMoreText(preview.more, resolve));
+  if (folded && preview.failed > 0) parts.push(captainFailedText(preview.failed, resolve));
   if (preview.total > 0) parts.push(captainThreadsText(preview.total, resolve));
   return parts.join(", ");
 }
@@ -994,8 +1021,12 @@ export const toggleCaptainFold = (
 ): string[] =>
   toggleThreadGroupCollapse(toggled, captainFoldSection(preview), captainFoldId(captain));
 
-export const captainFoldText = (folded: boolean, resolve: M): string =>
-  folded ? resolve(msg("Show live threads")) : resolve(msg("Hide live threads"));
+export function captainFoldText(preview: CaptainPreview, folded: boolean, resolve: M): string {
+  if (captainFoldSection(preview) === "settled") {
+    return folded ? resolve(msg("Show failed threads")) : resolve(msg("Hide failed threads"));
+  }
+  return folded ? resolve(msg("Show live threads")) : resolve(msg("Hide live threads"));
+}
 
 /** A captain whose card has threads to fold. */
 export interface FoldableCaptain {
@@ -1023,7 +1054,14 @@ export function createFoldableCaptainAtom(input: {
       const ref = parseThreadKey(key);
       const open = get(input.threadShellAtom(ref));
       const captain = open?.captain ? open : get(input.runningCaptainAtom(ref));
-      if (captain === null) return null;
+      // Only a card lists threads, and a settled or archived captain has none.
+      if (
+        captain === null ||
+        captain.archivedAt !== null ||
+        captain.settledOverride === "settled"
+      ) {
+        return null;
+      }
       const captainRef = { environmentId: captain.environmentId, threadId: captain.id };
       const preview = captainRowPreview(
         get(input.captainThreadsAtom(captainRef)),

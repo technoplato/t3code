@@ -1,4 +1,5 @@
 import {
+  captainFailedText,
   captainFoldText,
   captainMoreText,
   captainPreviewLineLabel,
@@ -8,7 +9,7 @@ import {
 } from "@t3tools/client-runtime/state/captain";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, TriangleAlertIcon } from "lucide-react";
 import { useMessages } from "gt-react";
 import type { MouseEvent } from "react";
 
@@ -90,16 +91,33 @@ export function CaptainThreadsControl(props: {
   onToggle: () => void;
 }) {
   const messages = useMessages();
-  const foldLabel = captainFoldText(props.folded, messages);
+  const foldLabel = captainFoldText(props.preview, props.folded, messages);
   return (
     <span className="inline-flex shrink-0 items-center gap-0.5">
-      <button
-        type="button"
-        onClick={only(props.onShowAll)}
-        className={cn(BUTTON_CLASS_NAME, "text-secondary-label tabular-nums")}
-      >
-        {captainThreadsText(props.preview.total, messages)}
-      </button>
+      {props.folded && props.preview.failed > 0 ? (
+        <SharedTooltipTrigger
+          side="top"
+          label={captainFailedText(props.preview.failed, messages)}
+          render={
+            <span
+              role="img"
+              aria-label={captainFailedText(props.preview.failed, messages)}
+              className="inline-flex text-destructive"
+            />
+          }
+        >
+          <TriangleAlertIcon aria-hidden className="size-3" />
+        </SharedTooltipTrigger>
+      ) : null}
+      {props.preview.total > 0 ? (
+        <button
+          type="button"
+          onClick={only(props.onShowAll)}
+          className={cn(BUTTON_CLASS_NAME, "text-secondary-label tabular-nums")}
+        >
+          {captainThreadsText(props.preview.total, messages)}
+        </button>
+      ) : null}
       {props.preview.lines.length > 0 ? (
         <SharedTooltipTrigger
           side="top"

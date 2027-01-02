@@ -94,6 +94,7 @@ import {
   captainCounts,
   captainCountsText,
   captainFolded,
+  captainHasThreads,
   captainPreviewText,
   captainRowLine,
   captainRowPreview,
@@ -1061,7 +1062,8 @@ function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
   );
 }
 
-const NO_REQUEST_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]);
+const NO_REQUEST_THREADS: ReadonlyArray<EnvironmentThreadShell> = [];
+const NO_REQUEST_THREADS_ATOM = Atom.make(NO_REQUEST_THREADS);
 const NO_CAPTAIN_THREADS_ATOM = Atom.make<ReadonlyArray<CaptainThread>>([]);
 const NO_TOGGLED_GROUPS_ATOM = Atom.make<ReadonlySet<string>>(new Set<string>());
 const NO_CAPTAIN_WORKERS_ATOM = Atom.make<ReadonlyArray<CaptainWorker>>([]);
@@ -1253,7 +1255,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         ? environmentThreadShells.captainThreadsAtom(threadRef)
         : NO_CAPTAIN_THREADS_ATOM,
     ),
-    captainNeeds,
+    // Other rows draw no lines, so they must not speak any either.
+    isCaptainCard ? captainNeeds : NO_REQUEST_THREADS,
   );
   const captainIsFolded = captainFolded(
     threadRef,
@@ -1888,7 +1891,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "terminals":
         return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
-        return isCaptainCard && captainPreview.total > 0 ? (
+        return isCaptainCard && captainHasThreads(captainPreview) ? (
           <>
             {subagentsBadge}
             <CaptainThreadsControl

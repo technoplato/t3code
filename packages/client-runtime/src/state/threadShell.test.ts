@@ -31,6 +31,8 @@ import { filterVisibleThreadListThreads } from "./threadList.ts";
 import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
 import {
   captainFolded,
+  captainFoldText,
+  captainHasThreads,
   captainPreviewText,
   captainRowPreview,
   captainsFor,
@@ -674,7 +676,7 @@ describe("v2 thread shell lists", () => {
     expect(captainPreviewText(preview, false, mSource)).toBe(
       "nested: Has a question, working: Working, working too: Working, +1 more, 5 threads",
     );
-    expect(captainPreviewText(preview, true, mSource)).toBe("5 threads");
+    expect(captainPreviewText(preview, true, mSource)).toBe("1 failed, 5 threads");
 
     const foldable = createFoldableCaptainAtom({
       threadShellAtom: threads.threadShellAtom,
@@ -687,6 +689,18 @@ describe("v2 thread shell lists", () => {
       ref,
       preview,
     });
+
+    // A settled or archived captain has no card to fold.
+    for (const gone of [{ settledOverride: "settled" as const }, { archivedAt: v2Now }]) {
+      const quiet = createFoldableCaptainAtom({
+        threadShellAtom: () =>
+          Atom.make(presentThreadShell(environmentId, { ...captain, ...gone })),
+        runningCaptainAtom: () => Atom.make(null),
+        captainThreadsAtom: threads.captainThreadsAtom,
+        captainRequestThreadsAtom: () => Atom.make(needsYou),
+      });
+      expect(registry.get(quiet(ref))).toBeNull();
+    }
 
     // Work on a machine out of reach can be over by now.
     registry.set(connectionPhaseAtom(environmentId), "reconnecting");
@@ -702,7 +716,6 @@ describe("v2 thread shell lists", () => {
       threadId: ThreadId.make(state),
       title: state,
       state,
-      requestKind: null,
       place: "own" as const,
     });
     const busy = captainRowPreview([thread("idle"), thread("working"), thread("failed")], []);
@@ -716,6 +729,62 @@ describe("v2 thread shell lists", () => {
     expect(folded(closed)).toEqual([true, true, true]);
     expect(folded(toggleCaptainFold(closed, captain, failed))).toEqual([true, false, true]);
     expect(toggleCaptainFold(closed, captain, busy)).toEqual([]);
+
+    // A folded card still says that something failed, and its button names what it shows.
+    expect(captainPreviewText(failed, true, mSource)).toBe("1 failed, 1 thread");
+    expect(captainFoldText(failed, true, mSource)).toBe("Show failed threads");
+    expect(captainFoldText(busy, true, mSource)).toBe("Show live threads");
+  });
+
+  it("names every thread a captain's card counts as needing the user, oldest request first", () => {
+    const asks = (
+      id: string,
+      request: Partial<NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>> | null,
+    ) =>
+      presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        id: ThreadId.make(id),
+        title: id,
+        pendingRuntimeRequest: request && {
+          id: RuntimeRequestId.make(id),
+          kind: "user_input",
+          createdAt: v2Now,
+          blocking: false,
+          ...request,
+        },
+      });
+    const side = {
+      environmentId,
+      threadId: ThreadId.make("side chat"),
+      title: "side chat",
+      state: "working" as const,
+      place: "side" as const,
+    };
+
+    // Its only thread is a side chat, which its thread count leaves out.
+    const lone = captainRowPreview([side], [asks("side chat", {})]);
+    expect({ total: lone.total, lines: lone.lines.length }).toEqual({ total: 0, lines: 1 });
+    expect(captainHasThreads(lone)).toBe(true);
+    expect(
+      captainFolded({ environmentId, threadId: ThreadId.make("captain") }, lone, undefined),
+    ).toBe(false);
+    expect(captainPreviewText(lone, false, mSource)).toBe("side chat: Has a question");
+    expect(captainHasThreads(captainRowPreview([], []))).toBe(false);
+
+    // A thread the tag filter hides is not listed, yet the card counts its request.
+    const all = captainRowPreview(
+      [side],
+      [
+        asks("hidden", { kind: "command" }),
+        asks("secret", { userOnly: true }),
+        asks("sign-in", null),
+        asks("side chat", {}),
+      ],
+      4,
+    );
+    expect(captainPreviewText(all, false, mSource)).toBe(
+      "hidden: Needs approval, secret: Needs you, sign-in: Needs you, side chat: Has a question",
+    );
   });
 
   it("rolls a side chat's questions and approvals up to its parent row", () => {

@@ -184,13 +184,15 @@ export function HardwareKeyboardCommandProvider({
       }
     }
     if (pathname !== "/" || navigation.canGoBack()) commands.add("back");
-    if (canFoldCaptain) commands.add("toggleCaptainThreads");
     if (activeThreadRef !== null) {
       commands.add("files");
       commands.add("artifacts");
       commands.add("terminal");
       commands.add("review");
-      if (pathname.split("/")[4] !== "terminal") commands.add("copyThreadReference");
+      if (pathname.split("/")[4] !== "terminal") {
+        commands.add("copyThreadReference");
+        if (canFoldCaptain) commands.add("toggleCaptainThreads");
+      }
     }
     return [...commands];
   }, [

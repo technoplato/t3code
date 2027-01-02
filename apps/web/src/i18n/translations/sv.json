@@ -1074,6 +1074,8 @@
   "a70213a92747bc79": [["count"], " arbetar"],
   "5cd31e4a180d5252": [["count"], " klara"],
   "b68af0dcf56ec1c2": [["count"], " misslyckades"],
+  "21bf1058f77e28ae": "Visa misslyckade trådar",
+  "b6e3f5b68d32fa39": "Dölj misslyckade trådar",
   "6b5f4968cdc321b8": [["count"], " stoppade"],
   "b0ae5317e8dcfc58": [["count"], " inaktiva"],
   "0c09a0edd1762e4d": "Inte rapporterat",

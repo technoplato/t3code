@@ -193,12 +193,6 @@ function captainThreadState(
   return status === "failed" && thread.settledOverride !== "settled" ? "failed" : "idle";
 }
 
-function captainRequestKind(thread: OrchestrationV2ThreadShell): CaptainThread["requestKind"] {
-  const request = requestOf(thread);
-  if (request !== null) return request === "approval" ? "approval" : "question";
-  return waitsOnUser(thread) ? "action" : null;
-}
-
 /** Provider-native
     subagents ask on their parent, so they are skipped. */
 export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
@@ -1195,7 +1189,6 @@ export function createEnvironmentThreadShellAtoms(input: {
               thread,
               get(input.connectionPhaseAtom(environmentId)) === "connected",
             ),
-            requestKind: captainRequestKind(thread),
             place,
           });
         }

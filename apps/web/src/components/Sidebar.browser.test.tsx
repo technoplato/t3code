@@ -61,6 +61,7 @@ import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
+import { CaptainThreadsControl } from "./sidebar/SidebarCaptainThreads";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
 import { SidebarProvider } from "./ui/sidebar";
@@ -1837,7 +1838,6 @@ describe("sidebar captain card", () => {
       threadId: ThreadId.make(id),
       title: id,
       state,
-      requestKind: null,
       place: "own" as const,
     });
     const captainThreads = vi
@@ -1902,6 +1902,46 @@ describe("sidebar captain card", () => {
     await expect.element(screen.getByRole("button", { name: "5 threads" })).toBeVisible();
     expect(row.getBoundingClientRect().height).toBeLessThan(openHeight);
     expect(window.localStorage.getItem("t3code:sidebar:collapsed-groups")).toContain("captain:");
+  });
+});
+
+describe("sidebar captain card controls", () => {
+  const line = (state: "needs-you" | "failed") => ({
+    environmentId: EnvironmentId.make("local"),
+    threadId: ThreadId.make(state),
+    title: state,
+    state,
+  });
+  const noop = () => {};
+
+  it("folds a lone side chat's line without counting zero threads", async () => {
+    const onToggle = vi.fn();
+    await using screen = await render(
+      <CaptainThreadsControl
+        preview={{ lines: [line("needs-you")], more: 0, total: 0, failed: 0 }}
+        folded={false}
+        onShowAll={noop}
+        onToggle={onToggle}
+      />,
+    );
+    expect(screen.container.textContent).toBe("");
+    await userEvent.click(screen.getByRole("button", { name: "Hide live threads" }));
+    expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+  it("shows a failure on a folded card", async () => {
+    await using screen = await render(
+      <CaptainThreadsControl
+        preview={{ lines: [line("failed")], more: 0, total: 1, failed: 1 }}
+        folded
+        onShowAll={noop}
+        onToggle={noop}
+      />,
+    );
+    await expect.element(screen.getByRole("img", { name: "1 failed" })).toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Show failed threads" }))
+      .toBeInTheDocument();
   });
 });
 
