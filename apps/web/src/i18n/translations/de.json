@@ -14072,5 +14072,11 @@
   "d5bca7e6f5971a0d": [["count", "plural", { "=1": "Übergeben,", "other": [["count"], " übergeben,"] }]],
   "7c25781fb54f6d63": [["count", "plural", { "=1": "Zurückgenommen,", "other": [["count"], " zurückgenommen,"] }]],
   "40bd74cc95beb06e": "Der Thread konnte nicht vom Captain zurückgenommen werden",
-  "5aabe752b834d77e": "Der Thread konnte nicht an den Captain übergeben werden"
+  "5aabe752b834d77e": "Der Thread konnte nicht an den Captain übergeben werden",
+  "766a4376c8f6d7ea": "Ursprungsthread",
+  "adffb77c0f6d7c6f": "Tandem-Aufnahme",
+  "79e21a3c0cc32310": "Warum das existiert",
+  "69a38c6d69cf13ca": [["count", "plural", { "one": [["count"], " Eintrag"], "other": [["count"], " Einträge"] }]],
+  "6436e504d6b3ce7f": "Nicht committeter Durchgang",
+  "3434195c56a433ea": "Worker-Thread"
 }

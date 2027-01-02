@@ -23,7 +23,7 @@ const CliTestLayer = Layer.mergeAll(
   NodeCrypto.layer,
   NetService.layer,
   FetchHttpClient.layer,
-  VcsProcess.layer,
+  VcsProcess.layer.pipe(Layer.provide(NodeServices.layer)),
 );
 
 describe("CLI provenance & blame", () => {

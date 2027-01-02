@@ -14653,5 +14653,11 @@
   "d5bca7e6f5971a0d": [["count", "plural", { "=1": "Przekazane,", "few": ["Przekazane ", ["count"], ","], "many": ["Przekazane ", ["count"], ","], "other": ["Przekazane ", ["count"], ","] }]],
   "7c25781fb54f6d63": [["count", "plural", { "=1": "Zabrane,", "few": ["Zabrane ", ["count"], ","], "many": ["Zabrane ", ["count"], ","], "other": ["Zabrane ", ["count"], ","] }]],
   "40bd74cc95beb06e": "Nie udało się zabrać wątku kapitanowi",
-  "5aabe752b834d77e": "Nie udało się przekazać wątku kapitanowi"
+  "5aabe752b834d77e": "Nie udało się przekazać wątku kapitanowi",
+  "766a4376c8f6d7ea": "Wątek źródłowy",
+  "adffb77c0f6d7c6f": "Nagranie Tandem",
+  "79e21a3c0cc32310": "Skąd to pochodzi",
+  "69a38c6d69cf13ca": [["count", "plural", { "few": [["count"], " wpisy"], "many": [["count"], " wpisów"], "one": [["count"], " wpis"], "other": [["count"], " wpisów"] }]],
+  "6436e504d6b3ce7f": "Niezatwierdzona tura",
+  "3434195c56a433ea": "Wątek roboczy"
 }

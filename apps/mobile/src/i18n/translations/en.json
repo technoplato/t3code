@@ -8406,5 +8406,10 @@
   "883a983b7d95bde8": "Runs this thread",
   "62231e7cc643ba4d": "Start an ordinary thread",
   "b164cc32c7c39093": "Captain mode",
-  "14dc0e2fd88eb0f5": "A captain runs other threads for you and messages you only when it matters. Type /captain in a thread, or long-press one and choose Make captain."
+  "14dc0e2fd88eb0f5": "A captain runs other threads for you and messages you only when it matters. Type /captain in a thread, or long-press one and choose Make captain.",
+  "3f8212b9a2684098": "Uncommitted turn",
+  "766a4376c8f6d7ea": "Originating thread",
+  "bad1a3ceba8f76d1": "Worker thread",
+  "adffb77c0f6d7c6f": "Tandem recording",
+  "79e21a3c0cc32310": "Why this exists"
 }

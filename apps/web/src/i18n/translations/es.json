@@ -13824,5 +13824,11 @@
   "d5bca7e6f5971a0d": [["count", "plural", { "=1": "Movido,", "other": ["Movidos ", ["count"], ","] }]],
   "7c25781fb54f6d63": [["count", "plural", { "=1": "Quitado,", "other": ["Quitados ", ["count"], ","] }]],
   "40bd74cc95beb06e": "No se pudo quitar el hilo del capitán",
-  "5aabe752b834d77e": "No se pudo mover el hilo al capitán"
+  "5aabe752b834d77e": "No se pudo mover el hilo al capitán",
+  "766a4376c8f6d7ea": "Hilo de origen",
+  "adffb77c0f6d7c6f": "Grabación de Tandem",
+  "79e21a3c0cc32310": "Por qué existe esto",
+  "69a38c6d69cf13ca": [["count", "plural", { "one": [["count"], " registro"], "other": [["count"], " registros"] }]],
+  "6436e504d6b3ce7f": "Turno sin confirmar",
+  "3434195c56a433ea": "Hilo trabajador"
 }

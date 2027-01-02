@@ -63,6 +63,44 @@ export function normalizeRepoRelativePath(value: string): string {
   return normalized;
 }
 
+function parseDiffGitHeaderPaths(headerLine: string): {
+  readonly oldPath: string | null;
+  readonly newPath: string | null;
+} {
+  const rest = headerLine.slice("diff --git ".length).trim();
+  const tokens: string[] = [];
+  let index = 0;
+  while (index < rest.length && tokens.length < 2) {
+    while (index < rest.length && rest[index] === " ") index += 1;
+    if (index >= rest.length) break;
+    if (rest[index] === '"') {
+      let end = index + 1;
+      while (end < rest.length) {
+        if (rest[end] === "\\" && end + 1 < rest.length) {
+          end += 2;
+          continue;
+        }
+        if (rest[end] === '"') {
+          end += 1;
+          break;
+        }
+        end += 1;
+      }
+      tokens.push(rest.slice(index, end));
+      index = end;
+    } else {
+      const nextSpace = rest.indexOf(" ", index);
+      const end = nextSpace === -1 ? rest.length : nextSpace;
+      tokens.push(rest.slice(index, end));
+      index = end;
+    }
+  }
+  return {
+    oldPath: tokens[0] === undefined ? null : stripDiffPrefix(tokens[0], "a/"),
+    newPath: tokens[1] === undefined ? null : stripDiffPrefix(tokens[1], "b/"),
+  };
+}
+
 /**
  * Parses `git diff --unified=0` / `git diff-tree -p --unified=0` output into
  * merged, sorted Agent-Trace-compatible `{ path, startLine, endLine }` spans.
@@ -101,8 +139,9 @@ export function parseUnifiedZeroDiffSpans(diffOutput: string): ReadonlyArray<Spa
   for (const line of lines) {
     if (line.startsWith("diff --git ")) {
       finalizeCurrentFile();
-      currentOldPath = null;
-      currentNewPath = null;
+      const parsedHeader = parseDiffGitHeaderPaths(line);
+      currentOldPath = parsedHeader.oldPath;
+      currentNewPath = parsedHeader.newPath;
       currentSectionSawSpan = false;
       currentSectionHasHeader = true;
       continue;
