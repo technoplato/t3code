@@ -200,4 +200,59 @@ describe("observeClientView", () => {
       items: [{ id: "message-1", from: 0, to: 1 }],
     });
   });
+
+  it("reports visible alongside focused across blur (split-screen) and visibilitychange", () => {
+    const windowEvents = new EventTarget();
+    const documentEvents = new EventTarget();
+    let focused = true;
+    let visibilityState: "visible" | "hidden" = "visible";
+    const changes: Array<{ readonly immediate: boolean }> = [];
+    const docStub = {
+      addEventListener: documentEvents.addEventListener.bind(documentEvents),
+      removeEventListener: documentEvents.removeEventListener.bind(documentEvents),
+      hasFocus: () => focused,
+      get visibilityState() {
+        return visibilityState;
+      },
+      getSelection: () => ({ isCollapsed: true }),
+    };
+    const timers: Array<() => void> = [];
+    vi.stubGlobal("document", docStub);
+    vi.stubGlobal("window", {
+      document: docStub,
+      addEventListener: windowEvents.addEventListener.bind(windowEvents),
+      removeEventListener: windowEvents.removeEventListener.bind(windowEvents),
+      setTimeout: (run: () => void) => timers.push(run),
+      clearTimeout: () => undefined,
+      sessionStorage: { getItem: () => "win-vis", setItem: () => undefined },
+    });
+    const stop = observeClientView({
+      nowMs: () => 1_000,
+      onChange: (change) => changes.push(change),
+    });
+    try {
+      const { scrollNode } = fakeTimeline([{ id: "message-1", top: 100, bottom: 300 }]);
+      const stopViewing = viewThread({ environmentId: OWNER, threadId: THREAD }, () => scrollNode);
+      for (const run of timers.splice(0)) run();
+      expect(clientViewFor(OWNER)).toMatchObject({ focused: true, visible: true });
+      expect(changes.at(-1)).toEqual({ immediate: true });
+
+      // Blur while still visible (Mac split-screen beside Tandem) flushes immediately.
+      focused = false;
+      windowEvents.dispatchEvent(new Event("blur"));
+      expect(clientViewFor(OWNER)).toMatchObject({ focused: false, visible: true });
+      expect(changes.at(-1)).toEqual({ immediate: true });
+
+      // Hiding the window/tab updates visible=false immediately.
+      visibilityState = "hidden";
+      documentEvents.dispatchEvent(new Event("visibilitychange"));
+      expect(clientViewFor(OWNER)).toMatchObject({ focused: false, visible: false });
+      expect(changes.at(-1)).toEqual({ immediate: true });
+
+      stopViewing();
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+    }
+  });
 });

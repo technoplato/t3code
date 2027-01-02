@@ -1,5 +1,6 @@
 import type { AuthClientMetadata } from "@t3tools/contracts/auth";
 import { CLIENT_VIEW_MAX_SELECTION_LENGTH, type ClientKind } from "@t3tools/contracts/background";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2ThreadShell,
@@ -114,7 +115,11 @@ export interface ClientViewThreadData {
     | "latestRunStartedAt"
     | "pendingRuntimeRequest"
   >;
-  readonly project: { readonly title: string; readonly workspaceRoot: string } | null;
+  readonly project: {
+    readonly id?: ProjectId | undefined;
+    readonly title: string;
+    readonly workspaceRoot: string;
+  } | null;
   /** Both maps are keyed by the id a client reported and hold only this thread's records. */
   readonly messages: ReadonlyMap<string, ViewMessage>;
   readonly turnItems: ReadonlyMap<string, OrchestrationV2TurnItem>;

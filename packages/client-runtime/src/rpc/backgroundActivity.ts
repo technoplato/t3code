@@ -4,6 +4,7 @@ import type {
   ClientActivityReportInput,
   ClientActivityVoiceInput,
 } from "@t3tools/contracts/background";
+import type { ClientViewActivityController, ClientViewOverlays } from "../clientView.ts";
 import type { ConnectionTarget } from "../connection/model.ts";
 import { setBackgroundUse } from "../connection/backgroundUse.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -11,6 +12,7 @@ import type { VoiceInputPhase } from "../voice-input/controller.ts";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -38,9 +40,10 @@ const REPORT_TIMEOUT_MS = 15_000;
 const RETRY_DELAY_MS = 2_000;
 // Matches server MAX_LEASE_TTL_MS (120s), leaving 45s headroom over REPORT_INTERVAL_MS.
 const LEASE_TTL_MS = 120_000;
-// Unchanged re-sends within 15s skip. Worst-case renewal + retry dispatch (15s skip + 75s cadence
-// + 2s lookup + 15s RPC timeout + 2s retry delay + 2s retry lookup = 111s < 120s) fits the lease.
-const UNCHANGED_SKIP_WINDOW_NANOS = 15_000_000_000n;
+// Unchanged re-sends within the skip window are skipped. Cap at 15s (the default 75s/120s
+// worst-case budget: 15s skip + 75s cadence + 2s lookup + 15s RPC timeout + 2s retry + 2s lookup
+// = 111s < 120s) and scale down for shorter leases (e.g. mobile 25s/45s -> ~6.67s).
+const MAX_UNCHANGED_SKIP_WINDOW_MS = 15_000;
 const BASELINE_SCOPES: ReadonlyArray<BackgroundScope> = [{ type: "provider-status" }];
 
 interface ReportStateKey {
@@ -82,6 +85,7 @@ function reportFingerprint(report: ClientActivityReportInput): string {
     report.recentlyInteracted,
     report.appState,
     report.scopes,
+    report.view ?? null,
     report.voiceInput ?? null,
   ]);
 }
@@ -221,7 +225,21 @@ export function makeBackgroundActivity<R>(options: {
   readonly appState: AppStateSource;
   readonly identity?: (target: ConnectionTarget | undefined) => ClientActivityIdentity;
   readonly voiceInput?: VoiceInputActivitySource;
+  readonly clientView?: ClientViewActivityController;
+  readonly clientViewWindowId?: string | (() => string);
+  readonly clientViewOverlays?: ClientViewOverlays;
+  readonly reportIntervalMs?: number;
+  readonly leaseTtlMs?: number;
 }) {
+  const reportIntervalMs = options.reportIntervalMs ?? REPORT_INTERVAL_MS;
+  const leaseTtlMs = options.leaseTtlMs ?? LEASE_TTL_MS;
+  const unchangedSkipWindowNanos =
+    BigInt(
+      Math.max(
+        0,
+        Math.min(MAX_UNCHANGED_SKIP_WINDOW_MS, Math.floor((leaseTtlMs - reportIntervalMs) / 3)),
+      ),
+    ) * 1_000_000n;
   interface RetainedScope {
     readonly environmentId: EnvironmentId;
     readonly scope: BackgroundScope;
@@ -297,8 +315,11 @@ export function makeBackgroundActivity<R>(options: {
   const layerReporter = Layer.effectDiscard(
     Effect.gen(function* () {
       const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      const clock = yield* Clock.Clock;
       const layerScope = yield* Effect.scope;
+      const runSyncInScope = Effect.runSyncWith(yield* Effect.context<never>());
       const getClientId = yield* Effect.cached(options.clientId);
+      yield* getClientId;
       const reportRequests = yield* Queue.sliding<void>(1);
       const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
       // Android pauses JS timers in the background, so a debounced report would wait for the
@@ -557,7 +578,9 @@ export function makeBackgroundActivity<R>(options: {
             const attemptLifecycleVersion = lifecycleVersion;
             const attemptReassertEpoch = reassertEpochByEnvironment.get(environmentId) ?? 0;
             const currentAppState = appState;
+            const active = currentAppState === "active";
             const foreground = isForeground(currentAppState);
+            const view = options.clientView?.viewFor(environmentId);
             const voiceInput = readActiveVoiceInput();
             const voiceActive = voiceInput !== undefined;
             if (attemptIsRetry && !foreground && !voiceActive) {
@@ -571,13 +594,14 @@ export function makeBackgroundActivity<R>(options: {
               clientId,
               clientKind: options.clientKind,
               visible: foreground,
-              focused: foreground,
+              focused: active,
               recentlyInteracted: foreground,
               appState: normalizeAppState(currentAppState),
               scopes: [...BASELINE_SCOPES, ...retainedScopes(environmentId)],
-              ttlMs: LEASE_TTL_MS,
+              ttlMs: leaseTtlMs,
               observedAt: DateTime.makeUnsafe(observedAtMs),
               ...(identity === undefined ? {} : { identity }),
+              ...(view === undefined ? {} : { view }),
               ...(voiceInput === undefined ? {} : { voiceInput }),
             };
             const fingerprint = reportFingerprint(payload);
@@ -595,7 +619,7 @@ export function makeBackgroundActivity<R>(options: {
               !voiceActive &&
               (!foreground ||
                 (observedAtNanos >= previous.sentAtNanos &&
-                  observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS))
+                  observedAtNanos - previous.sentAtNanos < unchangedSkipWindowNanos))
             ) {
               return;
             }
@@ -713,15 +737,66 @@ export function makeBackgroundActivity<R>(options: {
       yield* Effect.acquireRelease(
         Effect.sync(() => {
           const removeScopeListener = onRetainedScopesChange(scheduleCurrentStateReport);
-          const removeAppStateListener = options.appState.onChange((nextState) => {
-            const changed = isForeground(appState) !== isForeground(nextState);
-            appState = nextState;
-            if (!changed) return;
-            lifecycleVersion += 1;
-            if (!isForeground(nextState) && !isVoiceInputActive()) {
-              cancelAllPendingRetries();
+          const removeViewListener = options.clientView?.onChange((change) => {
+            if (change.immediate) {
+              requestImmediateReport();
+            } else {
+              scheduleCurrentStateReport();
             }
-            scheduleCurrentStateReport();
+          });
+          const detachClientView = options.clientView?.attach({
+            ...(options.clientViewWindowId === undefined
+              ? {}
+              : { windowId: options.clientViewWindowId }),
+            nowMs: () => clock.currentTimeMillisUnsafe(),
+            setTimer: (run, delayMs) => {
+              let cancelled = false;
+              const wait = Effect.sleep(Duration.millis(Math.max(1, delayMs)));
+              const timerFiber = runSyncInScope(
+                wait.pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      if (!cancelled) run();
+                    }),
+                  ),
+                  Effect.ignoreCause,
+                  Effect.forkIn(layerScope, { startImmediately: true }),
+                ),
+              );
+              return () => {
+                cancelled = true;
+                timerFiber.interruptUnsafe();
+              };
+            },
+            readFocused: () => appState === "active",
+            readVisible: () => isForeground(appState),
+            ...(options.clientViewOverlays === undefined
+              ? {}
+              : { overlays: options.clientViewOverlays }),
+          });
+          const removeAppStateListener = options.appState.onChange((nextState) => {
+            const previousNormalized = normalizeAppState(appState);
+            const nextNormalized = normalizeAppState(nextState);
+            if (previousNormalized === nextNormalized) return;
+            const foregroundChanged =
+              isForeground(previousNormalized) !== isForeground(nextNormalized);
+            appState = nextNormalized;
+            if (foregroundChanged) {
+              lifecycleVersion += 1;
+              if (!isForeground(nextNormalized) && !isVoiceInputActive()) {
+                cancelAllPendingRetries();
+              }
+            }
+            options.clientView?.refresh();
+            if (
+              nextNormalized === "background" ||
+              nextNormalized === "inactive" ||
+              nextNormalized === "active"
+            ) {
+              requestImmediateReport();
+            } else {
+              scheduleCurrentStateReport();
+            }
           });
           const removeVoiceListener = options.voiceInput?.onChange(() => {
             const nextFingerprint = voiceInputActivityFingerprint(options.voiceInput?.current());
@@ -740,6 +815,8 @@ export function makeBackgroundActivity<R>(options: {
               setBackgroundUse("voice-input", []);
             }
             removeScopeListener();
+            detachClientView?.();
+            removeViewListener?.();
             removeAppStateListener();
             removeVoiceListener?.();
           };
@@ -768,7 +845,7 @@ export function makeBackgroundActivity<R>(options: {
       );
       yield* Effect.sync(() => {
         if (isForeground(appState)) requestReport();
-      }).pipe(Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)), Effect.forkScoped);
+      }).pipe(Effect.repeat(Schedule.spaced(`${reportIntervalMs} millis`)), Effect.forkScoped);
       if (options.voiceInput !== undefined) {
         yield* Effect.sync(() => {
           if (isVoiceInputActive()) requestImmediateReport();

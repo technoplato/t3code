@@ -10,6 +10,8 @@ export interface TrackedClientView {
   readonly clientKind: ClientKind;
   readonly identity?: ClientActivityIdentity | undefined;
   readonly view: ClientView;
+  /** Whether the window/app is visible on screen (including unfocused split-screen beside another app). */
+  readonly visible: boolean;
   /** The gesture on this server's clock: when the report arrived, less the age the client gave. */
   readonly rankedGestureAtMs: number;
   readonly updatedAtMs: number;
@@ -36,6 +38,7 @@ export function upsertClientView(
   registry: ClientViewRegistry,
   report: Connection &
     Pick<TrackedClientView, "clientId" | "clientKind" | "identity" | "view"> & {
+      readonly visible?: boolean | undefined;
       /** The client's clock when it sent the report, the same clock its gesture time is on. */
       readonly observedAtMs: number;
       readonly ttlMs: number;
@@ -68,6 +71,7 @@ export function upsertClientView(
     existing !== undefined && existing.view.lastGestureAtMs === report.view.lastGestureAtMs
       ? existing.rankedGestureAtMs
       : nowMs - Math.max(0, report.observedAtMs - report.view.lastGestureAtMs);
+  const visible = (report.view.visible ?? report.visible ?? true) || report.view.focused;
 
   next.set(key, {
     sessionId: report.sessionId,
@@ -76,10 +80,31 @@ export function upsertClientView(
     clientKind: report.clientKind,
     ...(report.identity === undefined ? {} : { identity: report.identity }),
     view: report.view,
+    visible,
     rankedGestureAtMs,
     updatedAtMs: nowMs,
     expiresAtMs: nowMs + report.ttlMs,
   });
+  return next;
+}
+
+/** Drops expired views; returns the input registry unchanged when every entry is still live. */
+export function pruneExpiredClientViews(
+  registry: ClientViewRegistry,
+  nowMs: number,
+): ClientViewRegistry {
+  let hasExpired = false;
+  for (const entry of registry.values()) {
+    if (!isLive(entry, nowMs)) {
+      hasExpired = true;
+      break;
+    }
+  }
+  if (!hasExpired) return registry;
+  const next = new Map<string, TrackedClientView>();
+  for (const [key, entry] of registry) {
+    if (isLive(entry, nowMs)) next.set(key, entry);
+  }
   return next;
 }
 
@@ -95,13 +120,32 @@ export function removeRpcClientViews(
   return next.size === registry.size ? registry : next;
 }
 
-/** Focus first, then the latest gesture, then `seq`. Nothing a server observes moves a rank. */
+/** Focus first, then visible, then the latest server-clock gesture, then `seq`. */
 function outranks(candidate: TrackedClientView, current: TrackedClientView): boolean {
   if (candidate.view.focused !== current.view.focused) return candidate.view.focused;
+  if (candidate.visible !== current.visible) return candidate.visible;
   if (candidate.rankedGestureAtMs !== current.rankedGestureAtMs) {
     return candidate.rankedGestureAtMs > current.rankedGestureAtMs;
   }
   return candidate.view.seq > current.view.seq;
+}
+
+export function rankedClientViews(
+  registry: ClientViewRegistry,
+  nowMs: number,
+  limit?: number,
+): Array<TrackedClientView> {
+  const live: Array<TrackedClientView> = [];
+  for (const entry of registry.values()) {
+    if (isLive(entry, nowMs)) live.push(entry);
+  }
+  live.sort((left, right) => {
+    if (outranks(left, right)) return -1;
+    if (outranks(right, left)) return 1;
+    if (left.updatedAtMs !== right.updatedAtMs) return right.updatedAtMs - left.updatedAtMs;
+    return left.view.windowId.localeCompare(right.view.windowId);
+  });
+  return limit === undefined ? live : live.slice(0, limit);
 }
 
 export function winningClientView(

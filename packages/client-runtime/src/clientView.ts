@@ -104,6 +104,41 @@ export function clientViewConnection(
   }
 }
 
+export interface ClientViewChange {
+  /** True when the viewed thread, focus, or visibility changed (bypass activity debounce). */
+  readonly immediate: boolean;
+}
+
+export interface ClientViewOverlays {
+  /** Whether a sheet or modal is on top, over the screen it was opened from. */
+  readonly covered: () => boolean;
+  /** Calls `listener` after each navigation change. Returns the stop. */
+  readonly onChange: (listener: () => void) => () => void;
+}
+
+interface ClientViewAttachOptions {
+  readonly windowId?: string | (() => string);
+  readonly nowMs: () => number;
+  readonly setTimer: (run: () => void, delayMs: number) => () => void;
+  readonly readFocused: () => boolean;
+  readonly readVisible?: () => boolean;
+  readonly overlays?: ClientViewOverlays;
+}
+
+export interface ClientViewActivityController {
+  readonly viewThread: (
+    target: ClientViewTarget,
+    readContent?: () => ClientViewContent,
+    overlays?: ClientViewOverlays,
+  ) => () => void;
+  readonly recordGesture: () => void;
+  readonly touch: () => void;
+  readonly refresh: () => void;
+  readonly viewFor: (environmentId: EnvironmentId) => ClientView | undefined;
+  readonly onChange: (listener: (change: ClientViewChange) => void) => () => void;
+  readonly attach: (options: ClientViewAttachOptions) => () => void;
+}
+
 export interface ClientViewTracker {
   /** The thread this window shows, or null when it shows none. Reported at once. */
   readonly setThread: (target: ClientViewTarget | null) => void;
@@ -111,7 +146,7 @@ export interface ClientViewTracker {
   readonly touch: () => void;
   /** The user acted. Rendering and streaming must never call this. Does not re-read the screen. */
   readonly recordGesture: () => void;
-  /** Focus changed; reported at once. */
+  /** Focus or visibility changed; flushed synchronously so backgrounding never loses it. */
   readonly refresh: () => void;
   /** The view as last reported. Only the thread's own environment gets items and selection. */
   readonly viewFor: (environmentId: EnvironmentId) => ClientView | undefined;
@@ -121,6 +156,7 @@ export interface ClientViewTracker {
 interface SentView {
   readonly target: ClientViewTarget;
   readonly focused: boolean;
+  readonly visible?: boolean | undefined;
   readonly items: ReadonlyArray<ClientViewItem>;
   readonly selection?: ClientViewSelection | undefined;
 }
@@ -135,7 +171,8 @@ export function makeClientViewTracker(options: {
   readonly setTimer: (run: () => void, delayMs: number) => () => void;
   readonly readContent: () => ClientViewContent;
   readonly readFocused: () => boolean;
-  readonly onChange: () => void;
+  readonly readVisible?: () => boolean;
+  readonly onChange: (change: ClientViewChange) => void;
 }): ClientViewTracker {
   let target: ClientViewTarget | null = null;
   let lastGestureAtMs = options.nowMs();
@@ -162,7 +199,15 @@ export function makeClientViewTracker(options: {
     // An earlier flush already pending sends this change too.
     if (timer !== null && timer.dueAtMs <= dueAtMs) return;
     timer?.cancel();
-    timer = { dueAtMs, cancel: options.setTimer(flush, delayMs) };
+    let fired = false;
+    const run = () => {
+      fired = true;
+      flush();
+    };
+    const cancel = options.setTimer(run, delayMs);
+    if (!fired) {
+      timer = { dueAtMs, cancel };
+    }
   };
 
   function flush(): void {
@@ -176,12 +221,14 @@ export function makeClientViewTracker(options: {
     const nowMs = options.nowMs();
     if (target !== null && stale) content = options.readContent();
     stale = target === null || lookAgain;
+    const visible = options.readVisible?.();
     const view: SentView | null =
       target === null
         ? null
         : {
             target,
             focused: options.readFocused(),
+            ...(visible === undefined ? {} : { visible }),
             items: content.items.slice(0, CLIENT_VIEW_MAX_ITEMS),
             ...(content.selection === undefined ? {} : { selection: content.selection }),
           };
@@ -190,10 +237,19 @@ export function makeClientViewTracker(options: {
       if (view === null || lastGestureAtMs === sent.gestureAtMs) return;
       const waitMs = sent.atMs + CLIENT_VIEW_GESTURE_REPORT_INTERVAL_MS - nowMs;
       if (waitMs > 0) return arm(waitMs);
+      seq += 1;
+      sent = { signature, gestureAtMs: lastGestureAtMs, atMs: nowMs, view };
+      options.onChange({ immediate: false });
+      return;
     }
+    const stateChanged =
+      sent.view?.target.environmentId !== view?.target.environmentId ||
+      sent.view?.target.threadId !== view?.target.threadId ||
+      sent.view?.focused !== view?.focused ||
+      sent.view?.visible !== view?.visible;
     seq += 1;
     sent = { signature, gestureAtMs: lastGestureAtMs, atMs: nowMs, view };
-    options.onChange();
+    options.onChange({ immediate: stateChanged });
   }
 
   return {
@@ -216,7 +272,11 @@ export function makeClientViewTracker(options: {
     },
     refresh: () => {
       stale = true;
-      if (target !== null) arm(0);
+      if (target !== null || timer !== null) {
+        timer?.cancel();
+        timer = null;
+        flush();
+      }
     },
     viewFor: (environmentId) => {
       const { view } = sent;
@@ -225,6 +285,7 @@ export function makeClientViewTracker(options: {
         windowId: options.windowId(),
         seq,
         focused: view.focused,
+        ...(view.visible === undefined ? {} : { visible: view.visible }),
         lastGestureAtMs: sent.gestureAtMs,
         environmentId: view.target.environmentId,
         threadId: view.target.threadId,
@@ -239,6 +300,126 @@ export function makeClientViewTracker(options: {
     dispose: () => {
       timer?.cancel();
       timer = null;
+    },
+  };
+}
+
+interface ViewedThreadEntry {
+  readonly target: ClientViewTarget;
+  readonly readContent: () => ClientViewContent;
+}
+
+const EMPTY_VIEW_CONTENT: ClientViewContent = { items: [] };
+
+/**
+ * Shared client-view controller bridging UI thread screens to a background-activity reporter.
+ * Holds the active thread across attach/detach cycles and keeps a thread in view while a sheet
+ * covers it.
+ */
+export function createClientViewController(options?: {
+  readonly windowId?: () => string;
+}): ClientViewActivityController {
+  let viewed: ViewedThreadEntry | null = null;
+  let active: ClientViewTracker | null = null;
+  let attachedOverlays: ClientViewOverlays | null = null;
+  let stopOverlayWatch: (() => void) | null = null;
+  let defaultWindowId: string | null = null;
+  const listeners = new Set<(change: ClientViewChange) => void>();
+
+  const resolveDefaultWindowId = () => {
+    if (defaultWindowId === null) {
+      defaultWindowId = options?.windowId?.() ?? "window-default";
+    }
+    return defaultWindowId;
+  };
+
+  const clearOverlayWatch = () => {
+    stopOverlayWatch?.();
+    stopOverlayWatch = null;
+  };
+
+  const notify = (change: ClientViewChange) => {
+    for (const listener of listeners) {
+      try {
+        listener(change);
+      } catch {}
+    }
+  };
+
+  return {
+    viewThread: (target, readContent = () => EMPTY_VIEW_CONTENT, callOverlays) => {
+      clearOverlayWatch();
+      const entry: ViewedThreadEntry = { target, readContent };
+      viewed = entry;
+      active?.setThread(target);
+      const leave = () => {
+        viewed = null;
+        active?.setThread(null);
+      };
+      return () => {
+        // Another screen may already have taken over.
+        if (viewed !== entry) return;
+        const effectiveOverlays = callOverlays ?? attachedOverlays;
+        if (!effectiveOverlays?.covered()) return leave();
+        // A sheet over the thread takes its screen's focus, yet the user has not left the thread.
+        // It stays in view until navigation ends with neither a sheet on top nor this screen back.
+        const stop = effectiveOverlays.onChange(() => {
+          if (viewed === entry && effectiveOverlays.covered()) return;
+          if (stopOverlayWatch === stop) stopOverlayWatch = null;
+          stop();
+          if (viewed === entry) leave();
+        });
+        stopOverlayWatch = stop;
+      };
+    },
+    recordGesture: () => {
+      active?.recordGesture();
+      active?.touch();
+    },
+    touch: () => {
+      active?.touch();
+    },
+    refresh: () => {
+      active?.refresh();
+    },
+    viewFor: (environmentId) => active?.viewFor(environmentId),
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    attach: (attachOptions) => {
+      // Resolve function generators once per attach so every report from one window shares one id.
+      const resolvedWindowId =
+        typeof attachOptions.windowId === "function"
+          ? attachOptions.windowId()
+          : attachOptions.windowId !== undefined
+            ? attachOptions.windowId
+            : resolveDefaultWindowId();
+      const windowId = () => resolvedWindowId;
+      const tracker = makeClientViewTracker({
+        windowId,
+        nowMs: attachOptions.nowMs,
+        setTimer: attachOptions.setTimer,
+        readContent: () => viewed?.readContent() ?? EMPTY_VIEW_CONTENT,
+        readFocused: attachOptions.readFocused,
+        ...(attachOptions.readVisible === undefined
+          ? {}
+          : { readVisible: attachOptions.readVisible }),
+        onChange: notify,
+      });
+      active?.dispose();
+      active = tracker;
+      attachedOverlays = attachOptions.overlays ?? null;
+      tracker.setThread(viewed?.target ?? null);
+      return () => {
+        tracker.dispose();
+        if (active !== tracker) return;
+        clearOverlayWatch();
+        active = null;
+        attachedOverlays = null;
+      };
     },
   };
 }

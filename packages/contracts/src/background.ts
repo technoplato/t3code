@@ -3,7 +3,9 @@ import * as Schema from "effect/Schema";
 import {
   AuthSessionId,
   EnvironmentId,
+  IsoDateTime,
   NonNegativeInt,
+  ProjectId,
   RpcClientId,
   ThreadId,
   TrimmedNonEmptyString,
@@ -95,6 +97,8 @@ export const ClientView = Schema.Struct({
   /** Rises with each change in one window, so a server can drop a report that arrives late. */
   seq: NonNegativeInt,
   focused: Schema.Boolean,
+  /** Whether the window/app is visible on screen even when another app holds focus. */
+  visible: Schema.optionalKey(Schema.Boolean),
   /** The user's last pointer, wheel, key, touch or selection input; rendering never moves it. */
   lastGestureAtMs: Schema.Number.check(Schema.isFinite()),
   environmentId: EnvironmentId,
@@ -170,6 +174,73 @@ export const ActiveDictationSnapshot = Schema.Struct({
   devices: Schema.Record(Schema.String, ActiveDictationDeviceEntry),
 });
 export type ActiveDictationSnapshot = typeof ActiveDictationSnapshot.Type;
+
+export const FOCUSED_THREAD_SCHEMA_VERSION = 1;
+export const FOCUSED_THREAD_STALE_AFTER_SECONDS = 150;
+export const FOCUSED_THREAD_MAX_RECENT = 8;
+
+export const FocusedThreadSurface = Schema.Literals(["mobile", "web", "desktop"]);
+export type FocusedThreadSurface = typeof FocusedThreadSurface.Type;
+
+export const FocusedThreadCaptainKind = Schema.Literals(["chief", "project"]);
+export type FocusedThreadCaptainKind = typeof FocusedThreadCaptainKind.Type;
+
+export const FocusedThreadDevice = Schema.Struct({
+  clientId: Schema.String,
+  deviceName: Schema.NullOr(Schema.String),
+  formFactor: Schema.NullOr(Schema.String),
+  os: Schema.NullOr(Schema.String),
+});
+export type FocusedThreadDevice = typeof FocusedThreadDevice.Type;
+
+export const FocusedThreadEntry = Schema.Struct({
+  windowId: Schema.String,
+  focusedThreadId: ThreadId,
+  threadUri: Schema.String,
+  projectId: Schema.NullOr(ProjectId),
+  projectTitle: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  captain: Schema.Boolean,
+  captainKind: Schema.NullOr(FocusedThreadCaptainKind),
+  parentCaptainThreadId: Schema.NullOr(ThreadId),
+  parentCaptainTitle: Schema.NullOr(Schema.String),
+  parentCaptainKind: Schema.NullOr(FocusedThreadCaptainKind),
+  surface: FocusedThreadSurface,
+  appActive: Schema.Boolean,
+  visible: Schema.Boolean,
+  lastActiveAt: IsoDateTime,
+  leaseExpiresAt: IsoDateTime,
+  device: FocusedThreadDevice,
+});
+export type FocusedThreadEntry = typeof FocusedThreadEntry.Type;
+
+export const FocusedThreadSnapshot = Schema.Struct({
+  schemaVersion: Schema.Literal(FOCUSED_THREAD_SCHEMA_VERSION),
+  updatedAt: IsoDateTime,
+  staleAfterSeconds: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
+  serverPid: Schema.Number.check(Schema.isInt()),
+  environmentId: Schema.NullOr(EnvironmentId),
+  focusedThreadId: Schema.NullOr(ThreadId),
+  threadUri: Schema.NullOr(Schema.String),
+  projectId: Schema.NullOr(ProjectId),
+  projectTitle: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  captain: Schema.Boolean,
+  captainKind: Schema.NullOr(FocusedThreadCaptainKind),
+  parentCaptainThreadId: Schema.NullOr(ThreadId),
+  parentCaptainTitle: Schema.NullOr(Schema.String),
+  parentCaptainKind: Schema.NullOr(FocusedThreadCaptainKind),
+  surface: Schema.NullOr(FocusedThreadSurface),
+  appActive: Schema.Boolean,
+  visible: Schema.Boolean,
+  lastActiveAt: Schema.NullOr(IsoDateTime),
+  leaseExpiresAt: Schema.NullOr(IsoDateTime),
+  device: Schema.NullOr(FocusedThreadDevice),
+  recentFocused: Schema.Array(FocusedThreadEntry).check(
+    Schema.isMaxLength(FOCUSED_THREAD_MAX_RECENT),
+  ),
+});
+export type FocusedThreadSnapshot = typeof FocusedThreadSnapshot.Type;
 
 export const ClientActivityReportInput = Schema.Struct({
   environmentId: Schema.optionalKey(EnvironmentId),

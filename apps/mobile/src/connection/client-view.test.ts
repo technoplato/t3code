@@ -17,6 +17,7 @@ function setup() {
   vi.useFakeTimers();
   let nowMs = 1_000;
   let focused = true;
+  let visible = true;
   let changes = 0;
   let covered = false;
   const navigationListeners = new Set<() => void>();
@@ -24,6 +25,7 @@ function setup() {
     windowId: "launch-1",
     nowMs: () => nowMs,
     readFocused: () => focused,
+    readVisible: () => visible,
     onChange: () => {
       changes += 1;
     },
@@ -48,8 +50,14 @@ function setup() {
       nowMs += ms;
       vi.advanceTimersByTime(ms);
     },
+    inactive: () => {
+      focused = false;
+      visible = true;
+      tracking.refresh();
+    },
     background: () => {
       focused = false;
+      visible = false;
       tracking.refresh();
     },
     [Symbol.dispose]: () => {
@@ -95,9 +103,12 @@ describe("mobile client view", () => {
     app.advance(750);
     expect(clientViewFor(OWNER)?.lastGestureAtMs).toBe(touchedAtMs);
 
+    app.inactive();
+    expect(clientViewFor(OWNER)).toMatchObject({ focused: false, visible: true });
+
     app.background();
     app.advance(0);
-    expect(clientViewFor(OWNER)?.focused).toBe(false);
+    expect(clientViewFor(OWNER)).toMatchObject({ focused: false, visible: false });
 
     stopViewing();
     app.advance(0);

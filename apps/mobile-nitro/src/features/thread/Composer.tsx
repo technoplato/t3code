@@ -117,6 +117,7 @@ import {
   useDraftImportsPending,
 } from "../../state/composerAttachments.ts";
 import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
+import { recordNitroClientViewGesture } from "../../connection/backgroundActivity.ts";
 import {
   clearComposerDraft,
   composerDraftContext,
@@ -1157,6 +1158,7 @@ export const Composer = memo(function Composer(props: {
   });
   const showingAudioHint = useRef(false);
   const startVoiceInput = async () => {
+    recordNitroClientViewGesture();
     if (showingAudioHint.current) return;
     if (!acceptsAudio || rawAudioEnabled !== null) return dictation.start();
     showingAudioHint.current = true;
@@ -1524,6 +1526,7 @@ export const Composer = memo(function Composer(props: {
     settle(failure, failure !== null ? reviewComments.restore : undefined);
   };
   const send = async (followUp?: ActiveTurnComposerAction) => {
+    recordNitroClientViewGesture();
     if (!canSend || sendInFlightRef.current || !attachmentsCurrent()) return;
     const sending = attachments;
     let typed = draftRef.current;
@@ -1579,6 +1582,7 @@ export const Composer = memo(function Composer(props: {
     readonly followUp: ActiveTurnComposerAction | undefined;
   } | null>(null);
   const sendDictation = (followUp?: ActiveTurnComposerAction) => {
+    recordNitroClientViewGesture();
     if (canSendDictation && attachmentsCurrent() && dictation.queueSend()) {
       queuedFollowUp.current = { draftKey, followUp };
     }
@@ -1611,6 +1615,7 @@ export const Composer = memo(function Composer(props: {
   }, [dictation.sendReady, sendOpen, importsPending, attachments, draftKey]);
 
   const resume = async () => {
+    recordNitroClientViewGesture();
     if (resuming || props.run === undefined) return;
     setResuming(true);
     await props.run.onResume();
@@ -1844,6 +1849,7 @@ export const Composer = memo(function Composer(props: {
 
   // A citation chip opens AssistantCitationSheet; file/thread chips open their target.
   const openChip = (source: string, start: number, end: number) => {
+    recordNitroClientViewGesture();
     const [secret] = pastedSecretReferenceFiles(source);
     if (secret !== undefined) {
       void showAlert(secret.name, secretRequestPrivacyNote({ delivery: "file" }, m));
@@ -2136,6 +2142,7 @@ export const Composer = memo(function Composer(props: {
                 icon="square.and.pencil"
                 title={m(msg("Ask anything"))}
                 onPress={() => {
+                  recordNitroClientViewGesture();
                   pendingOrbActionRef.current = "focus";
                   setSummonedKey(composerKey);
                 }}
@@ -2406,6 +2413,7 @@ export const Composer = memo(function Composer(props: {
                     textPasteThresholdBytes={PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES}
                     maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
                     onFocusChange={(nextFocused) => {
+                      if (nextFocused) recordNitroClientViewGesture();
                       setFocused(nextFocused);
                       props.onFocusChange?.(nextFocused);
                       if (
@@ -2442,6 +2450,7 @@ export const Composer = memo(function Composer(props: {
                       };
                     }}
                     onChange={(state) => {
+                      recordNitroClientViewGesture();
                       // Mobile has no Tab key; a leading space has no other use in an empty draft.
                       if (
                         offeredPromptSuggestion !== null &&
@@ -2473,6 +2482,7 @@ export const Composer = memo(function Composer(props: {
                       )
                     }
                     onPasteImages={(fileURLs, loading, providerFailed) => {
+                      recordNitroClientViewGesture();
                       if (
                         (editable || dictation.sendQueued) &&
                         (fileURLs.length > 0 || providerFailed)
@@ -2489,7 +2499,10 @@ export const Composer = memo(function Composer(props: {
                       loadingPasteRef.current = loading;
                       setLoadingPaste(loading);
                     }}
-                    onPasteText={(text, state) => void pasteText(text, state)}
+                    onPasteText={(text, state) => {
+                      recordNitroClientViewGesture();
+                      void pasteText(text, state);
+                    }}
                     onChipPress={openChip}
                     onContentSizeChange={(width, height, viewWidth) => {
                       setTextSize((size) =>

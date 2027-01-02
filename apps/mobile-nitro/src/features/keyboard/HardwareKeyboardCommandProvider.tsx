@@ -14,6 +14,7 @@ import { msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
+import { recordNitroClientViewGesture } from "../../connection/backgroundActivity.ts";
 import { useMessages } from "../../i18n/messages.ts";
 import {
   activeNavigationRouteAtom,
@@ -170,6 +171,9 @@ export function HardwareKeyboardCommandProvider() {
 
   const onCommand = useCallback(
     (command: HardwareKeyboardCommand) => {
+      if (command !== "threadJumpRelease") {
+        recordNitroClientViewGesture();
+      }
       if (command === "threadJumpHold" || command === "threadJumpRelease") {
         threadJumpHints.setModifierHeld(command === "threadJumpHold");
         return;

@@ -27,6 +27,7 @@ import {
   type ViewRef,
 } from "nitro-ui-renderer";
 
+import { recordNitroClientViewGesture } from "../../connection/backgroundActivity.ts";
 import { m as mNow, useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { copyText } from "../../platform/native.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
@@ -289,7 +290,13 @@ export function PendingApprovalCard(props: {
         </Text>
       ) : null}
       {approval.fullAccessOverride ? (
-        <Pressable onPress={() => setExplanationOpen((open) => !open)} layout={{ gap: 4 }}>
+        <Pressable
+          onPress={() => {
+            recordNitroClientViewGesture();
+            setExplanationOpen((open) => !open);
+          }}
+          layout={{ gap: 4 }}
+        >
           <Text fontSize={12} fontWeight="bold" color={theme.secondary}>
             {m(FULL_ACCESS_OVERRIDE_QUESTION)}
           </Text>
@@ -325,9 +332,10 @@ export function PendingApprovalCard(props: {
                     : "secondary"
               }
               disabled={!canRespond || responding || !props.canOperate}
-              onPress={() =>
-                void respondToApproval(props.threadRef, approval.requestId, option.decision)
-              }
+              onPress={() => {
+                recordNitroClientViewGesture();
+                void respondToApproval(props.threadRef, approval.requestId, option.decision);
+              }}
               fullWidth
             />
           ))}
@@ -447,7 +455,10 @@ export function PendingUserInputCard(props: {
             accessibilityTitle={m(
               msg`${plural({ count }, { one: gtPart`Expand user input, ${{ count }} question`, other: gtPart`Expand user input, ${{ count }} questions` })}`,
             )}
-            onPress={() => setCollapsed(false)}
+            onPress={() => {
+              recordNitroClientViewGesture();
+              setCollapsed(false);
+            }}
           />
         </View>
         {props.composerShowsStop ? null : stop}
@@ -540,9 +551,10 @@ export function PendingUserInputCard(props: {
                               items={[]}
                               onSelect={NOOP_SELECT}
                               accessibilityTitle={hint ? [selection, hint].join(". ") : selection}
-                              onPress={() =>
-                                selectUserInputOption(props.threadRef, request, question, value)
-                              }
+                              onPress={() => {
+                                recordNitroClientViewGesture();
+                                selectUserInputOption(props.threadRef, request, question, value);
+                              }}
                             />
                           )}
                         </View>
@@ -564,9 +576,10 @@ export function PendingUserInputCard(props: {
                         ? m(msg("Type your answer"))
                         : m(msg("Or type a custom answer"))
                     }
-                    onTextChanged={(change) =>
-                      setUserInputCustomAnswer(props.threadRef, request, question, change.text)
-                    }
+                    onTextChanged={(change) => {
+                      recordNitroClientViewGesture();
+                      setUserInputCustomAnswer(props.threadRef, request, question, change.text);
+                    }}
                     layout={{
                       minHeight: 48,
                       maxHeight: 140,
@@ -601,7 +614,10 @@ export function PendingUserInputCard(props: {
                 items={[]}
                 onSelect={NOOP_SELECT}
                 accessibilityTitle={m(msg("Collapse user input"))}
-                onPress={() => setCollapsed(true)}
+                onPress={() => {
+                  recordNitroClientViewGesture();
+                  setCollapsed(true);
+                }}
               />
             </View>
           )}
@@ -613,7 +629,10 @@ export function PendingUserInputCard(props: {
               fullWidth
               tone={answers ? "primary" : "secondary"}
               disabled={!props.canOperate || disabled || answers === null}
-              onPress={() => void submitUserInput(props.threadRef, request)}
+              onPress={() => {
+                recordNitroClientViewGesture();
+                void submitUserInput(props.threadRef, request);
+              }}
             />
           </View>
           {stop}

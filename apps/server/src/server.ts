@@ -921,7 +921,13 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ),
   ClientViewExport.layer.pipe(
-    Layer.provide(Layer.merge(ClientViewExport.layerSource, ClientViewExport.layerFileSink)),
+    Layer.provide(
+      Layer.mergeAll(
+        ClientViewExport.layerSource,
+        ClientViewExport.layerFileSink,
+        ClientViewExport.layerFocusedThreadFileSink,
+      ),
+    ),
   ),
 ).pipe(
   Layer.provideMerge(layerOrchestrationApplication.pipe(Layer.provideMerge(ProviderRouting.layer))),
