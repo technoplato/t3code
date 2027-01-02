@@ -80,7 +80,11 @@ export function ungrouped(threads: readonly Thread[]): GroupChange[] {
  * Null when a thread's machine has Thread groups off, so the menu has no group items.
  */
 export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null {
-  if (!threads.every((thread) => readEnvironmentThreadGroupsEnabled(thread.environmentId)))
+  if (
+    threads.length === 0 ||
+    threads.some((thread) => thread.captain != null) ||
+    !threads.every((thread) => readEnvironmentThreadGroupsEnabled(thread.environmentId))
+  )
     return null;
   return appAtomRegistry
     .get(environmentThreadShells.listedThreadGroupsAtom)

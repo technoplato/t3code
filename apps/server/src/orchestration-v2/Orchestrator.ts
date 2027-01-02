@@ -62,7 +62,6 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  isListedThreadLineage,
   sameThreadGroup,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
@@ -5634,9 +5633,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
     const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
-    // Clients hide groups while the setting is off. A thread one still asks to group starts ungrouped.
+    // Clients hide groups while the setting is off, and captains stand outside thread groups.
     const group =
-      command.group !== undefined && settings.threadGroupsEnabled ? command.group : undefined;
+      !createAsCaptain && command.group !== undefined && settings.threadGroupsEnabled
+        ? command.group
+        : undefined;
     // Never persist "gold-standard" while the server switch is off.
     const goldStandardDowngraded =
       !settings.goldStandardEnabled && command.interactionMode === "gold-standard";
@@ -6200,6 +6201,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.unarchive" && thread.captain?.kind === "chief") {
       yield* ensureNoOtherActiveChief(command, thread.id);
     }
+    let captainRoleChanged = false;
     if (command.type === "thread.captain.set") {
       const refuse = (cause: string) =>
         new OrchestratorDispatchError({
@@ -6226,7 +6228,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (targetKind === "chief") {
         yield* ensureNoOtherActiveChief(command, thread.id);
       }
-      if (currentKind === targetKind) return;
+      captainRoleChanged = currentKind !== targetKind;
+      if (!captainRoleChanged && !(command.captain && thread.group != null)) return;
     }
     if (command.type === "thread.group.set") {
       // Older clients drop the icon, so the membership check reads only id and name.
@@ -6238,6 +6241,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           commandType: command.type,
           cause: "Thread groups is off on this machine. Turn it on in its Settings → Labs.",
+        });
+      }
+      if (command.group !== null && thread.captain != null) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "A captain cannot join a thread group.",
         });
       }
       if (command.expectedGroup !== undefined && !sameGroup(command.expectedGroup)) {
@@ -6609,8 +6619,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const toolOverridesChanged =
       command.type === "thread.tool-overrides.set" &&
       !threadToolOverridesEqual(command.toolOverrides, thread.toolOverrides);
-    // A captain's session has its own tools, so a change replaces the session like a tool switch.
-    const toolsChanged = toolOverridesChanged || command.type === "thread.captain.set";
+    // A captain's session has its own tools, so a role change replaces the session like a tool switch.
+    const toolsChanged = toolOverridesChanged || captainRoleChanged;
     const needsProviderState =
       toolsChanged ||
       command.type === "thread.runtime-mode.set" ||
@@ -6844,13 +6854,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       thread.settledAt === null &&
       (thread.snoozedUntil == null || DateTime.isLessThanOrEqualTo(thread.snoozedUntil, now))
     ) {
-      // Only listed members count: older subagents still carry their parent's group, and
-      // nothing snoozes them, a side chat or a workflow step.
+      // Only groupable members count: older subagents or legacy captains can still carry a group,
+      // and nothing snoozes them, a side chat or a workflow step.
       const members = (yield* projectionStore
         .getShellSnapshot({ location: "active", unsettledOnly: true, groupId: command.group.id })
-        .pipe(mapDispatchError(command))).threads.filter((member) =>
-        isListedThreadLineage(member.lineage),
-      );
+        .pipe(mapDispatchError(command))).threads.filter(canShareGroup);
       const nowMs = DateTime.toEpochMillis(now);
       // As the client shows it: a wait marked for the user after the snooze wakes the member.
       const asleep = (member: (typeof members)[number]) =>
@@ -7043,12 +7051,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
         case "thread.captain.set": {
+          if (!captainRoleChanged) {
+            return { ...thread, group: null };
+          }
           const nowIso = DateTime.formatIso(now);
           if (!command.captain) {
             return {
               ...thread,
               captain: null,
               captainEndedAt: nowIso,
+              group: null,
               updatedAt: now,
             };
           }
@@ -7061,6 +7073,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 ...(targetKind === "chief" ? { kind: "chief" as const } : {}),
               },
               captainEndedAt: null,
+              group: null,
               updatedAt: now,
             };
           }
@@ -7074,6 +7087,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               kindChangedAt: nowIso,
             },
             captainEndedAt: null,
+            group: null,
             updatedAt: now,
           };
         }
@@ -7626,6 +7640,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.group.set":
           return "thread.tags-updated" as const;
         case "thread.captain.set":
+          return captainRoleChanged
+            ? ("thread.tool-overrides-updated" as const)
+            : ("thread.tags-updated" as const);
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
         case "thread.mark-unread":
@@ -7670,7 +7687,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Archiving ends the guest share, so its waiting files go too.
     yield* releaseGuestAttachments(command, thread.guestShare, updatedThread.guestShare, effects);
 
-    if (command.type === "thread.captain.set") {
+    if (command.type === "thread.captain.set" && captainRoleChanged) {
       yield* emit(
         events,
         command,

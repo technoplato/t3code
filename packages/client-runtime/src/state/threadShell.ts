@@ -631,12 +631,10 @@ export function createEnvironmentThreadShellAtoms(input: {
   const environmentThreadsAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make((get): ReadonlyArray<OrchestrationV2ThreadShell> => {
       let threads = get(input.snapshotAtom(environmentId))?.threads ?? EMPTY_THREADS;
-      if (
-        !get(input.threadGroupsEnabledAtom(environmentId)) &&
-        threads.some((thread) => thread.group)
-      ) {
+      const hideGroups = !get(input.threadGroupsEnabledAtom(environmentId));
+      if (threads.some((thread) => thread.group && (hideGroups || thread.captain != null))) {
         threads = threads.map((thread) => {
-          if (!thread.group) return thread;
+          if (!thread.group || (!hideGroups && thread.captain == null)) return thread;
           let copy = ungrouped.get(thread);
           if (!copy) ungrouped.set(thread, (copy = { ...thread, group: null }));
           return copy;

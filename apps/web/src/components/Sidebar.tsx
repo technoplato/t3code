@@ -2933,6 +2933,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const thread = threadByKey.get(activeKey);
     const listed = sectionByThreadKey.get(activeKey);
     if (thread === undefined || listed === undefined) return null;
+    if (thread.captain != null && target.group !== null) return null;
     // An unpinned member of a pinned group lists under Pinned. A drop there pins it.
     const source = listed === "pinned" && thread.pinnedAt == null ? "active" : listed;
     const plan = planSidebarThreadDrop({
@@ -3437,7 +3438,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         selectedThreads[0]!.environmentId,
         messages,
       );
-      const groups = joinableGroups(selectedThreads);
+      const groupableSelectedThreads = selectedThreads.filter((thread) => thread.captain == null);
+      const groups = joinableGroups(groupableSelectedThreads);
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
           // Same groups as the single-thread menu: status, edit and organize, remove.
@@ -3497,9 +3499,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               ...(groups
                 ? buildGroupMenuItems(
                     {
-                      grouped: selectedThreads.some((thread) => thread.group),
+                      grouped: groupableSelectedThreads.some((thread) => thread.group),
                       groups,
-                      disabled: !canOperateThreads(selectedThreads),
+                      disabled: !canOperateThreads(groupableSelectedThreads),
                     },
                     messages,
                   )
@@ -3534,7 +3536,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   );
                   return current && current.settledOverride !== "settled" ? [current] : [];
                 })
-              : selectedThreads;
+              : clicked.value === "group" ||
+                  clicked.value === "ungroup" ||
+                  clicked.value.startsWith("group:")
+                ? groupableSelectedThreads
+                : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
       if (
         clicked.value !== "mark-unread" &&
@@ -3542,7 +3548,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       )
         return;
       // Read again: a group can be renamed or removed while the menu is open.
-      const joined = joinableGroups(selectedThreads)?.find(
+      const joined = joinableGroups(groupableSelectedThreads)?.find(
         (g) => clicked.value === `group:${g.id}`,
       );
       const captain = captainOfMenu(clicked.value, readCaptainsFor(selectedThreads));
@@ -3554,10 +3560,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (joined || clicked.value === "group" || clicked.value === "ungroup") {
         clearSelection();
         if (joined)
-          void setThreadGroups(selectedThreads.map((thread) => ({ thread, group: joined })));
+          void setThreadGroups(
+            groupableSelectedThreads.map((thread) => ({ thread, group: joined })),
+          );
         else if (clicked.value === "group")
-          openThreadGroupDialog({ kind: "add", threads: selectedThreads });
-        else void setThreadGroups(ungrouped(selectedThreads));
+          openThreadGroupDialog({ kind: "add", threads: groupableSelectedThreads });
+        else void setThreadGroups(ungrouped(groupableSelectedThreads));
         return;
       }
       if (clicked.value?.startsWith("snooze:")) {
@@ -3786,7 +3794,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 ),
                 canTriage: threadTriagePermitted(threadRef.environmentId),
                 canOpenInNewWindow: canOpenThreadInNewWindow(),
-                ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
+                ...(thread.captain == null &&
+                readEnvironmentThreadGroupsEnabled(thread.environmentId)
                   ? { grouped: !!thread.group }
                   : {}),
                 captain: captainMenuState(

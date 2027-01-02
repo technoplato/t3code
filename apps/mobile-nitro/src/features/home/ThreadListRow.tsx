@@ -2253,7 +2253,7 @@ function threadRowMenu(input: {
         ]),
   ];
   const groupMenuItems: RowMenuAction[] = (() => {
-    if (!input.canGroupThreads) return [];
+    if (!input.canGroupThreads || thread.captain != null) return [];
     const joinable = input.threadGroups.filter((group) => group.id !== thread.group?.id);
     const grouped = thread.group != null;
     if (grouped && Platform.OS === "ios") {

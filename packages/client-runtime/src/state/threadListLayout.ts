@@ -4,6 +4,7 @@ import {
   groupRowsEqual,
   type ThreadGroupRow,
   adjacentGroupMembers,
+  effectiveThreadGroup,
   placePinnedGroups,
   threadGroupIcons,
   threadGroupCollapsed,
@@ -670,7 +671,7 @@ export function resolveThreadGroupHeadingAction(input: {
   // render, so a thread that has since left the group is dropped.
   const members = heading.threadKeys.flatMap((key) => {
     const thread = byKey.get(key);
-    return thread?.group?.id === heading.group.id ? [thread] : [];
+    return thread && effectiveThreadGroup(thread)?.id === heading.group.id ? [thread] : [];
   });
   switch (action) {
     case "pin":
@@ -745,7 +746,7 @@ function layoutThreadGroupSection(input: {
   const collapsedIds = new Set<string>();
   for (const thread of threads) {
     const key = `${thread.environmentId}:${thread.id}`;
-    const group = thread.group;
+    const group = effectiveThreadGroup(thread);
     if (!group) {
       shown.push(thread);
       continue;
@@ -1138,11 +1139,12 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
   );
   const timeLabel = createThreadListTimeLabelResolver(resolve);
   const threadItems = input.items.map((item): ThreadListRowItem<P> => {
+    const itemGroup = effectiveThreadGroup(item.thread);
     const snoozeWakeLabelText =
       item.snoozed &&
       item.thread.snoozedUntil != null &&
       input.snoozeLabelNow !== undefined &&
-      !(item.thread.group && sharedWakeGroups.has(item.thread.group.id))
+      !(itemGroup && sharedWakeGroups.has(itemGroup.id))
         ? snoozeWakeLabel(item.thread.snoozedUntil, { now: input.snoozeLabelNow }, resolve)
         : undefined;
     const move =
@@ -1434,11 +1436,12 @@ export function buildThreadListItems(input: {
           });
     groupHeadings.push(...grouped.headings);
     for (const thread of grouped.threads) {
+      const threadGroup = effectiveThreadGroup(thread);
       items.push({
         thread,
         outline: grouped.outlines?.get(thread),
         ...(grouped.ends?.has(thread) ? { groupEnd: true } : {}),
-        ...(thread.group && grouped.activeIds?.has(thread.group.id) ? { groupActive: true } : {}),
+        ...(threadGroup && grouped.activeIds?.has(threadGroup.id) ? { groupActive: true } : {}),
         ...shape,
         // A pinned group brings its unpinned members into Pinned.
         pinned: shape.pinned && thread.pinnedAt != null,

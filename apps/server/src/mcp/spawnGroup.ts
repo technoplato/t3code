@@ -1,11 +1,12 @@
 // oxlint-disable effecttsgo/node-builtin-import -- randomUUID only makes dispatch command ids unique; nothing replays or seeds them
 import * as NodeCrypto from "node:crypto";
 
-import { CommandId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { sameThreadGroup, type ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 
 import { canShareGroup, newGroupFor } from "../orchestration-v2/threadGroups.ts";
 import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -13,18 +14,37 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 
 type Threads = ThreadManagement.ThreadManagementService["Service"];
 
+class SpawnGroupIneligibleChildError extends Schema.TaggedError<SpawnGroupIneligibleChildError>()(
+  "SpawnGroupIneligibleChildError",
+  { threadId: ThreadId },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} cannot join a launch group.`;
+  }
+}
+
 /**
  * Puts a thread this machine just created in `group`. The command id is the thread's, so it joins
- * a launch group once, and never again after the user moves it.
+ * a launch group once, and never again after the user moves it. Fails if the child cannot share a
+ * group (e.g. a captain), so an ungrouped parent undoes any group it just minted.
  */
-export const joinSpawnGroup = (threads: Threads, threadId: ThreadId, group: ThreadGroup) =>
-  threads.dispatch({
+export const joinSpawnGroup = Effect.fn("SpawnGroup.joinSpawnGroup")(function* (
+  threads: Threads,
+  threadId: ThreadId,
+  group: ThreadGroup,
+) {
+  const child = yield* threads.getThreadShell(threadId);
+  if (child === null || !canShareGroup(child)) {
+    return yield* new SpawnGroupIneligibleChildError({ threadId });
+  }
+  return yield* threads.dispatch({
     type: "thread.group.set",
     commandId: CommandId.make(`spawn-group:child:${threadId}`),
     threadId,
     group,
     expectedGroup: null,
   });
+});
 
 /**
  * The launches in flight for one parent. A launch enters before it reads the parent, so one that

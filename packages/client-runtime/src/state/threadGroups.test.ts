@@ -1,7 +1,39 @@
-import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, IsoDateTime, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { describe, expect, it } from "vite-plus/test";
 
-import { createThreadGroupDestinationsCache, threadGroupDestinations } from "./threadGroups.ts";
+import {
+  createThreadGroupDestinationsCache,
+  placePinnedGroups,
+  threadGroupDestinations,
+} from "./threadGroups.ts";
+
+describe("placePinnedGroups", () => {
+  const launchGroup = { id: "launch-group", name: "captain of captains voice router" };
+  const promotedAt = IsoDateTime.make("2026-12-30T22:18:08.000Z");
+
+  it("hoists unpinned groupmates of normal pinned threads, never via or into a captain", () => {
+    const pinnedNormal = { id: "p-normal", group: { id: "g1", name: "Work" } };
+    const activeNormal = { id: "a-normal", group: { id: "g1", name: "Work" } };
+    const pinnedChief = {
+      id: "chief",
+      group: launchGroup,
+      captain: { promotedAt, kind: "chief" as const },
+    };
+    const unpinnedLauncher = { id: "voice-router", group: launchGroup };
+    const unpinnedCaptain = {
+      id: "project-captain",
+      group: { id: "g1", name: "Work" },
+      captain: { promotedAt },
+    };
+
+    const pinned = [pinnedNormal, pinnedChief];
+    const active = [activeNormal, unpinnedLauncher, unpinnedCaptain];
+    placePinnedGroups(pinned, active);
+
+    expect(pinned.map((t) => t.id)).toEqual(["p-normal", "chief", "a-normal"]);
+    expect(active.map((t) => t.id)).toEqual(["voice-router", "project-captain"]);
+  });
+});
 
 describe("threadGroupDestinations", () => {
   it("offers a new thread only where one can start, and names machines when they differ", () => {
