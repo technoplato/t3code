@@ -2676,7 +2676,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
 
   /**
-   * If removing `threadId` from `groupId` leaves a single live listed thread behind in that group,
+   * If removing `threadId` from `groupId` leaves a single live thread eligible to share that group,
    * returns that thread's id so the 1-member orphan group can be dissolved atomically.
    */
   const findSoloGroupmateId = Effect.fnUntraced(function* (threadId: ThreadId, groupId: string) {
@@ -2686,7 +2686,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
     let soloId: ThreadId | null = null;
     for (const member of snapshot.threads) {
-      if (member.id === threadId || !isListedThreadLineage(member.lineage)) continue;
+      if (member.id === threadId || !canShareGroup(member)) continue;
       if (soloId !== null) return null;
       soloId = member.id;
     }
@@ -21591,6 +21591,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 solo !== null &&
                 solo.deletedAt === null &&
                 solo.archivedAt === null &&
+                canShareGroup(solo) &&
                 solo.group?.id === previousGroupId
               ) {
                 yield* emit(
@@ -22698,20 +22699,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.captain.set" && command.captain) {
       const promote = Effect.gen(function* () {
         const thread = yield* findThread(command.threadId);
-        if (thread?.group == null) return yield* dispatch;
+        // Any ineligible thread is refused under its single lock so a subagent or side chat
+        // never acquires a dual lock against its parent and inverts parent-first lock order.
+        if (
+          thread === null ||
+          !canBeCaptain(thread) ||
+          thread.archivedAt !== null ||
+          thread.deletedAt !== null
+        ) {
+          return yield* dispatch;
+        }
         return yield* threadDispatch.withDeletionLock(
           Effect.gen(function* () {
             const current = yield* findThread(command.threadId);
-            const groupId = current?.group?.id;
-            const soloId =
-              groupId === undefined
-                ? null
-                : yield* findSoloGroupmateId(command.threadId, groupId).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-                    ),
-                  );
+            if (
+              current === null ||
+              !canBeCaptain(current) ||
+              current.archivedAt !== null ||
+              current.deletedAt !== null ||
+              current.group == null
+            ) {
+              return yield* dispatch;
+            }
+            const soloId = yield* findSoloGroupmateId(command.threadId, current.group.id).pipe(
+              Effect.mapError(
+                (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+              ),
+            );
             if (soloId === null) return yield* dispatch;
             const [firstId, secondId] =
               command.threadId < soloId ? [command.threadId, soloId] : [soloId, command.threadId];

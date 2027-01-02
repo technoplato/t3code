@@ -3536,7 +3536,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   );
                   return current && current.settledOverride !== "settled" ? [current] : [];
                 })
-              : selectedThreads;
+              : clicked.value === "group" ||
+                  clicked.value === "ungroup" ||
+                  clicked.value.startsWith("group:")
+                ? groupableSelectedThreads
+                : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
       if (
         clicked.value !== "mark-unread" &&
