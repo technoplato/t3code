@@ -5,6 +5,7 @@ import {
   resolveThreadListSnoozeMenuSelection,
   resolveThreadListSnoozePresets,
   THREAD_LIST_SETTLED_PAGE_COUNT,
+  isThreadUnread,
   threadHasUnseenCompletion,
   type ThreadListRowItem as SharedThreadListRowItem,
   type ThreadListVariant,
@@ -23,6 +24,7 @@ export {
   resolveThreadListSnoozeGateExpiryMs,
   resolveThreadListSnoozeMenuSelection,
   resolveThreadListSnoozePresets,
+  isThreadUnread,
   threadHasUnseenCompletion,
 };
 

@@ -894,12 +894,10 @@ type ThreadStatusInput = Pick<
 > & {
   lastVisitedAt?: string | null | undefined;
   pendingBackgroundTasks?: SidebarThreadSummary["pendingBackgroundTasks"] | undefined;
-  source?:
-    | Pick<
-        SidebarThreadSummary["source"],
-        "pendingRuntimeRequest" | "latestRunQuiet" | "lastResultAt" | "latestRunPermissionDenied"
-      >
-    | undefined;
+  source: Pick<
+    SidebarThreadSummary["source"],
+    "pendingRuntimeRequest" | "latestRunQuiet" | "lastResultAt" | "latestRunPermissionDenied"
+  >;
 };
 
 // Read at event time: subscribing Sidebar to terminal or modifier state re-renders every row.

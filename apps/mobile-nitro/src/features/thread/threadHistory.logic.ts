@@ -11,8 +11,8 @@ import type {
 } from "@t3tools/client-runtime/state/shell";
 import { resolveLastUserMessageTimestampMs } from "@t3tools/client-runtime/state/thread-inbox";
 import {
+  isThreadUnread,
   resolveThreadListRowStatus,
-  threadHasUnseenCompletion,
 } from "@t3tools/client-runtime/state/thread-list";
 import {
   resolveThreadHistoryRows,
@@ -21,10 +21,7 @@ import {
   type ThreadHistorySortOrder,
   type ThreadVisit,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
-import {
-  effectiveSnoozed,
-  hasUnseenRunFailure,
-} from "@t3tools/client-runtime/state/thread-settled";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
@@ -63,12 +60,21 @@ export type NitroThreadHistoryShell = ThreadHistoryRowShell &
       | "goal"
       | "branch"
       | "updatedAt"
-      | "source"
       | "snoozedUntil"
       | "snoozedAt"
       | "settledOverride"
     >
-  >;
+  > & {
+    /** Required, so a row cannot drop the facts that decide whether it is unread. */
+    readonly source: Pick<
+      EnvironmentThreadShell["source"],
+      | "lastError"
+      | "lastResultAt"
+      | "latestRunPermissionDenied"
+      | "latestRunQuiet"
+      | "pendingRuntimeRequest"
+    >;
+  };
 
 export type NitroThreadHistoryProject = Pick<
   EnvironmentProject,
@@ -288,9 +294,10 @@ export function buildNitroThreadHistoryRows(
         blockedOnThreadWait: shell.blockedOnThreadWait ?? false,
         latestRun: shell.latestRun ?? null,
         lastVisitedAt: shell.lastVisitedAt,
+        source: shell.source,
       };
       const rowStatus = resolveThreadListRowStatus(statusInput);
-      const isUnread = threadHasUnseenCompletion(statusInput) || hasUnseenRunFailure(statusInput);
+      const isUnread = isThreadUnread(statusInput);
 
       if (rowStatus === "working") {
         status = {
@@ -368,7 +375,7 @@ export function buildNitroThreadHistoryRows(
               })`You: ${{ text: snippet }}`,
             )
           : snippet;
-    } else if (shell?.source?.lastError) {
+    } else if (shell?.source.lastError) {
       summary = trimSnippet(shell.source.lastError);
     }
 
@@ -383,7 +390,7 @@ export function buildNitroThreadHistoryRows(
         ? trimSnippet(preview.latestAssistantText)
         : preview?.role === "assistant" && preview.text.trim().length > 0
           ? trimSnippet(preview.text)
-          : shell?.source?.lastError
+          : shell?.source.lastError
             ? trimSnippet(shell.source.lastError)
             : null;
     const activeActivity =

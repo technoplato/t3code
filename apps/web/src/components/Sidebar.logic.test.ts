@@ -125,6 +125,7 @@ describe("resolveThreadStatusPill", () => {
     interactionMode: "plan" as const,
     latestRun: null,
     lastVisitedAt: undefined,
+    source: { pendingRuntimeRequest: null },
     runtime: {
       status: "running" as const,
       providerName: "Codex",

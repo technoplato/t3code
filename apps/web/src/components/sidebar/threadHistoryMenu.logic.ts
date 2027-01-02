@@ -1,11 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import {
-  effectiveSnoozed,
-  hasUnseenRunFailure,
-  threadWokeAt,
-} from "@t3tools/client-runtime/state/thread-settled";
-import {
-  hasUnseenCompletion,
+  isThreadUnread,
   resolveThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
@@ -128,8 +124,6 @@ export function resolveThreadHistoryItemPresentation(
     const lastVisitedAt = resolveThreadLastVisitedAt(shell.lastVisitedAt, localLastVisitedAt);
     const threadWithVisit = { ...shell, lastVisitedAt };
     const rowStatus = resolveThreadListStatus(threadWithVisit);
-    const unseenCompletion = hasUnseenCompletion(threadWithVisit);
-    const unseenFailure = hasUnseenRunFailure(threadWithVisit);
     const wokeAt = threadWokeAt(shell, { now: nowIso });
     const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
     const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
@@ -137,7 +131,7 @@ export function resolveThreadHistoryItemPresentation(
       wokeAtDate !== null &&
       (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
       shell.settledOverride !== "settled";
-    const isUnread = unseenCompletion || unseenFailure || isWoke;
+    const isUnread = isThreadUnread(threadWithVisit) || isWoke;
 
     if (rowStatus === "preparing") {
       status = {

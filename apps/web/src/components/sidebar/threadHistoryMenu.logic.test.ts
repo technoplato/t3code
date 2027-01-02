@@ -1,6 +1,7 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -290,6 +291,89 @@ describe("resolveThreadHistoryItemPresentation", () => {
     expect(donePresentation.activeActivity).toBeNull();
     expect(donePresentation.branch).toBe("custom");
   });
+
+  it.each([
+    {
+      name: "a quiet run on a read thread",
+      runtime: "completed",
+      quiet: true,
+      result: "13:50",
+      readState: "read",
+    },
+    {
+      name: "a quiet run that still waits on work",
+      runtime: "idle",
+      quiet: true,
+      result: "13:50",
+      readState: null,
+    },
+    {
+      name: "a quiet run with no result before it",
+      runtime: "completed",
+      quiet: true,
+      result: null,
+      readState: "read",
+    },
+    {
+      name: "a quiet run after an unseen message",
+      runtime: "completed",
+      quiet: true,
+      result: "13:54",
+      readState: "unread",
+    },
+    {
+      name: "a run that sent a message",
+      runtime: "completed",
+      quiet: false,
+      result: "13:50",
+      readState: "unread",
+    },
+    {
+      name: "a run that sent a message and waits on work",
+      runtime: "idle",
+      quiet: false,
+      result: "13:50",
+      readState: "unread",
+    },
+  ] as const)(
+    "reads $name as $readState on a captain thread",
+    ({ runtime, quiet, result, readState }) => {
+      const presentation = resolveThreadHistoryItemPresentation({
+        shell: makeShell({
+          runtime: {
+            status: runtime,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerName: "codex",
+            activeRunId: null,
+            lastError: null,
+            updatedAt: "2026-12-02T13:55:00.000Z",
+          },
+          latestRun: {
+            runId: RunId.make("run-1"),
+            status: "completed",
+            requestedAt: "2026-12-02T13:54:30.000Z",
+            startedAt: "2026-12-02T13:54:30.000Z",
+            completedAt: "2026-12-02T13:55:00.000Z",
+            assistantMessageId: null,
+          },
+          lastVisitedAt: "2026-12-02T13:52:00.000Z",
+          source: {
+            ...makeShell().source,
+            pendingRuntimeRequest: null,
+            latestRunQuiet: quiet,
+            lastResultAt:
+              result === null ? null : DateTime.makeUnsafe(`2026-12-02T${result}:00.000Z`),
+          },
+        }),
+        preview: undefined,
+        visitedAt: Date.parse("2026-12-02T13:52:00.000Z"),
+        localLastVisitedAt: undefined,
+        nowIso: "2026-12-02T14:00:00.000Z",
+      });
+      expect(presentation.readState).toBe(readState);
+      expect(presentation.status?.kind).toBe(runtime === "idle" ? "waiting" : "done");
+    },
+  );
 });
 
 describe("matchesThreadHistorySearch", () => {

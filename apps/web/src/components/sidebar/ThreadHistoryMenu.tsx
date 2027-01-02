@@ -1076,7 +1076,7 @@ function ThreadHistoryDialogContent({
   ) =>
     shell !== undefined &&
     readState !== "unread" &&
-    canMarkLatestRunUnread(shell.latestRun) &&
+    canMarkLatestRunUnread(shell.latestRun, shell.source) &&
     threadRuntimeCanArchive(shell.runtime);
 
   const markShellUnread = (

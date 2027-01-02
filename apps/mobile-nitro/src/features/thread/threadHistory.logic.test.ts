@@ -6,6 +6,7 @@ import {
 import { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -37,6 +38,7 @@ describe("buildNitroThreadHistoryRows", () => {
         branch: "custom",
         archivedAt: null,
         deletedAt: null,
+        source: { pendingRuntimeRequest: null },
         runtime: null,
         latestRun: {
           runId: RunId.make("run-1"),
@@ -55,6 +57,7 @@ describe("buildNitroThreadHistoryRows", () => {
         title: "Deploy nitro client",
         archivedAt: null,
         deletedAt: null,
+        source: { pendingRuntimeRequest: null },
         runtime: {
           status: "running",
           providerInstanceId: ProviderInstanceId.make("codex"),
@@ -84,6 +87,7 @@ describe("buildNitroThreadHistoryRows", () => {
         title: "Subagent worker",
         archivedAt: null,
         deletedAt: null,
+        source: { pendingRuntimeRequest: null },
         lineage: { relationshipToParent: "subagent" },
       },
       {
@@ -93,6 +97,7 @@ describe("buildNitroThreadHistoryRows", () => {
         title: "Never opened thread",
         archivedAt: null,
         deletedAt: null,
+        source: { pendingRuntimeRequest: null },
       },
     ];
 
@@ -199,4 +204,105 @@ describe("buildNitroThreadHistoryRows", () => {
       ),
     ).toEqual([thread1]);
   });
+
+  it.each([
+    {
+      name: "a quiet run on a read thread",
+      runtime: "completed",
+      quiet: true,
+      result: "13:50",
+      readState: "read",
+    },
+    {
+      name: "a quiet run that still waits on work",
+      runtime: "idle",
+      quiet: true,
+      result: "13:50",
+      readState: null,
+    },
+    {
+      name: "a quiet run with no result before it",
+      runtime: "completed",
+      quiet: true,
+      result: null,
+      readState: "read",
+    },
+    {
+      name: "a quiet run after an unseen message",
+      runtime: "completed",
+      quiet: true,
+      result: "13:54",
+      readState: "unread",
+    },
+    {
+      name: "a run that sent a message",
+      runtime: "completed",
+      quiet: false,
+      result: "13:50",
+      readState: "unread",
+    },
+    {
+      name: "a run that sent a message and waits on work",
+      runtime: "idle",
+      quiet: false,
+      result: "13:50",
+      readState: "unread",
+    },
+  ] as const)(
+    "reads $name as $readState on a captain thread",
+    ({ runtime, quiet, result, readState }) => {
+      const [row] = buildNitroThreadHistoryRows({
+        history: [
+          {
+            environmentId: envA,
+            threadId: thread1,
+            projectId: projA,
+            title: "Captain",
+            visitedAt: Date.parse("2026-12-02T13:52:00.000Z"),
+          },
+        ],
+        shells: [
+          {
+            environmentId: envA,
+            id: thread1,
+            projectId: projA,
+            title: "Captain",
+            archivedAt: null,
+            deletedAt: null,
+            runtime: {
+              status: runtime,
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerName: "codex",
+              activeRunId: null,
+              lastError: null,
+              updatedAt: "2026-12-02T13:55:00.000Z",
+            },
+            latestRun: {
+              runId: RunId.make("run-1"),
+              status: "completed",
+              requestedAt: "2026-12-02T13:54:30.000Z",
+              startedAt: "2026-12-02T13:54:30.000Z",
+              completedAt: "2026-12-02T13:55:00.000Z",
+              assistantMessageId: null,
+            },
+            lastVisitedAt: "2026-12-02T13:52:00.000Z",
+            source: {
+              pendingRuntimeRequest: null,
+              latestRunQuiet: quiet,
+              lastResultAt:
+                result === null ? null : DateTime.makeUnsafe(`2026-12-02T${result}:00.000Z`),
+            },
+          },
+        ],
+        hiddenThreadKeys: new Set(),
+        hidingAnywhere: false,
+        currentThread: null,
+        projects: [],
+        environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+        nowMs: Date.parse("2026-12-02T14:00:00.000Z"),
+      });
+      expect(row?.readState).toBe(readState);
+      expect(row?.status?.kind).toBe(runtime === "idle" ? "waiting" : "done");
+    },
+  );
 });

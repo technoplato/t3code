@@ -2,6 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
+import { threadShellFromProjection } from "../src/orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 
 describe("Spec: Captains", () => {
@@ -93,6 +94,55 @@ describe("Spec: Captains", () => {
       Story.turnStarts(captain, /^hold android\n\n\[[^[]*\]$/),
     ),
   );
+
+  it.effect("dates a captain's last result by its last visible message, whoever wakes it", () => {
+    const quietRun = (text: RegExp) => [
+      Story.turnStarts(captain, text),
+      Story.emit(Provider.assistantMessage(captain, "Nothing to report.")),
+      Story.advance("1 minute"),
+      Story.emit(Provider.turnCompleted(captain)),
+    ];
+    const lastResultIs = (runIndex: number) =>
+      Story.projection(captain, (projection) => {
+        const shell = threadShellFromProjection(projection);
+        assert.isTrue(shell.latestRunQuiet);
+        assert.deepEqual(shell.lastResultAt, projection.runs[runIndex]?.completedAt);
+      });
+    const check = { scheduledTaskId: ScheduledTaskId.make("schedule:captain-quiet") };
+    return story(
+      Story.runningTurn(captain, "ship the release"),
+      Story.advance("1 minute"),
+      Story.emit(Provider.turnCompleted(captain)),
+      Story.advance("1 minute"),
+      Story.when(Thread.captain(captain, true)),
+      Story.call(Provider.unloadThread, { threadId: captain }),
+      Story.succeed(Provider.unloadThread),
+
+      // What it said before the promotion was visible.
+      Story.when(Thread.send(captain, "worker one is done", { createdBy: "agent" })),
+      ...quietRun(/worker one is done/),
+      lastResultIs(0),
+
+      Story.when(Thread.send(captain, "how is it going?")),
+      Story.turnStarts(captain, /how is it going/),
+      Story.emit(sent("told", "Half done.")),
+      Story.advance("1 minute"),
+      Story.emit(Provider.turnCompleted(captain)),
+
+      Story.when(Thread.send(captain, "worker two is done", { createdBy: "agent" })),
+      ...quietRun(/worker two is done/),
+      lastResultIs(2),
+      Story.when(Thread.visit(captain)),
+
+      // The check must not mistake the quiet wake before it for something the user was shown.
+      Story.when(Thread.send(captain, "check the build", check)),
+      ...quietRun(/check the build/),
+      lastResultIs(2),
+      Story.when(Thread.send(captain, "worker three is done", { createdBy: "agent" })),
+      ...quietRun(/worker three is done/),
+      lastResultIs(2),
+    );
+  });
 
   it.effect(
     "keeps a captain's own question open until the user answers or writes something else",

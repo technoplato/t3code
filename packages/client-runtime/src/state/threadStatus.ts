@@ -33,9 +33,8 @@ export type ThreadListStatusInput = Pick<
 
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
   readonly lastVisitedAt?: string | null | undefined;
-  readonly source?:
-    | Pick<EnvironmentThreadShell["source"], "latestRunQuiet" | "lastResultAt">
-    | undefined;
+  /** Required: without it a run that showed the user nothing reads as a new result. */
+  readonly source: Pick<EnvironmentThreadShell["source"], "latestRunQuiet" | "lastResultAt">;
 };
 
 export type ThreadListRowStatusInput = ThreadListStatusInput &
@@ -56,6 +55,11 @@ export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolea
   const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);
   if (Number.isNaN(lastVisitedAtMs)) return true;
   return completedAtMs > lastVisitedAtMs;
+}
+
+/** Whether the thread has a result or a failure the user has not seen. */
+export function isThreadUnread(thread: ThreadUnseenCompletionInput): boolean {
+  return hasUnseenCompletion(thread) || hasUnseenRunFailure(thread);
 }
 
 /** Input with no question to answer: the agent waits on work only the user can finish. */

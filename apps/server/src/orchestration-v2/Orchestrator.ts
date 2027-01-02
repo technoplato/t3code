@@ -3332,8 +3332,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   /**
    * Only the newest completed run is checked, so every run that can end with nothing to show (a
-   * scheduled run or an idle compaction) notes the last result as it starts. Behind an active run
-   * the queued start notes it instead, once that run has ended.
+   * scheduled run, an idle compaction, or any run of a captain) notes the last result as it starts.
+   * Behind an active run the queued start notes it instead, once that run has ended.
    */
   const threadWithLastResult = Effect.fn("Orchestrator.threadWithLastResult")(function* (
     {
@@ -3344,8 +3344,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     message: Pick<OrchestrationV2ConversationMessage, "scheduledTaskId" | "idleCompaction">,
   ) {
     const previous = runs.findLast((run) => run.status === "completed");
+    const captain = thread.captain ?? null;
     if (
-      (message.scheduledTaskId === undefined && message.idleCompaction === undefined) ||
+      (captain === null &&
+        message.scheduledTaskId === undefined &&
+        message.idleCompaction === undefined) ||
       previous === undefined ||
       previous.completedAt === null ||
       runs.some(isActiveRun)
@@ -3360,9 +3363,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         thread.unsettledAt != null &&
         DateTime.isLessThanOrEqualTo(previous.completedAt, thread.unsettledAt));
     if (putAway) return thread;
-    // Only a check or an idle compaction can end quiet, so any other run needs no read.
+    // Runs from before the promotion showed their text, so they count as the ordinary runs they were.
+    const ranAsCaptain =
+      captain !== null &&
+      DateTime.isGreaterThan(previous.completedAt, DateTime.makeUnsafe(captain.promotedAt));
+    // Outside a captain, only a check or an idle compaction can end quiet, so others need no read.
     const prompt = messages.find((candidate) => candidate.id === previous.userMessageId);
     if (
+      !ranAsCaptain &&
       prompt !== undefined &&
       prompt.scheduledTaskId === undefined &&
       idleCompactionOf(prompt) === undefined
@@ -3379,7 +3387,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       .pipe(
         Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
       );
-    return isSilentRunForShell(previous, records) || isQuietRunForShell(previous, records)
+    const shown = ranAsCaptain ? records : { ...records, thread: { ...thread, captain: null } };
+    return isSilentRunForShell(previous, shown) || isQuietRunForShell(previous, shown)
       ? thread
       : { ...thread, lastResultAt: previous.completedAt };
   });
