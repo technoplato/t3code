@@ -1508,22 +1508,55 @@ it.effect(
     }),
 );
 
-it.effect("ignores hidden: true on t3_thread_launch from non-linked callers", () =>
+it.effect.each([
+  { name: "an outside client", asks: true, launches: undefined },
+  { name: "a visible thread", thread: {}, asks: true, launches: undefined },
+  {
+    name: "a visible thread a linked environment started",
+    thread: { linkOrigin: { sessionId: "session:desk", label: "T3 Code · Desk" } },
+    asks: true,
+    launches: undefined,
+  },
+  { name: "a hidden thread", thread: { hidden: true }, asks: false, launches: true },
+  { name: "a linked environment", linked: true, asks: true, launches: true },
+])("t3_thread_launch from $name only keeps visibility it may pass on", (testCase) =>
   Effect.scoped(
     Effect.gen(function* () {
       const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
-      const { projectId, call } = yield* clientLaunchHarness({
+      const shell = liveThreadShell(ThreadId.make("thread:launcher"), {
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      const { projectId, modelSelection, call } = yield* clientLaunchHarness({
         runtimeModeCeiling: "full-access",
         launched,
+        ...(testCase.linked === undefined ? {} : { linked: testCase.linked }),
+        ...(testCase.thread === undefined
+          ? {}
+          : {
+              callerThread: {
+                ...shell,
+                projectId: ProjectId.make("project:client-target"),
+                ...(testCase.thread.linkOrigin === undefined
+                  ? {}
+                  : { linkOrigin: testCase.thread.linkOrigin }),
+                lineage: {
+                  ...shell.lineage,
+                  ...(testCase.thread.hidden === undefined
+                    ? {}
+                    : { hidden: testCase.thread.hidden }),
+                },
+              },
+            }),
       });
       const res = yield* call("t3_thread_launch", {
         projectId,
-        title: "Not allowed to hide",
-        hidden: true,
+        title: "Background check",
+        modelSelection,
+        ...(testCase.asks ? { hidden: true } : {}),
       });
       expect(res.at(-1)?.isFailure, JSON.stringify(res.at(-1)?.result)).toBe(false);
-      expect(launched).toHaveLength(1);
-      expect(launched[0]?.hidden).toBeUndefined();
+      expect(launched.map((input) => input.hidden)).toEqual([testCase.launches]);
     }),
   ),
 );

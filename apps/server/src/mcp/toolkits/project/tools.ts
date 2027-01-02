@@ -252,8 +252,11 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
-    /** Set by a linked environment launching a hidden thread's delegated task here; ignored otherwise. */
-    hidden: Schema.optional(Schema.Boolean),
+    hidden: Schema.optional(
+      Schema.Boolean.annotate({
+        description: "Set between linked environments; ignored from you. Hidden threads launch hidden.",
+      }),
+    ),
   }),
   success: Schema.Struct({
     threadId: ThreadId,

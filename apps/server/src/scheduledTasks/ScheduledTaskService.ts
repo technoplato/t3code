@@ -1038,6 +1038,8 @@ export const layer = Layer.effect(
             AND r.command_id IN ${sql.in(directRunIds)}))
           AND r.status = 'accepted' AND r.command_type = 'thread.create'
           AND t.project_id = scheduled_tasks.project_id AND t.deleted_at IS NULL
+          AND COALESCE(CASE WHEN json_valid(t.payload_json)
+            THEN json_extract(t.payload_json, '$.lineage.hidden') END, 0) = scheduled_tasks.hidden
       ) ELSE thread_id END
     `;
     const recoveredWebhookThread = recoveredThread([]);
@@ -1157,6 +1159,8 @@ export const layer = Layer.effect(
     // The run already started the thread, so a failed write only costs the binding.
     // A thread deleted before the binding landed already ran its task cleanup, so apply that
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
+    // An edit during the launch can flip `hidden`: a thread of the other visibility stays unbound,
+    // and the next run starts one that matches.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
       function* (task: ScheduledTask, threadId: ThreadId) {
         yield* sql`
@@ -1164,6 +1168,7 @@ export const layer = Layer.effect(
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
             AND project_id = ${task.projectId}
             AND thread_id IS NULL AND thread_mode != 'new_thread'
+            AND hidden = ${task.hidden === true ? 1 : 0}
         `;
         const shell = yield* threadManagement.getThreadShell(threadId);
         if (shell === null || shell.deletedAt != null) yield* deleteForThread(threadId);

@@ -3530,6 +3530,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             interactionMode: "default",
             branch: null,
             worktreePath: cwd,
+            ...(parentEnabled ? {} : { hidden: true }),
           });
           yield* orchestrator.dispatch({
             type: "message.dispatch",
@@ -3577,6 +3578,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           const before = yield* orchestrator.getThreadProjection(child.threadId);
           assert.deepEqual(before.runs[0]?.modelSelection, savedSelection);
           assert.deepEqual(before.thread.launchedFrom, { threadId: scope.thread!.threadId });
+          assert.equal(before.thread.lineage.hidden, parentEnabled ? undefined : true);
           assert.equal(before.messages.length, 1);
           const emptyRequest = { ...request, clientRequestId: "empty" };
           const empty = yield* service.createThreads(scope, emptyRequest);

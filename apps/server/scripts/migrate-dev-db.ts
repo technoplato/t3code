@@ -232,7 +232,7 @@ const FTS5_SHADOW_SUFFIXES = ["_data", "_idx", "_content", "_docsize", "_config"
 
 // Settled threads stay: they are most of real history, and the UI shows them. A fork stays listed
 // when its source is archived, so a family is visible while any listed member is (matching
-// isListedThreadLineage: subagents, side chats and workflow steps are never listed).
+// isListedThreadLineage: subagents, side chats, workflow steps and hidden threads are never listed).
 const memberIsVisible = (sql: SqlClient.SqlClient) => sql`
   member.deleted_at IS NULL
   AND json_extract(member.payload_json, '$.deletedAt') IS NULL

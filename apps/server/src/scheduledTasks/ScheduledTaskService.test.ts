@@ -2293,6 +2293,14 @@ it.effect(
           ...real,
           launch: (input) =>
             Ref.update(launchedHidden, (all) => [...all, input.hidden]).pipe(
+              // A save that lands while this launch is still going.
+              Effect.tap(() =>
+                input.title === "Unhidden mid-launch"
+                  ? sql`UPDATE scheduled_tasks SET hidden = 0 WHERE title = ${input.title}`.pipe(
+                      Effect.orDie,
+                    )
+                  : Effect.void,
+              ),
               Effect.as(makeStubLaunchResult(hiddenThreadId, input)),
             ),
         }),
@@ -2346,6 +2354,22 @@ it.effect(
 
         yield* service.runNow({ id: created.id });
         assert.deepEqual(yield* Ref.get(launchedHidden), [true]);
+        const boundThreadOf = (id: ScheduledTaskId) =>
+          service
+            .list()
+            .pipe(Effect.map(({ tasks }) => tasks.find((entry) => entry.id === id)?.threadId));
+        assert.strictEqual(yield* boundThreadOf(created.id), hiddenThreadId);
+
+        // A task unhidden while its first run launches must not keep that run's hidden thread.
+        const { task: raced } = yield* service.upsert({
+          ...baseInput,
+          id: ScheduledTaskId.make("task:unhidden-mid-launch"),
+          title: "Unhidden mid-launch",
+          threadMode: "fresh_session",
+          hidden: true,
+        });
+        yield* service.runNow({ id: raced.id });
+        assert.isNull(yield* boundThreadOf(raced.id));
 
         // Once bound to its own hidden thread, subsequent edits succeed cleanly.
         const { task: edited } = yield* service.upsert({
