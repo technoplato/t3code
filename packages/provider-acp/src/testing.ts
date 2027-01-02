@@ -27,6 +27,7 @@ export interface RecordedAcpConfigWrite {
 
 export interface FakeAcpRuntimeOptions {
   readonly sessionId?: string;
+  readonly agentScopeUnit?: string | undefined;
   readonly initializeResult?: EffectAcpSchema.InitializeResponse;
   readonly configOptions?: ReadonlyArray<EffectAcpSchema.SessionConfigOption>;
   readonly modes?: AcpSessionModeState;
@@ -710,6 +711,7 @@ export const makeFakeAcpRuntime = Effect.fn("AcpTesting.makeFakeAcpRuntime")(fun
         notifications.push({ method, payload });
         return options.onNotify ? options.onNotify(method, payload, controller) : Effect.void;
       }),
+    ...(options.agentScopeUnit === undefined ? {} : { agentScopeUnit: options.agentScopeUnit }),
   };
 
   const attach = (input: FakeAcpRuntimeAttachment): AcpSessionRuntime["Service"] => {

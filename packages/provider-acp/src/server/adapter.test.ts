@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 
 import { McpServerName } from "@t3tools/contracts/agentTools";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as Effect from "effect/Effect";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 
+import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import { acpMcpContext, acpUnnamedTextEndsInsideCode } from "./adapter.ts";
 
 describe("acpMcpContext", () => {
@@ -65,4 +71,49 @@ describe("acpUnnamedTextEndsInsideCode", () => {
     expect(acpUnnamedTextEndsInsideCode("Checking")).toBe(false);
     expect(acpUnnamedTextEndsInsideCode("")).toBe(false);
   });
+});
+
+describe("AcpSessionRuntime", () => {
+  it.effect("exposes the AgentScope unit and holds the spawned ACP child pid", () =>
+    Effect.gen(function* () {
+      const held: Array<readonly [string, number]> = [];
+      const child = ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(4242),
+        exitCode: Effect.never,
+        exitStatus: Effect.never,
+        isRunning: Effect.succeed(true),
+        kill: () => Effect.void,
+        stdin: Sink.drain,
+        stdout: Stream.never,
+        stderr: Stream.never,
+        all: Stream.never,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+        unref: Effect.succeed(Effect.void),
+      });
+      const runtime = yield* AcpSessionRuntime.make({
+        spawn: { command: "/usr/bin/fake-acp", args: ["acp"], shell: false },
+        cwd: process.cwd(),
+        clientInfo: { name: "t3-test", version: "0.0.0" },
+      }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() => Effect.succeed(child)),
+        ),
+        Effect.provideService(AgentScope, {
+          ...AgentScope.defaultValue(),
+          wrap: ({ command, args }) =>
+            Effect.succeed({
+              command,
+              args,
+              unit: "t3code-acp-unit-test.launch",
+              env: { T3CODE_AGENT_SCOPE_UNIT: "t3code-acp-unit-test.launch" },
+            }),
+          hold: (unit, pid) => Effect.sync(() => void held.push([unit, pid])),
+        }),
+      );
+      expect(runtime.agentScopeUnit).toBe("t3code-acp-unit-test.launch");
+      expect(held).toEqual([["t3code-acp-unit-test.launch", 4242]]);
+    }).pipe(Effect.scoped),
+  );
 });

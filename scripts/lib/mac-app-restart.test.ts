@@ -28,6 +28,7 @@ import {
   resolveInstalledBundleMtimeMs,
   restartInstalledMacApp,
   sanitizeMacLaunchEnv,
+  scheduleDetachedMacAppRestart,
   swapStagedMacAppIntoApplications,
 } from "./mac-app-restart.mjs";
 
@@ -893,6 +894,8 @@ describe("sanitizeMacLaunchEnv", () => {
       BROWSER: "/Applications/T3 Code (Custom).app/Contents/MacOS/T3 Code (Custom) -e ...",
       __CFBundleIdentifier: "com.technoplato.t3code",
       T3CODE_DESKTOP_HOST_SCOPE: "scope-1",
+      T3CODE_AGENT_SCOPE_UNIT: "t3code-acp-1.launch",
+      T3CODE_DETACHED_JOB: "1",
       T3CODE_THREAD_ID: "thread-1",
       T3_ACP_MCP_ENDPOINT: "http://127.0.0.1:3773/mcp",
       ANTIGRAVITY_APP_DATA_DIR: "/tmp/agy",
@@ -963,6 +966,45 @@ describe("sanitizeMacLaunchEnv", () => {
       HOME: "/Users/blackflag",
       SSL_CERT_FILE: "/Users/blackflag/certs/custom-corp.pem",
     });
+  });
+});
+
+describe("scheduleDetachedMacAppRestart", () => {
+  it("spawns the detached restart helper with T3CODE_DETACHED_JOB=1 and without T3 agent scope markers", () => {
+    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-detached-restart-test-"));
+    const previousUnit = process.env.T3CODE_AGENT_SCOPE_UNIT;
+    process.env.T3CODE_AGENT_SCOPE_UNIT = "t3code-acp-test.launch";
+    try {
+      const unref = vi.fn();
+      const spawn = vi.fn(
+        (
+          _command: string,
+          _args: ReadonlyArray<string>,
+          _options: {
+            readonly detached: boolean;
+            readonly stdio: ReadonlyArray<"ignore" | number>;
+            readonly env: NodeJS.ProcessEnv;
+          },
+        ) => ({ pid: 43210, unref }),
+      );
+      const scheduled = scheduleDetachedMacAppRestart({
+        installedAppPath: APP_PATH,
+        productName: PRODUCT_NAME,
+        stateDir: dir,
+        deps: { spawn },
+      });
+      expect(scheduled.pid).toBe(43210);
+      expect(unref).toHaveBeenCalledTimes(1);
+      expect(spawn).toHaveBeenCalledTimes(1);
+      const [, , spawnOptions] = spawn.mock.calls[0]!;
+      expect(spawnOptions.detached).toBe(true);
+      expect(spawnOptions.env.T3CODE_DETACHED_JOB).toBe("1");
+      expect(spawnOptions.env.T3CODE_AGENT_SCOPE_UNIT).toBeUndefined();
+    } finally {
+      if (previousUnit === undefined) delete process.env.T3CODE_AGENT_SCOPE_UNIT;
+      else process.env.T3CODE_AGENT_SCOPE_UNIT = previousUnit;
+      NodeFS.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

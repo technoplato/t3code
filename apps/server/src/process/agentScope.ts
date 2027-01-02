@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 
 import {
   type AgentControlGroups,
+  AGENT_DETACHED_JOB_ENV,
   type AgentProcess,
   AgentScope,
   agentScopeCommand,
@@ -12,11 +13,15 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Semaphore from "effect/Semaphore";
 
@@ -198,28 +203,45 @@ function macLineage(table: MacProcessTable, pid: number): ReadonlyArray<number> 
   }
 }
 
+const EMPTY_PID_SET: ReadonlySet<number> = new Set();
+
 /**
  * The processes of every tree whose root launchd runs and that started since `since`. What an
  * ended agent left is among them: launchd adopts it, and it is younger than the agent.
+ * Lineages passing through `excludeAncestors` (such as the T3 server or a still-live agent) are
+ * left out so a server or agent launched within the same second is never mistaken for a detached
+ * job.
  */
-export function macTreesStartedSince(table: MacProcessTable, since: number): ReadonlyArray<number> {
+export function macTreesStartedSince(
+  table: MacProcessTable,
+  since: number,
+  excludeAncestors: ReadonlySet<number> = EMPTY_PID_SET,
+): ReadonlyArray<number> {
   return [...table.keys()].filter((pid) => {
-    const root = table.get(macLineage(table, pid).at(-1)!)!;
-    return root.ppid === 1 && root.startedAt >= since;
+    const lineage = macLineage(table, pid);
+    const root = table.get(lineage.at(-1)!)!;
+    return (
+      root.ppid === 1 &&
+      root.startedAt >= since &&
+      (excludeAncestors.size === 0 || !lineage.some((ancestor) => excludeAncestors.has(ancestor)))
+    );
   });
 }
 
 /**
  * The marked processes to stop, with the children they started. An app the agent opened stays,
- * with everything under it, even when a job launched it and still waits for it. So does a process
- * whose executable, or an ancestor's, cannot be read.
+ * with everything under it, even when a job launched it and still waits for it. So does any process
+ * opted out with `T3CODE_DETACHED_JOB=1` (and its subtree), or a process whose executable, or an
+ * ancestor's, cannot be read.
  */
 export function selectMacJobs(
   table: MacProcessTable,
   marked: ReadonlyArray<number>,
   executables: ReadonlyMap<number, string>,
+  detachedJobs: ReadonlySet<number> = EMPTY_PID_SET,
 ): ReadonlyArray<number> {
   const isJob = (pid: number) => {
+    if (detachedJobs.has(pid)) return false;
     const executable = executables.get(pid);
     return executable !== undefined && !isMacApp(executable);
   };
@@ -235,12 +257,36 @@ export function selectMacJobs(
 const makeMac = Effect.gen(function* () {
   const clock = yield* Clock.Clock;
   const runner = yield* ProcessRunner.ProcessRunner;
+  const hostEnvironment = yield* HostProcess.Environment;
   const layerScope = yield* Effect.scope;
   const roots = new Map<number, AgentProcess>();
   /** When each running unit was launched, then when each ended unit was, until the next pass. */
   const launched = new Map<string, number>();
+  const unitPids = new Map<string, number>();
   const ended = new Map<string, number>();
   let passScheduled = false;
+
+  // Launch environment (`KERN_PROCARGS2`) is immutable for a process's lifetime, so caching by
+  // `(pid, startedAt)` lets concurrent idle-eviction probes and repeated sweeps skip redundant
+  // `sysctl` syscalls for unchanged processes.
+  const cachedLaunches = new Map<
+    number,
+    {
+      readonly startedAt: number;
+      readonly launch: MacProcessEnvironment.MacProcessLaunch | undefined;
+    }
+  >();
+  const tableReadLock = Semaphore.makeUnsafe(1);
+  const launchReadLock = Semaphore.makeUnsafe(1);
+  let waitingTable: Deferred.Deferred<Option.Option<MacProcessTable | undefined>> | null = null;
+
+  const pruneCachedLaunches = (table: MacProcessTable) => {
+    for (const [pid, cached] of cachedLaunches) {
+      if (table.get(pid)?.startedAt !== cached.startedAt) {
+        cachedLaunches.delete(pid);
+      }
+    }
+  };
 
   // Each read is a synchronous sysctl, so a long list is read in parts between other work.
   const readLaunches = (pids: ReadonlyArray<number>) =>
@@ -249,6 +295,55 @@ const makeMac = Effect.gen(function* () {
         Effect.tap(() => Effect.yieldNow),
       ),
     ).pipe(Effect.map((parts) => new Map(parts.flatMap((part) => [...part]))));
+
+  const readCachedLaunches = (table: MacProcessTable, pids: ReadonlyArray<number>) => {
+    if (pids.length === 0) {
+      return Effect.succeed(new Map<number, MacProcessEnvironment.MacProcessLaunch>());
+    }
+    const findUncached = () =>
+      pids.filter((pid) => {
+        const row = table.get(pid);
+        if (row === undefined) return false;
+        const cached = cachedLaunches.get(pid);
+        return cached === undefined || cached.startedAt !== row.startedAt;
+      });
+    const collectCached = () => {
+      const result = new Map<number, MacProcessEnvironment.MacProcessLaunch>();
+      for (const pid of pids) {
+        const row = table.get(pid);
+        if (row === undefined) continue;
+        const cached = cachedLaunches.get(pid);
+        if (
+          cached !== undefined &&
+          cached.startedAt === row.startedAt &&
+          cached.launch !== undefined
+        ) {
+          result.set(pid, cached.launch);
+        }
+      }
+      return result;
+    };
+    return Effect.suspend(() => {
+      if (findUncached().length === 0) return Effect.succeed(collectCached());
+      return launchReadLock.withPermits(1)(
+        Effect.gen(function* () {
+          const missing = findUncached();
+          if (missing.length > 0) {
+            const fresh = yield* readLaunches(missing);
+            for (const pid of missing) {
+              const row = table.get(pid);
+              if (row === undefined) continue;
+              cachedLaunches.set(pid, {
+                startedAt: row.startedAt,
+                launch: fresh.get(pid),
+              });
+            }
+          }
+          return collectCached();
+        }),
+      );
+    });
+  };
 
   const signal = (pids: ReadonlyArray<number>, name: NodeJS.Signals) => {
     for (const pid of pids) {
@@ -270,24 +365,89 @@ const makeMac = Effect.gen(function* () {
       Effect.orElseSucceed(() => undefined),
     );
 
+  const listProcessesAndPrune = listProcesses.pipe(
+    Effect.tap((table) =>
+      table === undefined ? Effect.void : Effect.sync(() => pruneCachedLaunches(table)),
+    ),
+  );
+
+  // Two-slot linearizable waiting-batch single-flight across concurrent `hasJobs` probes:
+  // callers share a `ps` read only if it has not started yet. Clearing `waitingTable` inside
+  // `tableReadLock` strictly before `listProcessesAndPrune` runs guarantees late callers see a
+  // post-arrival table rather than a snapshot captured before a newly detached job spawned.
+  const readCoalescedProcessTable: Effect.Effect<MacProcessTable | undefined> = Effect.suspend(() =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        const existing = waitingTable;
+        if (existing !== null) {
+          const joined = yield* restore(Deferred.await(existing));
+          if (Option.isSome(joined)) return joined.value;
+          return yield* restore(readCoalescedProcessTable);
+        }
+        const flight = Deferred.makeUnsafe<Option.Option<MacProcessTable | undefined>>();
+        waitingTable = flight;
+        const exit = yield* Effect.exit(
+          restore(
+            Effect.yieldNow.pipe(
+              Effect.andThen(
+                tableReadLock.withPermits(1)(
+                  Effect.sync(() => {
+                    if (waitingTable === flight) waitingTable = null;
+                  }).pipe(Effect.andThen(listProcessesAndPrune)),
+                ),
+              ),
+            ),
+          ),
+        );
+        if (waitingTable === flight) {
+          waitingTable = null;
+        }
+        if (Exit.isSuccess(exit)) {
+          yield* Deferred.succeed(flight, Option.some(exit.value));
+          return exit.value;
+        }
+        if (Cause.hasInterruptsOnly(exit.cause)) {
+          yield* Deferred.succeed(flight, Option.none());
+        } else {
+          yield* Deferred.failCause(flight, exit.cause);
+        }
+        return yield* Effect.failCause(exit.cause);
+      }),
+    ),
+  );
+
+  const selectLaunchedJobs = (
+    table: MacProcessTable,
+    candidates: ReadonlyArray<number>,
+    launches: ReadonlyMap<number, MacProcessEnvironment.MacProcessLaunch>,
+    matchesUnit: (unit: string) => boolean,
+  ) => {
+    const marked = candidates.filter((pid) => {
+      const unit = launches.get(pid)?.value;
+      return unit !== undefined && matchesUnit(unit);
+    });
+    if (marked.length === 0) return [];
+    const executables = new Map<number, string>();
+    const detachedJobs = new Set<number>();
+    for (const [pid, launch] of launches) {
+      executables.set(pid, launch.executable);
+      if (launch.detachedJob) detachedJobs.add(pid);
+    }
+    return selectMacJobs(table, marked, executables, detachedJobs);
+  };
+
   const reap = Effect.fn("agentScope.reapMacJobs")(function* (
     units: ReadonlyMap<string, number>,
     grace = true,
   ) {
     if (units.size === 0) return;
-    const table = yield* listProcesses;
+    const table = yield* tableReadLock.withPermits(1)(listProcessesAndPrune);
     if (table === undefined) return;
     // `lstart` has whole seconds.
     const since = Math.min(...units.values()) - 1000;
-    const candidates = macTreesStartedSince(table, since).filter((pid) => pid !== process.pid);
-    const launches = yield* readLaunches(candidates);
-    const marked = candidates.filter((pid) => units.has(launches.get(pid)?.value ?? ""));
-    if (marked.length === 0) return;
-    const jobs = selectMacJobs(
-      table,
-      marked,
-      new Map([...launches].map(([pid, launch]) => [pid, launch.executable])),
-    );
+    const candidates = macTreesStartedSince(table, since, new Set([process.pid]));
+    const launches = yield* readCachedLaunches(table, candidates);
+    const jobs = selectLaunchedJobs(table, candidates, launches, (value) => units.has(value));
     if (jobs.length === 0) return;
 
     yield* Effect.logInfo("Stopping processes an agent left running", {
@@ -298,7 +458,7 @@ const makeMac = Effect.gen(function* () {
     if (!grace) return;
     yield* Effect.sleep(MAC_TERMINATE_GRACE);
     // A pid may be another process by now: only one that started before the pass is the same.
-    const remaining = yield* listProcesses;
+    const remaining = yield* tableReadLock.withPermits(1)(listProcessesAndPrune);
     signal(
       jobs.filter((pid) => remaining?.get(pid)?.startedAt === table.get(pid)?.startedAt),
       "SIGKILL",
@@ -327,19 +487,49 @@ const makeMac = Effect.gen(function* () {
         };
       },
     },
-    wrap: ({ command, args, name }) =>
+    wrap: ({ command, args, name, env }) =>
       Effect.sync(() => {
         // Only the ACP runtime launches with `env`; nothing else would carry the marker.
         if (name !== "acp") return { command, args };
         const unit = `t3code-${name}-${NodeCrypto.randomUUID()}.launch`;
         launched.set(unit, clock.currentTimeMillisUnsafe());
-        return { command, args, unit, env: { [MAC_UNIT_VARIABLE]: unit } };
+        const launchEnv: Record<string, string> = { [MAC_UNIT_VARIABLE]: unit };
+        // Clear any inherited opt-out so unmarked agent leaks stay reaped unless a child opts out.
+        if (
+          hostEnvironment[AGENT_DETACHED_JOB_ENV] === "1" ||
+          env?.[AGENT_DETACHED_JOB_ENV] === "1"
+        ) {
+          launchEnv[AGENT_DETACHED_JOB_ENV] = "";
+        }
+        return { command, args, unit, env: launchEnv };
       }),
+    hold: (unit, pid) =>
+      Effect.sync(() => {
+        if (launched.has(unit)) unitPids.set(unit, pid);
+      }),
+    hasJobs: Effect.fn("AgentScope.hasJobs")(function* (unit) {
+      const launchedAt = launched.get(unit);
+      if (launchedAt === undefined) return false;
+      const table = yield* readCoalescedProcessTable;
+      // A failed process-table read cannot confirm that detached jobs have exited.
+      if (table === undefined) return true;
+      if (!launched.has(unit)) return false;
+      const since = launchedAt - 1000;
+      const unitPid = unitPids.get(unit);
+      const excluded = new Set<number>(
+        unitPid === undefined ? [process.pid] : [process.pid, unitPid],
+      );
+      const candidates = macTreesStartedSince(table, since, excluded);
+      if (candidates.length === 0) return false;
+      const launches = yield* readCachedLaunches(table, candidates);
+      return selectLaunchedJobs(table, candidates, launches, (value) => value === unit).length > 0;
+    }),
     // Returns at once: closing a session never waits for the process table.
     stop: Effect.fn("AgentScope.stop")(function* (unit) {
       const launchedAt = launched.get(unit);
       if (launchedAt === undefined) return;
       launched.delete(unit);
+      unitPids.delete(unit);
       ended.set(unit, launchedAt);
       if (passScheduled) return;
       passScheduled = true;
