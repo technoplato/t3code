@@ -2361,6 +2361,45 @@ it.effect(
         assert.strictEqual(edited.hidden, true);
         assert.strictEqual(edited.threadId, hiddenThreadId);
 
+        // Toggling hidden: false on a hidden-bound task without unbinding is rejected.
+        const rejectedUnhide = yield* service
+          .upsert({
+            ...baseInput,
+            id: created.id,
+            requireExisting: true,
+            threadId: hiddenThreadId,
+            threadMode: "fresh_session",
+            hidden: false,
+          })
+          .pipe(Effect.flip);
+        assert.isTrue(isScheduledTaskError(rejectedUnhide));
+        assert.include(rejectedUnhide.message.toLowerCase(), "hidden thread");
+
+        // Binding a visible task directly to a hidden thread is also rejected.
+        const rejectedVisibleOnHidden = yield* service
+          .upsert({
+            ...baseInput,
+            id: ScheduledTaskId.make("task:visible-on-hidden"),
+            threadId: hiddenThreadId,
+            threadMode: "continue",
+            hidden: false,
+          })
+          .pipe(Effect.flip);
+        assert.isTrue(isScheduledTaskError(rejectedVisibleOnHidden));
+        assert.include(rejectedVisibleOnHidden.message.toLowerCase(), "hidden thread");
+
+        // Unbinding allows toggling a hidden task back to visible cleanly (reverse state).
+        const { task: unhidden } = yield* service.upsert({
+          ...baseInput,
+          id: created.id,
+          requireExisting: true,
+          unbindThread: true,
+          threadMode: "fresh_session",
+          hidden: false,
+        });
+        assert.strictEqual(unhidden.hidden, false);
+        assert.isNull(unhidden.threadId);
+
         // Toggling hidden: true on an existing visible-bound task without unbinding is rejected.
         const { task: visibleBound } = yield* service.upsert({
           ...baseInput,

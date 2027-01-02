@@ -94,6 +94,24 @@ it("ranks thread mentions like the palette and leaves out subagent, remote-deleg
           relationshipToParent: "subagent",
         },
       }),
+      shell("hidden", "Model sweep", {
+        lineage: {
+          rootThreadId: ThreadId.make("hidden"),
+          parentThreadId: null,
+          relationshipToParent: null,
+          hidden: true,
+        },
+      }),
+      shell("hidden-side-chat", "Model hidden side chat", {
+        latestUserMessageAt: "2026-10-20T00:00:00.000Z",
+        lineage: {
+          rootThreadId: ThreadId.make("word"),
+          parentThreadId: ThreadId.make("word"),
+          relationshipToParent: null,
+          sideChat: true,
+          hidden: true,
+        },
+      }),
       shell("remote-delegate", "Model task", {
         delegatedFrom: {
           environmentId: EnvironmentId.make("env-parent"),

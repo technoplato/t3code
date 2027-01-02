@@ -1507,3 +1507,23 @@ it.effect(
       });
     }),
 );
+
+it.effect("ignores hidden: true on t3_thread_launch from non-linked callers", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, call } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        launched,
+      });
+      const res = yield* call("t3_thread_launch", {
+        projectId,
+        title: "Not allowed to hide",
+        hidden: true,
+      });
+      expect(res.at(-1)?.isFailure, JSON.stringify(res.at(-1)?.result)).toBe(false);
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.hidden).toBeUndefined();
+    }),
+  ),
+);

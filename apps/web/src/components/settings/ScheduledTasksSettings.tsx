@@ -2661,7 +2661,9 @@ function ScheduledTaskEditorForm({
             </div>
           ) : null}
 
-          {offersHidden && (draft.threadId === "" || session.task?.hidden === true) ? (
+          {offersHidden &&
+          (draft.threadId === "" ||
+            (session.task?.hidden === true && draft.threadId === session.task.threadId)) ? (
             <div className="flex items-center justify-between gap-4">
               <div className="min-w-0 space-y-1">
                 <Label htmlFor="scheduled-task-hidden">
@@ -2677,7 +2679,16 @@ function ScheduledTaskEditorForm({
                 id="scheduled-task-hidden"
                 aria-describedby="scheduled-task-hidden-description"
                 checked={draft.hidden}
-                onCheckedChange={(hidden) => setDraft((current) => ({ ...current, hidden }))}
+                onCheckedChange={(hidden) =>
+                  setDraft((current) => ({
+                    ...(!hidden &&
+                    session.task?.hidden === true &&
+                    current.threadId === session.task.threadId
+                      ? unbindDraftFromThread(current)
+                      : current),
+                    hidden,
+                  }))
+                }
               />
             </div>
           ) : null}

@@ -678,6 +678,8 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(linkOrigin === undefined || input.workflowRun === undefined
           ? {}
           : { workflowRun: input.workflowRun }),
+        // A link's word for it: hidden remote children only come from linked environments.
+        ...(linkOrigin === undefined || input.hidden !== true ? {} : { hidden: true }),
       }).pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {

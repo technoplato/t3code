@@ -24,6 +24,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import {
   applyShellStreamWireOptions,
   bufferShellLiveStream,
+  buildArchivedShellSnapshot,
   coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
@@ -1480,4 +1481,28 @@ describe("diffThreadShell and applyShellStreamWireOptions", () => {
         ]);
       }),
   );
+
+  it("buildArchivedShellSnapshot omits archived hidden threads", () => {
+    const visible = fullShell("archived-visible", { archivedAt: at(1_000) });
+    const hidden = fullShell("archived-hidden", {
+      archivedAt: at(2_000),
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: ThreadId.make("archived-hidden"),
+        hidden: true,
+      },
+    });
+    const snapshot = buildArchivedShellSnapshot({
+      projects: [],
+      snapshotSequence: 9,
+      threads: {
+        schemaVersion: 1,
+        snapshotSequence: 9,
+        threads: [],
+        archivedThreads: [visible, hidden],
+      },
+    });
+    expect(snapshot.threads.map((thread) => thread.id)).toEqual([visible.id]);
+  });
 });

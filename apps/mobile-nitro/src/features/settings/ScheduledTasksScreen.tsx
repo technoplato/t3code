@@ -1360,7 +1360,8 @@ function ScheduledTaskEditor(props: {
             </Caption>
           </View>
         ) : null}
-        {offersHidden && (draft.threadId === null || task?.hidden === true) ? (
+        {offersHidden &&
+        (draft.threadId === null || (task?.hidden === true && draft.threadId === task.threadId)) ? (
           <View key="hidden">
             <Hairline />
             <View
@@ -1380,7 +1381,14 @@ function ScheduledTaskEditor(props: {
                 value={draft.hidden}
                 disabled={disabled}
                 accessibilityTitle={m(msg("Run hidden"))}
-                onChange={(hidden) => updateDraft((current) => ({ ...current, hidden }))}
+                onChange={(hidden) =>
+                  updateDraft((current) => ({
+                    ...(!hidden && task?.hidden === true && current.threadId === task.threadId
+                      ? unbindDraftFromThread(current)
+                      : current),
+                    hidden,
+                  }))
+                }
               />
             </View>
             <Caption>

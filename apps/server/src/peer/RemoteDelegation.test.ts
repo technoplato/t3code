@@ -88,7 +88,10 @@ import * as RemoteDelegation from "./RemoteDelegation.ts";
 // would for a local child.
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box", { runScopedThreadWait: true });
+const box = descriptorOf("environment-box", "Box", {
+  runScopedThreadWait: true,
+  scheduledTaskHidden: true,
+});
 /** The box on a version whose thread waits name the thread's latest answer, whoever sent it. */
 const olderBox = descriptorOf("environment-box", "Box");
 const boxProject = ProjectId.make("project:box");
@@ -98,7 +101,7 @@ const modelSelection = { instanceId, model: "gpt-5.4" };
 
 type LaunchedWith = Pick<
   ThreadLaunch.ThreadLaunchInput,
-  "modelSelection" | "runtimeMode" | "interactionMode" | "workspaceStrategy"
+  "modelSelection" | "runtimeMode" | "interactionMode" | "workspaceStrategy" | "hidden"
 >;
 
 /** The thread the box launches for the task, which the test finishes. */
@@ -255,10 +258,11 @@ const boxProjects: ReadonlyArray<Project> = [
 interface BoxOptions {
   readonly defaultThreadEnvMode?: "local" | "worktree";
   readonly workspaceRoot?: string;
+  readonly descriptor?: typeof box;
 }
 
 const serveBox = (thread: BoxThread, options?: BoxOptions) =>
-  servePeer(box, boxToolkitLayer(thread, options)).pipe(
+  servePeer(options?.descriptor ?? box, boxToolkitLayer(thread, options)).pipe(
     Effect.tap((peer) =>
       options?.defaultThreadEnvMode === undefined
         ? Effect.void
@@ -753,6 +757,7 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
                     runtimeMode: input.runtimeMode,
                     interactionMode: input.interactionMode,
                     workspaceStrategy: input.workspaceStrategy,
+                    ...(input.hidden === undefined ? {} : { hidden: input.hidden }),
                   }),
                 ),
                 Effect.andThen(Effect.flatten(Ref.get(thread.afterLaunch))),
@@ -1038,6 +1043,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  options?: { readonly hidden?: boolean },
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1055,6 +1061,7 @@ const seedParent = (
       interactionMode: "default",
       branch: null,
       worktreePath: null,
+      ...(options?.hidden === true ? { hidden: true } : {}),
     });
     yield* laptopEnv.sink.write({
       commandId: CommandId.make("command:seed:laptop-parent"),
@@ -1227,6 +1234,7 @@ const captureThreadReads = (
 const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
+  readonly parentHidden?: boolean;
   readonly startRemote?: boolean;
   readonly box?: BoxOptions;
 }) =>
@@ -1240,7 +1248,9 @@ const setupDelegation = (options?: {
     const a = yield* makeLaptop(database, offers);
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection);
+    yield* seedParent(a, options?.parentModelSelection, {
+      ...(options?.parentHidden === true ? { hidden: true } : {}),
+    });
     return { thread, b, offers, database, a };
   });
 
@@ -2822,4 +2832,33 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
       });
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
+it.effect("hidden parent forwards hidden: true to a capable peer and refuses an older peer", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const capable = yield* setupDelegation({ parentHidden: true });
+      const delegated = yield* delegateToBox(capable.a);
+      expect(delegated.remoteChild.threadId).toBe(yield* Ref.get(capable.thread.launched));
+      expect((yield* Ref.get(capable.thread.launchedWith))?.hidden).toBe(true);
+
+      const older = yield* setupDelegation({
+        parentHidden: true,
+        box: { descriptor: olderBox },
+      });
+      const refused = yield* older.a.call("delegate_task", {
+        task: "Audit quietly on older box.",
+        target: {
+          environmentId: olderBox.environmentId,
+          providerInstanceId: instanceId,
+          model: "gpt-5.4",
+        },
+        mode: "async",
+        clientRequestId: "hidden-older-box",
+      });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain("does not support hidden threads");
+      expect(yield* Ref.get(older.thread.launched)).toBeNull();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

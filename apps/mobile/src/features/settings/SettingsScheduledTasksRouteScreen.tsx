@@ -1504,7 +1504,9 @@ function TaskForm({
               </Text>
             </>
           ) : null}
-          {offersHidden && (draft.threadId === null || draft.task?.hidden === true) ? (
+          {offersHidden &&
+          (draft.threadId === null ||
+            (draft.task?.hidden === true && draft.threadId === draft.task.threadId)) ? (
             <>
               <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
                 <Text textRole="body" className="min-w-0 flex-1 text-foreground">
@@ -1512,8 +1514,18 @@ function TaskForm({
                 </Text>
                 <ThemedSwitch
                   accessibilityLabel={gt`Run hidden`}
+                  disabled={saving}
                   value={draft.hidden}
-                  onValueChange={(hidden) => setDraft((current) => ({ ...current, hidden }))}
+                  onValueChange={(hidden) =>
+                    setDraft((current) => ({
+                      ...(!hidden &&
+                      current.task?.hidden === true &&
+                      current.threadId === current.task.threadId
+                        ? unbindDraftFromThread(current)
+                        : current),
+                      hidden,
+                    }))
+                  }
                 />
               </View>
               <Text className="px-4 pb-3 text-sm text-foreground-muted">

@@ -13822,7 +13822,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE t.deleted_at IS NULL${
               listedOnly
                 ? sql` AND ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
-                    AND ${indexedField("$.lineage.sideChat")} IS NOT 1`
+                    AND ${indexedField("$.lineage.sideChat")} IS NOT 1
+                    AND ${indexedField("$.lineage.hidden")} IS NOT 1`
                 : sql``
             }${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}${
               projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`
@@ -15092,7 +15093,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             FROM orchestration_v2_projection_threads t
             WHERE deleted_at IS NULL
               AND archived_at IS NULL
-              AND ${indexedField("$.lineage.relationshipToParent")} = 'subagent'
+              AND (${indexedField("$.lineage.relationshipToParent")} = 'subagent'
+                OR ${indexedField("$.lineage.hidden")} = 1)
             ORDER BY updated_at
           )
         `;

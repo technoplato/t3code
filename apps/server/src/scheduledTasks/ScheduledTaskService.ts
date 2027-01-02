@@ -2497,6 +2497,12 @@ export const layer = Layer.effect(
             { taskId },
           );
         }
+        if (!requireHidden && thread.lineage.hidden === true) {
+          return yield* taskError(
+            "Visible scheduled tasks cannot be bound to a hidden thread. Use a new thread or unbind the destination thread first.",
+            { taskId },
+          );
+        }
       },
     );
 
@@ -2537,7 +2543,6 @@ export const layer = Layer.effect(
       if (threadId !== null && input.threadMode !== "new_thread") {
         yield* requireDestinationThread(threadId, input.projectId, id, effectiveHidden);
       } else if (
-        effectiveHidden &&
         effectiveThreadMode !== "new_thread" &&
         input.unbindThread !== true &&
         initial?.threadId != null &&
@@ -2550,11 +2555,19 @@ export const layer = Layer.effect(
               taskError("Could not read the destination thread.", { taskId: id, cause }),
             ),
           );
-        if (existingDestination !== null && existingDestination.lineage.hidden !== true) {
-          return yield* taskError(
-            "Hidden scheduled tasks cannot be bound to a visible thread. Use a new thread or unbind the destination thread first.",
-            { taskId: id },
-          );
+        if (existingDestination !== null) {
+          if (effectiveHidden && existingDestination.lineage.hidden !== true) {
+            return yield* taskError(
+              "Hidden scheduled tasks cannot be bound to a visible thread. Use a new thread or unbind the destination thread first.",
+              { taskId: id },
+            );
+          }
+          if (!effectiveHidden && existingDestination.lineage.hidden === true) {
+            return yield* taskError(
+              "Visible scheduled tasks cannot be bound to a hidden thread. Use a new thread or unbind the destination thread first.",
+              { taskId: id },
+            );
+          }
         }
       }
       const workspaceStrategy = yield* resolveWorkspaceStrategy(
@@ -2692,23 +2705,26 @@ export const layer = Layer.effect(
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
       const hidden = input.hidden === undefined ? existingTask?.hidden === true : input.hidden;
-      if (
-        hidden &&
-        threadId !== null &&
-        threadId !== input.threadId &&
-        threadId !== initial?.threadId
-      ) {
+      if (threadId !== null) {
         const [destRow] = yield* sql<{ readonly is_hidden: number | null }>`
           SELECT CASE WHEN json_valid(payload_json)
             THEN json_extract(payload_json, '$.lineage.hidden') END AS is_hidden
           FROM orchestration_v2_projection_threads
           WHERE thread_id = ${threadId}
         `;
-        if (destRow !== undefined && destRow.is_hidden !== 1) {
-          return yield* taskError(
-            "Hidden scheduled tasks cannot be bound to a visible thread. Use a new thread or unbind the destination thread first.",
-            { taskId: id },
-          );
+        if (destRow !== undefined) {
+          if (hidden && destRow.is_hidden !== 1) {
+            return yield* taskError(
+              "Hidden scheduled tasks cannot be bound to a visible thread. Use a new thread or unbind the destination thread first.",
+              { taskId: id },
+            );
+          }
+          if (!hidden && destRow.is_hidden === 1) {
+            return yield* taskError(
+              "Visible scheduled tasks cannot be bound to a hidden thread. Use a new thread or unbind the destination thread first.",
+              { taskId: id },
+            );
+          }
         }
       }
       const { createdFrom } = existingTask ?? initial ?? input;

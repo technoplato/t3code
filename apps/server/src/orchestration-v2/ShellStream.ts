@@ -242,6 +242,19 @@ function buildActiveShellSnapshot(input: {
   };
 }
 
+export function buildArchivedShellSnapshot(input: {
+  readonly projects: ReadonlyArray<OrchestrationProjectShell>;
+  readonly threads: OrchestrationV2ThreadShellSnapshot;
+  readonly snapshotSequence: number;
+}) {
+  return {
+    schemaVersion: input.threads.schemaVersion,
+    snapshotSequence: input.snapshotSequence,
+    projects: input.projects,
+    threads: input.threads.archivedThreads.filter((thread) => thread.lineage.hidden !== true),
+  } as const;
+}
+
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"

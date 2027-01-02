@@ -78,6 +78,13 @@ it.effect(
           source: "manual",
         },
         {
+          id: "hidden",
+          host: "github.com",
+          repository: "acme/web",
+          number: 7,
+          source: "manual",
+        },
+        {
           id: "dismissed",
           host: "github.com",
           repository: "acme/web",
@@ -113,6 +120,7 @@ it.effect(
           settledOverride: ["settled", "archived"].includes(fixture.id) ? "settled" : null,
           settledAt: fixture.id === "auto-settled" ? archivedAt : null,
           ...(fixture.id === "side-chat" ? { lineage: { sideChat: true } } : {}),
+          ...(fixture.id === "hidden" ? { lineage: { hidden: true } } : {}),
           // Older threads can hold the same PR under two spellings of its key.
           pullRequests:
             fixture.id === "active"
@@ -294,6 +302,21 @@ it("signals linked-thread changes only when a linked answer could change", () =>
       event("thread.issue-synced", { issues: [] }),
     ].map(issueLinks),
   ).toEqual([null, "changed", null, "changed"]);
+
+  const hiddenLinks = makeLinkedThreadsChangeDetector();
+  expect(
+    [
+      event("thread.created", { lineage: { ...base.lineage, hidden: true } }),
+      event("thread.pull-request-synced", {
+        lineage: { ...base.lineage, hidden: true },
+        pullRequests: [link],
+      }),
+      event("thread.issue-synced", {
+        lineage: { ...base.lineage, hidden: true },
+        issues: [issue as never],
+      }),
+    ].map(hiddenLinks),
+  ).toEqual([null, null, null]);
 
   const afterRestart = makeLinkedThreadsChangeDetector();
   expect(afterRestart(event("thread.created", { title: "New" }))).toBe(null);

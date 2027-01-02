@@ -96,7 +96,11 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
       );
       // Unarchiving is not a shell removal, so this page is not refetched when another client
       // unarchives a thread; the thread is live again and no longer belongs here.
-      const shown = (environmentId: EnvironmentId, thread: { readonly id: ThreadId }) => {
+      const shown = (
+        environmentId: EnvironmentId,
+        thread: { readonly id: ThreadId; readonly lineage: { readonly hidden?: boolean } },
+      ) => {
+        if (thread.lineage.hidden === true) return false;
         const key = threadKey({ environmentId, threadId: thread.id });
         return !hidden.has(key) && !live.has(key);
       };
