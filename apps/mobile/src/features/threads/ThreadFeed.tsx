@@ -2962,12 +2962,12 @@ function renderFeedEntry(
             accessibilityLabel={unreadLabel}
             className="mb-3 mt-2 flex-row items-center gap-2.5"
           >
-            <View className="flex-1 bg-primary/35" style={{ height: StyleSheet.hairlineWidth }} />
+            <View className="h-px flex-1 bg-primary/35" />
             <Text className="shrink font-t3-medium text-xs text-primary-text">{unreadLabel}</Text>
-            <View className="flex-1 bg-primary/35" style={{ height: StyleSheet.hairlineWidth }} />
+            <View className="h-px flex-1 bg-primary/35" />
           </View>
         ) : captainSeparator === "consecutive" ? (
-          <View className="mb-3 mt-2 bg-separator" style={{ height: StyleSheet.hairlineWidth }} />
+          <View className="mb-3 mt-2 h-px bg-dot-separator" />
         ) : null}
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent

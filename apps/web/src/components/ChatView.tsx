@@ -4259,6 +4259,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn: anchorNewTurnWithScrollSync,
+    onUserSentMessage: () => traversalNavigationRef.current?.recordUserSentMessage(),
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,

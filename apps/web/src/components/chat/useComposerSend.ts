@@ -325,6 +325,7 @@ interface ComposerSendInput {
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
   readonly setKeepFullHistory: (threadKey: string, keep: boolean) => void;
   readonly anchorNewTurn: TimelineFollow["anchorNewTurn"];
+  readonly onUserSentMessage?: (() => void) | undefined;
   readonly acknowledgeActiveThreadWoke: () => void;
   /** Resolves true once the side chat started and got the message. */
   readonly onSideChat?: ((message: SideChatMessage | undefined) => Promise<boolean>) | undefined;
@@ -424,6 +425,7 @@ export function useComposerSend(input: ComposerSendInput) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn,
+    onUserSentMessage,
     acknowledgeActiveThreadWoke,
     onSideChat,
     sideChatDisabledReason,
@@ -1639,6 +1641,8 @@ export function useComposerSend(input: ComposerSendInput) {
         scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
         messageIdForSend,
       );
+    } else {
+      onUserSentMessage?.();
     }
     const optimisticMessage: ChatMessage = {
       id: messageIdForSend,

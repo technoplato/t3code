@@ -1,3 +1,8 @@
+import {
+  deriveCaptainMessageSeparators,
+  type CaptainMessageSeparatorKind,
+  type DeriveCaptainMessageSeparatorsInput,
+} from "@t3tools/client-runtime/state/captain";
 import { useLocale, useMessages } from "gt-react";
 import { useState } from "react";
 import type { MessageResolver } from "../../i18n/messages";
@@ -40,6 +45,35 @@ export function useStableHandoffRuns(
 ): ReadonlyArray<HandoffTimelineRun> {
   const [project] = useState(createHandoffRunsProjector);
   return project(runs);
+}
+
+function createCaptainMessageSeparatorsProjector() {
+  let current: ReadonlyMap<string, CaptainMessageSeparatorKind> = new Map();
+  return (
+    input: DeriveCaptainMessageSeparatorsInput,
+  ): ReadonlyMap<string, CaptainMessageSeparatorKind> => {
+    const next = deriveCaptainMessageSeparators(input);
+    if (next === current) return current;
+    if (next.size === current.size) {
+      let same = true;
+      for (const [id, kind] of next) {
+        if (current.get(id) !== kind) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return current;
+    }
+    current = next;
+    return current;
+  };
+}
+
+export function useStableCaptainMessageSeparators(
+  input: DeriveCaptainMessageSeparatorsInput,
+): ReadonlyMap<string, CaptainMessageSeparatorKind> {
+  const [project] = useState(createCaptainMessageSeparatorsProjector);
+  return project(input);
 }
 
 interface TimelineRowsEntry {

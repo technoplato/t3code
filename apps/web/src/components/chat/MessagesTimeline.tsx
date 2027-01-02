@@ -42,7 +42,6 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import { type MeasuredViewRow, visibleViewItems } from "@t3tools/client-runtime/client-view";
-import { deriveCaptainMessageSeparators } from "@t3tools/client-runtime/state/captain";
 import {
   areThreadTraversalControlsEqual,
   collectTraversableThreadItems,
@@ -229,7 +228,12 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
-import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
+import {
+  useStableCaptainMessageSeparators,
+  useStableHandoffRuns,
+  useIncrementalTimelineRows,
+  useStableRows,
+} from "./useTimelineRows";
 import {
   resolveGlobalThinkingVisibility,
   resolveThreadInlineAssetsExpansion,
@@ -2120,16 +2124,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
       });
     }
   }
-  const captainMessageSeparators = deriveCaptainMessageSeparators({
-    isCaptain: isCaptainTimeline,
-    rows,
-    unreadWatermarkMs: activeCaptainUnreadWatermarkMs,
-  });
 
   const traversalWindowViewingRef = useRef(true);
   const traversalRuntimeRef = useRef<{
     identity: string;
     state: ThreadTraversalState;
+    preVisitCaptured: boolean;
     controls: ThreadTraversalControls;
     userGestureActive: boolean;
     suppressUserScrollUntilMs: number;
@@ -2139,13 +2139,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const ensureTraversalRuntime = () => {
     let runtime = traversalRuntimeRef.current;
     if (runtime === null || runtime.identity !== listIdentityKey) {
+      const initialState = createInitialThreadTraversalState({
+        preVisitLastVisitedAt: openingLastVisitedAt,
+        savedScrollPosition: openingSavedScrollPosition,
+        viewing: traversalWindowViewingRef.current,
+      });
       runtime = {
         identity: listIdentityKey,
-        state: createInitialThreadTraversalState({
-          preVisitLastVisitedAt: openingLastVisitedAt,
-          savedScrollPosition: openingSavedScrollPosition,
-          viewing: traversalWindowViewingRef.current,
-        }),
+        state: initialState,
+        preVisitCaptured:
+          initialState.unreadWatermarkMs !== null || initialState.initialSavedAnchor !== null,
         controls: EMPTY_THREAD_TRAVERSAL_CONTROLS,
         userGestureActive: false,
         suppressUserScrollUntilMs: 0,
@@ -2154,6 +2157,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       };
       traversalRuntimeRef.current = runtime;
     } else if (
+      !runtime.preVisitCaptured &&
       runtime.state.unreadWatermarkMs === null &&
       runtime.state.initialSavedAnchor === null &&
       (openingLastVisitedAt != null || openingSavedScrollPosition !== null)
@@ -2163,6 +2167,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
         preVisitLastVisitedAt: openingLastVisitedAt,
         savedScrollPosition: openingSavedScrollPosition,
       });
+      if (runtime.state.unreadWatermarkMs !== null || runtime.state.initialSavedAnchor !== null) {
+        runtime.preVisitCaptured = true;
+      }
     }
     return runtime;
   };
@@ -2438,6 +2445,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   });
   const recordUserSentMessageStable = useStableCallback((): void => {
     const runtime = ensureTraversalRuntime();
+    runtime.preVisitCaptured = true;
     runtime.userGestureActive = false;
     runtime.state = transitionThreadTraversalState(runtime.state, {
       type: "userSentMessage",
@@ -2746,6 +2754,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
       };
     },
   );
+
+  const captainMessageSeparators = useStableCaptainMessageSeparators({
+    isCaptain: isCaptainTimeline,
+    rows,
+    unreadWatermarkMs: activeCaptainUnreadWatermarkMs,
+  });
 
   // Built from props after the last hook so the compiler can memoize the row context; a map
   // made before a hook would rebuild it, and re-render every row, on each streamed update.

@@ -460,7 +460,7 @@ function getTimelineThemeStyles(theme: Theme): TimelineThemeStyles {
     cached = {
       userBubble: { background: theme.userBubble, cornerRadius: 20 },
       divider: { background: theme.borderSubtle },
-      captainDivider: { background: theme.separator },
+      captainDivider: { background: theme.dotSeparator },
       captainUnreadDivider: { background: colorWithAlpha(theme.primaryText, 0.35) },
       skeletonIcon: { background: theme.subtleStrong, cornerRadius: 4 },
       skeletonBar: { background: theme.subtleStrong, cornerRadius: 5 },
@@ -2233,7 +2233,7 @@ function SentMessageEntry(props: {
             fontSize={12}
             fontWeight="medium"
             color={theme.primaryText}
-            numberOfLines={1}
+            numberOfLines={2}
             layout={CAPTAIN_UNREAD_LABEL}
           >
             {unreadLabel}

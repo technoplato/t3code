@@ -66,6 +66,7 @@ import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { thoughtPreviewMarkdown } from "./TimelineWorkEntryRow.logic";
 import { wordsHast } from "~/markdown/wordsHast";
 import { TimelineRowCtx } from "./timelineRowContext";
+import { CaptainTimelineContext } from "./TimelineRowParts";
 import { collectThreadFindRanges } from "./threadFindHighlights";
 import { pendingThreadMessageJump, requestThreadMessageJump } from "./threadMessageJump";
 import type { TimelineNavigation } from "./timelineViewport";
@@ -4032,5 +4033,82 @@ describe("MessagesTimeline message traversal", () => {
       />,
     );
     expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the captain unread divider on reply and never resurrects openingLastVisitedAt", async () => {
+    const routeThreadKey = `environment-local:thread-captain-unread-${Math.random().toString(36).slice(2)}`;
+    const t1 = "2026-03-17T20:01:00.000Z";
+    const t2 = "2026-03-17T20:02:00.000Z";
+    const t3 = "2026-03-17T20:03:00.000Z";
+    const t4 = "2026-03-17T20:04:00.000Z";
+    const sent = (id: string, createdAt: string, text: string): Entry => ({
+      kind: "sent-message",
+      id,
+      createdAt,
+      runId: null,
+      text,
+    });
+    const traversalRef = createRef<TimelineTraversalNavigation>();
+    const initialEntries: Entry[] = [
+      sent("captain-1", t1, "First captain update."),
+      sent("captain-2", t2, "Second captain update while away."),
+    ];
+
+    const renderCaptainTimeline = (entries: Entry[]) => (
+      <CaptainTimelineContext value>
+        <div className="relative flex h-80 w-[640px] flex-col">
+          <MessagesTimeline
+            {...baseProps()}
+            routeThreadKey={routeThreadKey}
+            displayThreadKey={routeThreadKey}
+            timelineEntries={entries}
+            openingLastVisitedAt={t1}
+            traversalNavigationRef={traversalRef}
+          />
+        </div>
+      </CaptainTimelineContext>
+    );
+
+    await using screen = await renderElement(renderCaptainTimeline(initialEntries));
+
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelector('[data-captain-message-divider="unread"]'),
+      ).not.toBeNull();
+    });
+    expect(
+      screen.container.querySelector('[data-captain-message-divider="consecutive"]'),
+    ).toBeNull();
+
+    // Replying clears "New" immediately and replaces it with the consecutive gray hairline.
+    await act(async () => {
+      traversalRef.current?.recordUserSentMessage();
+    });
+
+    await vi.waitFor(() => {
+      expect(screen.container.querySelector('[data-captain-message-divider="unread"]')).toBeNull();
+      expect(
+        screen.container.querySelector('[data-captain-message-divider="consecutive"]'),
+      ).not.toBeNull();
+    });
+
+    // Subsequent syncs and live replies with the same openingLastVisitedAt must NOT resurrect "New".
+    const afterReplyEntries: Entry[] = [
+      ...initialEntries,
+      {
+        ...message("Thanks, keep going", { role: "user", createdAt: t3, updatedAt: t3 }, "user-3"),
+        createdAt: t3,
+      },
+      sent("captain-3", t4, "Live follow-up reply from captain."),
+    ];
+    await screen.rerender(renderCaptainTimeline(afterReplyEntries));
+
+    await vi.waitFor(() => {
+      expect(screen.container.textContent).toContain("Live follow-up reply from captain.");
+    });
+    expect(screen.container.querySelector('[data-captain-message-divider="unread"]')).toBeNull();
+    expect(
+      screen.container.querySelectorAll('[data-captain-message-divider="consecutive"]').length,
+    ).toBe(1);
   });
 });
