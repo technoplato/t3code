@@ -494,3 +494,52 @@ it("streams determinate PDF download progress, supports Cancel + Try again, and 
     vi.unstubAllGlobals();
   }
 });
+
+it("does not poison pdfByteCache when a response is corrupt or non-PDF, and recovers on Try again", async () => {
+  pdfByteCache.clear();
+  const validBytes = new Uint8Array(await testPdf().arrayBuffer());
+  const url = "https://files.example.test/corrupt-then-valid.pdf";
+  const cacheKey = 't3-pdf:file:["env-1","","/repo/corrupt-then-valid.pdf","rev-corrupt"]';
+  let attempt = 0;
+  const originalFetch = globalThis.fetch;
+  const mockFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => {
+    attempt += 1;
+    if (attempt === 1) {
+      return new Response("<html><body>Sign in</body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+    }
+    return new Response(validBytes, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Length": String(validBytes.byteLength),
+      },
+    });
+  });
+  vi.stubGlobal("fetch", (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    input === url ? mockFetch(input, init) : originalFetch(input, init),
+  );
+  try {
+    const container = document.createElement("div");
+    container.style.cssText = "display:flex;width:500px;height:600px";
+    await using screen = await render(
+      <PdfViewer src={url} title="corrupt-then-valid.pdf" cacheKey={cacheKey} />,
+      { container },
+    );
+
+    await expect.element(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    // Corrupt non-PDF bytes must never enter pdfByteCache.
+    expect(pdfByteCache.has(cacheKey)).toBe(false);
+
+    // Retry fetches fresh valid PDF bytes and caches them only after pdf.js opens cleanly.
+    await screen.getByRole("button", { name: "Try again" }).click();
+    await expect.element(screen.getByText("1 / 2 pages"), { timeout: 10_000 }).toBeVisible();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(pdfByteCache.has(cacheKey)).toBe(true);
+  } finally {
+    pdfByteCache.clear();
+    vi.unstubAllGlobals();
+  }
+});

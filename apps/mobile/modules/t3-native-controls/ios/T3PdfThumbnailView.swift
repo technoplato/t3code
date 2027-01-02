@@ -28,11 +28,12 @@ final class T3PdfThumbnailView: ExpoView {
   private let spinner = UIActivityIndicatorView(style: .medium)
   private var activeTask: URLSessionDownloadTask?
   private var loadGeneration = 0
+  private var reloadScheduled = false
 
   var uri: String? {
     didSet {
       if oldValue != uri {
-        reload()
+        scheduleReload()
       }
     }
   }
@@ -40,12 +41,18 @@ final class T3PdfThumbnailView: ExpoView {
   var cacheKey: String? {
     didSet {
       if oldValue != cacheKey {
-        reload()
+        scheduleReload()
       }
     }
   }
 
-  var fileName: String?
+  var fileName: String? {
+    didSet {
+      if oldValue != fileName, imageView.image == nil {
+        scheduleReload()
+      }
+    }
+  }
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -73,6 +80,18 @@ final class T3PdfThumbnailView: ExpoView {
 
   deinit {
     activeTask?.cancel()
+  }
+
+  /// Coalesces sequential Expo prop setters (`uri`, `cacheKey`, `fileName`) onto the next
+  /// main runloop tick so downloads start once with the final `cacheKey` and `fileName`.
+  private func scheduleReload() {
+    guard !reloadScheduled else { return }
+    reloadScheduled = true
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      self.reloadScheduled = false
+      self.reload()
+    }
   }
 
   private func reload() {
@@ -103,24 +122,26 @@ final class T3PdfThumbnailView: ExpoView {
     let diskCacheKey = cacheKey?.isEmpty == false ? cacheKey : nil
     let preferredTitle = fileName ?? "Document.pdf"
 
-    // Local file:// URL or disk-cache hit: render off the main thread with zero network transfer.
+    // Local file:// URL or pinned disk-cache hit: render off the main thread with zero network transfer.
     if url.isFileURL {
       renderFromFileURL(
         url,
         memoryKey: memoryKey,
         targetWidth: targetWidth,
         generation: generation,
+        pinnedCacheKey: nil,
         deleteAfterRender: false
       )
       return
     }
     if let diskCacheKey, !T3PdfDiskCache.isExternalUrlKey(diskCacheKey),
-       let cachedFileURL = T3PdfDiskCache.shared.cachedFileURL(forKey: diskCacheKey) {
+       let cachedFileURL = T3PdfDiskCache.shared.pin(key: diskCacheKey) {
       renderFromFileURL(
         cachedFileURL,
         memoryKey: memoryKey,
         targetWidth: targetWidth,
         generation: generation,
+        pinnedCacheKey: diskCacheKey,
         deleteAfterRender: false
       )
       return
@@ -210,17 +231,23 @@ final class T3PdfThumbnailView: ExpoView {
     memoryKey: NSString,
     targetWidth: CGFloat,
     generation: Int,
+    pinnedCacheKey: String?,
     deleteAfterRender: Bool
   ) {
     Self.renderQueue.async { [weak self] in
       defer {
+        if let pinnedCacheKey {
+          T3PdfDiskCache.shared.unpin(key: pinnedCacheKey)
+        }
         if deleteAfterRender {
           try? FileManager.default.removeItem(at: fileURL)
         }
       }
-      guard let document = PDFDocument(url: fileURL),
-            let result = Self.renderFirstPage(document: document, maxPixelWidth: targetWidth)
-      else {
+      let rendered: (image: UIImage, pageCount: Int)? = autoreleasepool {
+        guard let document = PDFDocument(url: fileURL) else { return nil }
+        return Self.renderFirstPage(document: document, maxPixelWidth: targetWidth)
+      }
+      guard let result = rendered else {
         DispatchQueue.main.async {
           guard let self, self.loadGeneration == generation else { return }
           self.spinner.stopAnimating()

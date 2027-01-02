@@ -34,6 +34,7 @@ interface NativeDownloadFileResult {
   readonly localUri: string;
   readonly cacheDirUri: string;
   readonly cached: boolean;
+  readonly cacheKey?: string;
 }
 
 interface NativeDownloadProgressEvent {
@@ -59,6 +60,7 @@ const NativeControls = requireNativeModule<{
     webLink: boolean,
     cacheKey: string | null,
   ) => Promise<NativeDownloadFileResult>;
+  releaseDownloadedFile?: (localUri: string, cacheKey: string | null) => Promise<void>;
   cancelFileDownload?: (identifier: string) => Promise<void>;
   isPdfCached?: (cacheKey: string) => boolean;
   presentFiles(
@@ -129,9 +131,16 @@ function NativePdfPreview(props: {
 
   const canceledRef = useRef(false);
   const presentingRef = useRef(false);
+  const activeDownloadIdRef = useRef<string | null>(null);
+  const ownedDownloadRef = useRef<{
+    readonly localUri: string;
+    readonly cacheKey: string | null;
+    readonly cached: boolean;
+  } | null>(null);
   const pendingLocalUriRef = useRef<{
     readonly uri: string;
     readonly cacheKey: string | null;
+    readonly cached: boolean;
   } | null>(null);
   const dismissFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shareControllerRef = useRef<AbortController | null>(null);
@@ -140,48 +149,67 @@ function NativePdfPreview(props: {
   const onPresent = useEffectEvent((isFinished: () => boolean) => props.onPresent?.(isFinished));
   const onOpenError = useEffectEvent((error: unknown) => props.onOpenError?.(error));
 
-  const launchNativeQuickLook = useEffectEvent((uri: string, cacheKey: string | null) => {
-    if (canceledRef.current || presentingRef.current) return;
-    presentingRef.current = true;
-    if (dismissFallbackTimerRef.current !== null) {
-      clearTimeout(dismissFallbackTimerRef.current);
-      dismissFallbackTimerRef.current = null;
-    }
-    onPresent(() => NativeControls.isFilePreviewFinished(identifier));
-    void NativeControls.presentFile(
-      uri,
-      fileName,
-      source.sourceIdentifier ?? "",
-      identifier,
-      source.webLink ?? false,
-      cacheKey,
-    )
-      .catch((error: unknown) => {
-        if (canceledRef.current || isCancellationError(error)) return;
-        onOpenError(error);
-      })
-      .finally(() => {
-        if (!canceledRef.current) onRequestClose();
-      });
+  const releaseOwnedDownload = useEffectEvent(() => {
+    const owned = ownedDownloadRef.current;
+    if (!owned) return;
+    ownedDownloadRef.current = null;
+    void NativeControls.releaseDownloadedFile?.(
+      owned.localUri,
+      owned.cached ? owned.cacheKey : null,
+    ).catch(() => undefined);
   });
 
+  const launchNativeQuickLook = useEffectEvent(
+    (uri: string, cacheKey: string | null, cached: boolean) => {
+      if (canceledRef.current || presentingRef.current) return;
+      presentingRef.current = true;
+      if (dismissFallbackTimerRef.current !== null) {
+        clearTimeout(dismissFallbackTimerRef.current);
+        dismissFallbackTimerRef.current = null;
+      }
+      // Uncached `t3-preview-*` temp directories transfer ownership to `presentFile` directly;
+      // cached files keep their download pin until Quick Look closes (or unmount).
+      if (!cached && ownedDownloadRef.current?.localUri === uri) {
+        ownedDownloadRef.current = null;
+      }
+      onPresent(() => NativeControls.isFilePreviewFinished(identifier));
+      void NativeControls.presentFile(
+        uri,
+        fileName,
+        source.sourceIdentifier ?? "",
+        identifier,
+        source.webLink ?? false,
+        cacheKey,
+      )
+        .catch((error: unknown) => {
+          if (canceledRef.current || isCancellationError(error)) return;
+          onOpenError(error);
+        })
+        .finally(() => {
+          releaseOwnedDownload();
+          if (!canceledRef.current) onRequestClose();
+        });
+    },
+  );
+
   const scheduleQuickLookAfterModalDismiss = useEffectEvent(
-    (localUri: string, cacheKey: string | null) => {
+    (localUri: string, cacheKey: string | null, cached: boolean) => {
       if (canceledRef.current) return;
       if (!modalVisible) {
-        launchNativeQuickLook(localUri, cacheKey);
+        launchNativeQuickLook(localUri, cacheKey, cached);
         return;
       }
-      pendingLocalUriRef.current = { uri: localUri, cacheKey };
+      pendingLocalUriRef.current = { uri: localUri, cacheKey, cached };
       setModalVisible(false);
-      // iOS can occasionally drop Modal.onDismiss during competing transitions; keep a tight fallback.
+      // Native `T3NativeFilePresentation.show` also waits for UIKit modal dismissal; keep a
+      // 350 ms fallback only in case React Native drops Modal.onDismiss.
       dismissFallbackTimerRef.current = setTimeout(() => {
         const pending = pendingLocalUriRef.current;
         if (pending && !canceledRef.current) {
           pendingLocalUriRef.current = null;
-          launchNativeQuickLook(pending.uri, pending.cacheKey);
+          launchNativeQuickLook(pending.uri, pending.cacheKey, pending.cached);
         }
-      }, 80);
+      }, 350);
     },
   );
 
@@ -189,7 +217,7 @@ function NativePdfPreview(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- presents Quick Look immediately on cache hit
   useEffect(() => {
     if (!instantOpen || !source.uri) return;
-    launchNativeQuickLook(source.uri, source.cacheKey ?? null);
+    launchNativeQuickLook(source.uri, source.cacheKey ?? null, true);
   }, [instantOpen, source.uri, source.cacheKey]);
 
   // Download with live progress when opening from network or after RPC resolution completes.
@@ -202,12 +230,14 @@ function NativePdfPreview(props: {
     const uri = source.uri;
     const cacheKey = source.cacheKey ?? null;
     const downloadId = `${identifier}:${downloadAttempt}`;
+    activeDownloadIdRef.current = downloadId;
 
     // If the resolved revision hits T3PdfDiskCache, skip downloading and hand straight to Quick Look.
     if (uri.startsWith("file:") || (cacheKey && NativeControls.isPdfCached?.(cacheKey) === true)) {
+      activeDownloadIdRef.current = null;
       void Promise.resolve().then(() => {
         if (active && !canceledRef.current) {
-          scheduleQuickLookAfterModalDismiss(uri, cacheKey);
+          scheduleQuickLookAfterModalDismiss(uri, cacheKey, true);
         }
       });
       return () => {
@@ -216,9 +246,10 @@ function NativePdfPreview(props: {
     }
 
     if (typeof NativeControls.downloadFile !== "function") {
+      activeDownloadIdRef.current = null;
       void Promise.resolve().then(() => {
         if (active && !canceledRef.current) {
-          scheduleQuickLookAfterModalDismiss(uri, cacheKey);
+          scheduleQuickLookAfterModalDismiss(uri, cacheKey, false);
         }
       });
       return () => {
@@ -238,10 +269,28 @@ function NativePdfPreview(props: {
 
     void NativeControls.downloadFile(uri, fileName, downloadId, source.webLink ?? false, cacheKey)
       .then((result) => {
-        if (!active || canceledRef.current) return;
-        scheduleQuickLookAfterModalDismiss(result.localUri, cacheKey);
+        if (activeDownloadIdRef.current === downloadId) {
+          activeDownloadIdRef.current = null;
+        }
+        const resolvedCacheKey = result.cached ? (result.cacheKey ?? cacheKey) : null;
+        if (!active || canceledRef.current) {
+          void NativeControls.releaseDownloadedFile?.(result.localUri, resolvedCacheKey).catch(
+            () => undefined,
+          );
+          return;
+        }
+        releaseOwnedDownload();
+        ownedDownloadRef.current = {
+          localUri: result.localUri,
+          cacheKey: resolvedCacheKey,
+          cached: result.cached,
+        };
+        scheduleQuickLookAfterModalDismiss(result.localUri, resolvedCacheKey, result.cached);
       })
       .catch((error: unknown) => {
+        if (activeDownloadIdRef.current === downloadId) {
+          activeDownloadIdRef.current = null;
+        }
         if (!active || canceledRef.current || isCancellationError(error)) return;
         if (source.webLink && isFileResponseMismatch(error)) {
           setModalVisible(false);
@@ -254,6 +303,9 @@ function NativePdfPreview(props: {
 
     return () => {
       active = false;
+      if (activeDownloadIdRef.current === downloadId) {
+        activeDownloadIdRef.current = null;
+      }
       progressSubscription?.remove();
       void NativeControls.cancelFileDownload?.(downloadId).catch(() => undefined);
     };
@@ -279,7 +331,12 @@ function NativePdfPreview(props: {
         dismissFallbackTimerRef.current = null;
       }
       shareControllerRef.current?.abort();
-      void NativeControls.cancelFileDownload?.(identifier).catch(() => undefined);
+      const activeDownloadId = activeDownloadIdRef.current;
+      activeDownloadIdRef.current = null;
+      if (activeDownloadId) {
+        void NativeControls.cancelFileDownload?.(activeDownloadId).catch(() => undefined);
+      }
+      releaseOwnedDownload();
       if (presentingRef.current) {
         void NativeControls.dismissFile(identifier).catch(() => undefined);
       }
@@ -290,7 +347,12 @@ function NativePdfPreview(props: {
     canceledRef.current = true;
     pendingLocalUriRef.current = null;
     shareControllerRef.current?.abort();
-    void NativeControls.cancelFileDownload?.(identifier).catch(() => undefined);
+    const activeDownloadId = activeDownloadIdRef.current;
+    activeDownloadIdRef.current = null;
+    if (activeDownloadId) {
+      void NativeControls.cancelFileDownload?.(activeDownloadId).catch(() => undefined);
+    }
+    releaseOwnedDownload();
     setModalVisible(false);
     onRequestClose();
   };
@@ -298,8 +360,10 @@ function NativePdfPreview(props: {
   const handleRetry = () => {
     setDownloadError(null);
     setProgress(null);
-    if (source.resolutionPhase === "error" || source.onRetryResolution) {
+    releaseOwnedDownload();
+    if (source.resolutionPhase === "error" || (remoteActions && source.onRetryResolution)) {
       source.onRetryResolution?.();
+      return;
     }
     setDownloadAttempt((value) => value + 1);
   };
@@ -340,7 +404,7 @@ function NativePdfPreview(props: {
     const pending = pendingLocalUriRef.current;
     if (pending && !canceledRef.current) {
       pendingLocalUriRef.current = null;
-      launchNativeQuickLook(pending.uri, pending.cacheKey);
+      launchNativeQuickLook(pending.uri, pending.cacheKey, pending.cached);
     }
   };
 

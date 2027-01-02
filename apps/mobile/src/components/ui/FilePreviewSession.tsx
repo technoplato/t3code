@@ -99,6 +99,7 @@ async function refreshAssetUrlForPreview(
 async function resolvePreviewUri(
   rawItem: FilePreviewItem,
   signal: AbortSignal,
+  options?: { readonly forceRefresh?: boolean },
 ): Promise<ResolvedPreviewUri | null> {
   const m = await getMessages();
   const item = rawItem.resolveTarget ? await rawItem.resolveTarget(signal) : rawItem;
@@ -125,7 +126,8 @@ async function resolvePreviewUri(
   }
 
   // Fast path: caller (e.g. rendered inline PDF thumbnail tile) already has a valid signed URL + revision.
-  if (item.resolvedUri && item.cacheKey) {
+  // Skip on forceRefresh (Retry) so expired signed URLs or edited files always re-mint from server.
+  if (!options?.forceRefresh && item.resolvedUri && item.cacheKey) {
     return {
       uri: item.resolvedUri + (item.srcFragment ?? ""),
       cacheKey: item.cacheKey,
@@ -150,13 +152,13 @@ async function resolvePreviewUri(
         fallbackMessage: remotePreviewFailureMessage(error, m),
       });
     });
+  // Fresh server fileRevision always wins over a caller-supplied cacheKey so edited PDFs never hit stale cache.
   const cacheKey =
-    item.cacheKey ??
     pdfAssetCacheKey(
       item.environmentId,
       item.resource,
       refreshed.fileRevision ?? item.fileRevision,
-    );
+    ) ?? item.cacheKey;
   return {
     uri: refreshed.url + (item.srcFragment ?? ""),
     ...(cacheKey ? { cacheKey } : {}),
@@ -190,7 +192,6 @@ function ResolvedFilePreview(
     readonly onPageChange?: (index: number) => void;
     readonly onOpenError?: (error: unknown) => void;
     readonly onPresent: (isFinished: () => boolean) => void;
-    readonly onRetrySession: () => void;
     readonly onAttachFile?: FilePreviewModalProps["onAttachFile"];
   },
 ) {
@@ -219,6 +220,8 @@ function ResolvedFilePreview(
     return cacheKey ? { cacheKey } : {};
   });
   const [resolutionError, setResolutionError] = useState<string | null>(null);
+  const [resolveAttempt, setResolveAttempt] = useState(0);
+  const forceRefreshSelectedRef = useRef(false);
   const inFlightRef = useRef(new Map<number, AbortController>());
   const settledRef = useRef(
     new Set<number>(
@@ -274,7 +277,10 @@ function ResolvedFilePreview(
       }
       const controller = new AbortController();
       inFlight.set(index, controller);
-      void resolvePreviewUri(item, controller.signal).then(
+      const forceRefresh =
+        resolveAttempt > 0 && index === selectedIndex && forceRefreshSelectedRef.current;
+      if (forceRefresh) forceRefreshSelectedRef.current = false;
+      void resolvePreviewUri(item, controller.signal, { forceRefresh }).then(
         (resolved) => {
           inFlight.delete(index);
           if (!mountedRef.current || controller.signal.aborted) {
@@ -317,7 +323,7 @@ function ResolvedFilePreview(
         },
       );
     }
-  }, [activeIndex, items, selectedIndex]);
+  }, [activeIndex, items, selectedIndex, resolveAttempt]);
 
   const rawSelected = resolvedMeta.item ?? items[selectedIndex]!;
   const selected = { ...rawSelected, name: filePreviewName(rawSelected) };
@@ -355,7 +361,18 @@ function ResolvedFilePreview(
 
   const uri = uris[selectedIndex];
   const retryResolution = () => {
-    props.onRetrySession();
+    const selectedItem = items[selectedIndex];
+    if (!selectedItem || "uri" in selectedItem) {
+      setResolutionError(null);
+      return;
+    }
+    inFlightRef.current.get(selectedIndex)?.abort();
+    inFlightRef.current.delete(selectedIndex);
+    settledRef.current.delete(selectedIndex);
+    forceRefreshSelectedRef.current = true;
+    setResolutionError(null);
+    setUris((current) => current.map((value, at) => (at === selectedIndex ? undefined : value)));
+    setResolveAttempt((value) => value + 1);
   };
 
   // Non-PDF documents wait for their URL; PDFs mount the viewer immediately at 0 ms so users
@@ -464,13 +481,6 @@ export function FilePreviewSession(props: FilePreviewModalProps & FilePreviewSes
         : current,
     );
 
-  const onRetrySession = () =>
-    setOpening((current) => ({
-      ...current,
-      count: current.count + 1,
-      presented: null,
-    }));
-
   if (!source) return null;
   return (
     <ResolvedFilePreview
@@ -481,7 +491,6 @@ export function FilePreviewSession(props: FilePreviewModalProps & FilePreviewSes
       Viewer={props.Viewer}
       onAttachFile={props.onAttachFile}
       onPresent={onPresent}
-      onRetrySession={onRetrySession}
       {...(props.onPageChange ? { onPageChange: props.onPageChange } : {})}
       {...(props.onOpenError ? { onOpenError: props.onOpenError } : {})}
     />

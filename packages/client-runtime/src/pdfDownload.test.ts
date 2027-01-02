@@ -6,6 +6,7 @@ import {
   createPdfByteCache,
   createPdfProgressThrottle,
   formatPdfDownloadProgress,
+  hasPdfMagicHeader,
   normalizePdfDownloadProgress,
   pdfAssetCacheKey,
   pdfCacheKeyDigest,
@@ -110,7 +111,7 @@ describe("pdfAssetCacheKey & pdfExternalUrlCacheKey", () => {
     expect(rel1).not.toBe(draft);
   });
 
-  it("keys attachments stably across environments and optional fileRevision", () => {
+  it("keys attachments stably by environment and attachmentId regardless of optional fileRevision", () => {
     const a1 = pdfAssetCacheKey(
       envA,
       { _tag: "attachment", attachmentId: "att-1", fileName: "a.pdf", mimeType: "application/pdf" },
@@ -119,14 +120,23 @@ describe("pdfAssetCacheKey & pdfExternalUrlCacheKey", () => {
     const a2 = pdfAssetCacheKey(
       envA,
       { _tag: "attachment", attachmentId: "att-1", disposition: "inline" },
-      "rev-1",
+      "rev-2",
     );
     const otherEnv = pdfAssetCacheKey(envB, { _tag: "attachment", attachmentId: "att-1" }, "rev-1");
-    const fallbackNoRev = pdfAssetCacheKey(envA, { _tag: "attachment", attachmentId: "att-1" });
+    const noRev = pdfAssetCacheKey(envA, { _tag: "attachment", attachmentId: "att-1" });
 
     expect(a1).toBe(a2);
+    expect(a1).toBe(noRev);
     expect(a1).not.toBe(otherEnv);
-    expect(fallbackNoRev).toBeDefined();
+  });
+
+  it("validates %PDF- magic headers cleanly", () => {
+    const enc = new TextEncoder();
+    expect(hasPdfMagicHeader(enc.encode("%PDF-1.7\n"))).toBe(true);
+    expect(hasPdfMagicHeader(enc.encode("%PDF-1.7").buffer)).toBe(true);
+    expect(hasPdfMagicHeader(enc.encode("<html>login</html>"))).toBe(false);
+    expect(hasPdfMagicHeader(enc.encode("%PDF"))).toBe(false);
+    expect(hasPdfMagicHeader(new Uint8Array(0))).toBe(false);
   });
 
   it("strips fragments on external URLs and rejects ephemeral signed /api/assets URLs", () => {

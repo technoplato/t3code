@@ -2,6 +2,7 @@ import { FilePasswordPrompt } from "./FilePasswordPrompt";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   createPdfProgressThrottle,
+  hasPdfMagicHeader,
   normalizePdfDownloadProgress,
   PDF_STALL_TIMEOUT_MS,
   type PdfDownloadProgress,
@@ -434,6 +435,7 @@ export default function PdfViewer(props: {
     const throttle = createPdfProgressThrottle();
     const cacheKey = props.cacheKey;
     const cachedBytes = revision === 0 && cacheKey ? pdfByteCache.get(cacheKey) : undefined;
+    const fromCache = cachedBytes !== undefined;
     const loadBytes = cachedBytes
       ? Promise.resolve(cachedBytes)
       : (() => {
@@ -454,12 +456,7 @@ export default function PdfViewer(props: {
                 }
               },
             },
-          ).then((bytes) => {
-            if (cacheKey && !disposed && !controller.signal.aborted) {
-              pdfByteCache.set(cacheKey, bytes);
-            }
-            return bytes;
-          });
+          );
         })();
 
     void loadBytes
@@ -467,6 +464,10 @@ export default function PdfViewer(props: {
         controller.signal.throwIfAborted();
         setRetrying(false);
         resetStallTimeout();
+        // Keep a defensive copy before openPdf transfers the ArrayBuffer to the pdf.js Worker,
+        // and only promote into pdfByteCache after pdf.js validates and opens the document.
+        const cacheCandidate =
+          !fromCache && cacheKey && hasPdfMagicHeader(bytes) ? bytes.slice(0) : null;
         task = openPdf(bytes);
         task.onPassword = (updatePassword: (password: string) => void, reason: number) => {
           if (controller.signal.aborted) return;
@@ -479,6 +480,9 @@ export default function PdfViewer(props: {
           setIncorrectPassword(reason === PasswordResponses.INCORRECT_PASSWORD);
         };
         const document = await task.promise;
+        if (cacheCandidate && cacheKey && !disposed && !controller.signal.aborted) {
+          pdfByteCache.set(cacheKey, cacheCandidate);
+        }
         if (document.numPages > MAX_PAGES)
           throw new Error(
             readMessages()(
@@ -505,6 +509,9 @@ export default function PdfViewer(props: {
         setPdf(document);
       })
       .catch((cause: unknown) => {
+        if (fromCache && cacheKey) {
+          pdfByteCache.delete(cacheKey);
+        }
         if (!disposed && !controller.signal.aborted) {
           setDownloadTooLarge(previewDownloadFailure(cause));
           setError(

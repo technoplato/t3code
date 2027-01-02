@@ -8,7 +8,11 @@ import {
   type InlinePdfPreviewLink,
   type InlinePreviewDisplayLabel,
 } from "@t3tools/client-runtime/thread-artifacts";
-import { pdfAssetCacheKey, pdfExternalUrlCacheKey } from "@t3tools/client-runtime/pdf-download";
+import {
+  hasPdfMagicHeader,
+  pdfAssetCacheKey,
+  pdfExternalUrlCacheKey,
+} from "@t3tools/client-runtime/pdf-download";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -135,19 +139,25 @@ async function renderPdfPageOneThumbnail(
   signal: AbortSignal,
 ): Promise<CachedPdfThumb | null> {
   let loadingTask: ReturnType<typeof openPdf> | undefined;
+  let fromCache = false;
   try {
     let bytes = cacheKey ? pdfByteCache.get(cacheKey) : undefined;
+    fromCache = bytes !== undefined;
+    let cacheCandidate: ArrayBuffer | null = null;
     if (!bytes) {
       const response = await fetch(url, { signal });
       if (!response.ok || signal.aborted) return null;
       bytes = await response.arrayBuffer();
       if (signal.aborted) return null;
-      if (cacheKey) {
-        pdfByteCache.set(cacheKey, bytes);
+      if (cacheKey && hasPdfMagicHeader(bytes)) {
+        cacheCandidate = bytes.slice(0);
       }
     }
     loadingTask = openPdf(bytes);
     const pdf = await loadingTask.promise;
+    if (cacheCandidate && cacheKey && !signal.aborted) {
+      pdfByteCache.set(cacheKey, cacheCandidate);
+    }
     try {
       if (signal.aborted) return null;
       const page = await pdf.getPage(1);
@@ -177,6 +187,9 @@ async function renderPdfPageOneThumbnail(
       await loadingTask.destroy();
     }
   } catch {
+    if (fromCache && cacheKey) {
+      pdfByteCache.delete(cacheKey);
+    }
     void loadingTask?.destroy();
     return null;
   }

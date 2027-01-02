@@ -5,7 +5,7 @@ import {
   type PdfDownloadProgress,
 } from "@t3tools/client-runtime/pdf-download";
 import { msg } from "gt-i18n";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
@@ -127,15 +127,25 @@ export function PdfFilePreview(props: {
   readonly url: string | null;
   readonly title?: string | undefined;
   readonly cacheKey?: string | undefined;
+  readonly resolutionError?: string | null | undefined;
+  readonly onRefreshUrl?: (() => Promise<string | null>) | undefined;
   readonly onCancel?: () => void;
 }) {
-  const file = useUnloadedAssetUrl(props.url);
+  const [refreshed, setRefreshed] = useState<{
+    readonly from: string | null;
+    readonly url: string;
+  } | null>(null);
+  const candidateUrl = refreshed?.from === props.url ? refreshed.url : props.url;
+  const file = useUnloadedAssetUrl(candidateUrl);
   return (
     <PdfDocument
-      key={file.url}
+      key={file.url ?? "resolving"}
       url={file.url}
       title={props.title}
       cacheKey={props.cacheKey}
+      resolutionError={props.resolutionError}
+      onRefreshUrl={props.onRefreshUrl}
+      onRefreshedUrl={(nextUrl) => setRefreshed({ from: props.url, url: nextUrl })}
       onCancel={props.onCancel}
       onLoaded={file.setLoaded}
     />
@@ -146,6 +156,9 @@ function PdfDocument(props: {
   readonly url: string | null;
   readonly title?: string | undefined;
   readonly cacheKey?: string | undefined;
+  readonly resolutionError?: string | null | undefined;
+  readonly onRefreshUrl?: (() => Promise<string | null>) | undefined;
+  readonly onRefreshedUrl: (url: string) => void;
   readonly onCancel?: () => void;
   readonly onLoaded: (loaded: boolean) => void;
 }) {
@@ -154,6 +167,7 @@ function PdfDocument(props: {
   const navigation = useNavigation();
   const bottomInset = useUnadjustedBottomInset();
   const [attempt, setAttempt] = useState(0);
+  const [retrying, setRetrying] = useState(false);
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState<PdfDownloadProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -161,6 +175,14 @@ function PdfDocument(props: {
   const [passwordPrompt, setPasswordPrompt] = useState<{ readonly incorrect: boolean } | null>(
     null,
   );
+  const closedRef = useRef(false);
+
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+    };
+  }, []);
 
   const fileName = props.title?.trim() || m(msg("PDF"));
   const handleCancel =
@@ -171,13 +193,41 @@ function PdfDocument(props: {
         }
       : undefined);
 
-  if (props.url === null) {
+  const handleRetry = () => {
+    setError(null);
+    setProgress(null);
+    setPasswordPrompt(null);
+    setLoading(true);
+    if (props.onRefreshUrl) {
+      setRetrying(true);
+      void props
+        .onRefreshUrl()
+        .catch(() => null)
+        .then((nextUrl) => {
+          if (closedRef.current) return;
+          setRetrying(false);
+          if (nextUrl && nextUrl !== props.url) {
+            props.onRefreshedUrl(nextUrl);
+          } else if (nextUrl || props.url) {
+            setAttempt((value) => value + 1);
+          } else {
+            setError(
+              props.resolutionError ?? m(msg("Reconnect to this environment and try again.")),
+            );
+          }
+        });
+      return;
+    }
+    setAttempt((value) => value + 1);
+  };
+
+  const activeError = error ?? (props.url === null ? (props.resolutionError ?? null) : null);
+
+  if (retrying || (props.url === null && activeError === null)) {
     return <PdfLoadingSurface title={fileName} phase="resolving" onCancel={handleCancel} />;
   }
 
-  const effectiveCacheKey = props.cacheKey ?? pdfExternalUrlCacheKey(props.url);
-
-  if (error !== null) {
+  if (activeError !== null) {
     return (
       <View
         layout={{
@@ -204,38 +254,30 @@ function PdfDocument(props: {
           {fileName}
         </Text>
         <Text fontSize={14} color={theme.muted} textAlign="center" numberOfLines={0}>
-          {error}
+          {activeError}
         </Text>
         <View layout={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
           {handleCancel ? (
             <Button label={m(msg("Cancel"))} tone="text" compact onPress={handleCancel} />
           ) : null}
-          <Button
-            label={m(msg("Try again"))}
-            tone="secondary"
-            compact
-            onPress={() => {
-              setError(null);
-              setProgress(null);
-              setLoading(true);
-              setPasswordPrompt(null);
-              setAttempt((value) => value + 1);
-            }}
-          />
+          <Button label={m(msg("Try again"))} tone="secondary" compact onPress={handleRetry} />
         </View>
       </View>
     );
   }
 
+  const effectiveUrl = props.url!;
+  const effectiveCacheKey = props.cacheKey ?? pdfExternalUrlCacheKey(effectiveUrl);
+
   return (
     <View layout={{ flex: 1, paddingBottom: bottomInset }} style={{ background: theme.card }}>
       <PdfView
-        key={`${props.url}:${attempt}`}
-        url={props.url}
+        key={`${effectiveUrl}:${attempt}`}
+        url={effectiveUrl}
         title={props.title}
         cacheKey={effectiveCacheKey}
         password={password}
-        initialPage={pdfInitialPage(props.url)}
+        initialPage={pdfInitialPage(effectiveUrl)}
         layout={{ flex: 1 }}
         onProgress={(bytesWritten, totalBytes) => {
           setProgress(normalizePdfDownloadProgress(bytesWritten, totalBytes));

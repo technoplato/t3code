@@ -38,7 +38,9 @@ interface NativePdfDownloadModule {
     readonly localUri: string;
     readonly cacheDirUri: string;
     readonly cached: boolean;
+    readonly cacheKey?: string;
   }>;
+  releaseDownloadedFile?: (localUri: string, cacheKey: string | null) => Promise<void>;
   cancelFileDownload?: (identifier: string) => Promise<void>;
   addListener?: (
     eventName: "filePreviewDownloadProgress",
@@ -120,12 +122,32 @@ function IosPdfPreviewSession(props: {
   });
   const [error, setError] = useState<string | null>(null);
   const closedRef = useRef(false);
+  const ownedDownloadRef = useRef<{
+    readonly localUri: string;
+    readonly cacheKey: string | null;
+  } | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks unmount so async retries do not update unmounted state
+  const releaseOwnedDownload = () => {
+    const owned = ownedDownloadRef.current;
+    if (!owned) return;
+    ownedDownloadRef.current = null;
+    void resolveNativeControls()
+      ?.releaseDownloadedFile?.(owned.localUri, owned.cacheKey)
+      .catch(() => undefined);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks unmount so async retries do not update unmounted state and releases native pins/temp dirs
   useEffect(() => {
     closedRef.current = false;
     return () => {
       closedRef.current = true;
+      const owned = ownedDownloadRef.current;
+      if (owned) {
+        ownedDownloadRef.current = null;
+        void resolveNativeControls()
+          ?.releaseDownloadedFile?.(owned.localUri, owned.cacheKey)
+          .catch(() => undefined);
+      }
     };
   }, []);
 
@@ -151,7 +173,20 @@ function IosPdfPreviewSession(props: {
     void native
       .downloadFile(sourceWithoutFragment, fileName, downloadId, false, effectiveCacheKey)
       .then((result) => {
-        if (!active) return;
+        const resolvedCacheKey = result.cached ? (result.cacheKey ?? effectiveCacheKey) : null;
+        if (!active) {
+          void native
+            .releaseDownloadedFile?.(result.localUri, resolvedCacheKey)
+            .catch(() => undefined);
+          return;
+        }
+        const previous = ownedDownloadRef.current;
+        ownedDownloadRef.current = { localUri: result.localUri, cacheKey: resolvedCacheKey };
+        if (previous) {
+          void native
+            .releaseDownloadedFile?.(previous.localUri, previous.cacheKey)
+            .catch(() => undefined);
+        }
         setPrepared({
           uri: result.localUri + fragment,
           allowingReadAccessToURL: result.cacheDirUri,
@@ -166,6 +201,11 @@ function IosPdfPreviewSession(props: {
       active = false;
       progressSubscription?.remove();
       void native.cancelFileDownload?.(downloadId).catch(() => undefined);
+      const owned = ownedDownloadRef.current;
+      if (owned) {
+        ownedDownloadRef.current = null;
+        void native.releaseDownloadedFile?.(owned.localUri, owned.cacheKey).catch(() => undefined);
+      }
     };
   }, [props.uri, effectiveCacheKey, fileName, identifier, attempt, gt]);
 
@@ -173,6 +213,7 @@ function IosPdfPreviewSession(props: {
     setError(null);
     setPrepared(null);
     setProgress(null);
+    releaseOwnedDownload();
     setRetrying(true);
     void (async () => {
       const next = await props.refreshUri?.().catch(() => null);

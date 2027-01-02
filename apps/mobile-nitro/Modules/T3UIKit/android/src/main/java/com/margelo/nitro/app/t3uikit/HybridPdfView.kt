@@ -24,6 +24,7 @@ import com.margelo.nitro.renderer.NativeView
 import com.margelo.nitro.renderer.ViewOperations
 import com.margelo.nitro.renderer.ViewState
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -219,6 +220,19 @@ private object NitroPdfDiskCache {
     }
   }
 
+  fun remove(key: String) {
+    if (key.isEmpty()) return
+    synchronized(lock) {
+      val dir = cacheDir()
+      ensureInitializedLocked(dir)
+      val removed = entries.remove(key) ?: return
+      if ((pinnedCounts[key] ?: 0) == 0) {
+        runCatching { File(dir, removed.fileName).delete() }
+      }
+      saveManifestLocked(dir)
+    }
+  }
+
   fun promote(
     partFile: File,
     key: String,
@@ -268,12 +282,12 @@ private constructor(
   private var loadedUrl = ""
   private var loadedCacheKey = ""
   private var appliedPassword = ""
-  private val pinLock = Any()
+  private val resourceLock = Any()
   @Volatile private var loadGeneration = 0L
   private var cachedFile: File? = null
-  @Volatile private var ownedTempFile: File? = null
+  private var ownedTempFile: File? = null
   private var pinnedCacheKey: String? = null
-  @Volatile private var activeConnection: HttpURLConnection? = null
+  private var activeConnection: HttpURLConnection? = null
   private var onProgressListener: Callback<(bytesWritten: Double, totalBytes: Double) -> Unit>? = null
   private var onLoadEndListener: Callback<(pageCount: Double) -> Unit>? = null
   private var onPasswordRequiredListener: Callback<(incorrect: Boolean) -> Unit>? = null
@@ -318,14 +332,27 @@ private constructor(
       loadPdf(url, cacheKey, password, initialPage.toInt())
     } else if (password != appliedPassword) {
       appliedPassword = password
-      val existing = cachedFile
+      val existing = synchronized(resourceLock) { cachedFile }
       if (existing != null) {
         renderFile(existing, password, initialPage.toInt(), ++loadGeneration)
       }
     }
   }
 
-  private fun claimPin(key: String, gen: Long): Boolean = synchronized(pinLock) {
+  private fun hasPdfHeader(file: File): Boolean = runCatching {
+    if (!file.isFile || file.length() < 5L) return false
+    val header = ByteArray(5)
+    FileInputStream(file).use { input ->
+      if (input.read(header) < 5) return false
+    }
+    header[0] == '%'.code.toByte() &&
+      header[1] == 'P'.code.toByte() &&
+      header[2] == 'D'.code.toByte() &&
+      header[3] == 'F'.code.toByte() &&
+      header[4] == '-'.code.toByte()
+  }.getOrDefault(false)
+
+  private fun claimPin(key: String, gen: Long): Boolean = synchronized(resourceLock) {
     if (loadGeneration != gen) {
       NitroPdfDiskCache.unpin(key)
       return false
@@ -335,16 +362,32 @@ private constructor(
     true
   }
 
+  private fun setOwnedTempFile(file: File, gen: Long): Boolean = synchronized(resourceLock) {
+    if (loadGeneration != gen) {
+      runCatching { file.delete() }
+      return false
+    }
+    ownedTempFile?.let { previous ->
+      if (previous != file) runCatching { previous.delete() }
+    }
+    ownedTempFile = file
+    true
+  }
+
   private fun releasePreviousDownload() {
-    runCatching { activeConnection?.disconnect() }
-    activeConnection = null
-    synchronized(pinLock) {
+    val connToDisconnect: HttpURLConnection?
+    val tempToDelete: File?
+    synchronized(resourceLock) {
+      connToDisconnect = activeConnection
+      activeConnection = null
       pinnedCacheKey?.let { NitroPdfDiskCache.unpin(it) }
       pinnedCacheKey = null
+      tempToDelete = ownedTempFile
+      ownedTempFile = null
+      cachedFile = null
     }
-    ownedTempFile?.let { runCatching { it.delete() } }
-    ownedTempFile = null
-    cachedFile = null
+    runCatching { connToDisconnect?.disconnect() }
+    tempToDelete?.let { runCatching { it.delete() } }
   }
 
   private fun loadPdf(urlString: String, rawCacheKey: String, pwd: String, startPage: Int) {
@@ -361,11 +404,45 @@ private constructor(
           urlString.startsWith("file://") -> {
             File(Uri.parse(urlString).path ?: "")
           }
+          urlString.startsWith("content://") -> {
+            val contentTemp = File.createTempFile("t3pdf_content_", ".pdf", AndroidHost.context.cacheDir)
+            partFile = contentTemp
+            val input = AndroidHost.context.contentResolver.openInputStream(Uri.parse(urlString))
+              ?: throw IllegalStateException("Could not open PDF URI.")
+            input.use { stream ->
+              FileOutputStream(contentTemp).use { output ->
+                stream.copyTo(output)
+              }
+            }
+            if (loadGeneration != gen) {
+              runCatching { contentTemp.delete() }
+              return@execute
+            }
+            if (!hasPdfHeader(contentTemp)) {
+              runCatching { contentTemp.delete() }
+              mainHandler.post {
+                if (loadGeneration == gen) {
+                  onErrorListener?.callAndForget("The file is not a valid PDF.")
+                }
+              }
+              return@execute
+            }
+            if (!setOwnedTempFile(contentTemp, gen)) return@execute
+            partFile = null
+            contentTemp
+          }
           normalizedKey.isNotEmpty() && !NitroPdfDiskCache.isExternalUrlKey(normalizedKey) -> {
             val hit = NitroPdfDiskCache.pin(normalizedKey)
             if (hit != null) {
-              if (!claimPin(normalizedKey, gen)) return@execute
-              hit
+              if (!hasPdfHeader(hit)) {
+                NitroPdfDiskCache.unpin(normalizedKey)
+                NitroPdfDiskCache.remove(normalizedKey)
+                partFile = NitroPdfDiskCache.makePartFile()
+                downloadStream(urlString, partFile, normalizedKey, null, null, null, gen)
+              } else {
+                if (!claimPin(normalizedKey, gen)) return@execute
+                hit
+              }
             } else {
               partFile = NitroPdfDiskCache.makePartFile()
               downloadStream(urlString, partFile, normalizedKey, null, null, null, gen)
@@ -394,7 +471,10 @@ private constructor(
           }
         }
         if (file == null || loadGeneration != gen) return@execute
-        cachedFile = file
+        synchronized(resourceLock) {
+          if (loadGeneration != gen) return@execute
+          cachedFile = file
+        }
         renderFile(file, pwd, startPage, gen)
       } catch (error: Throwable) {
         partFile?.let { runCatching { it.delete() } }
@@ -422,11 +502,25 @@ private constructor(
       if (!etag.isNullOrEmpty()) setRequestProperty("If-None-Match", etag)
       if (!lastModified.isNullOrEmpty()) setRequestProperty("If-Modified-Since", lastModified)
     }
-    activeConnection = conn
+    synchronized(resourceLock) {
+      if (loadGeneration != gen) {
+        runCatching { conn.disconnect() }
+        partFile.delete()
+        return null
+      }
+      activeConnection = conn
+    }
     try {
       val status = conn.responseCode
       if (status == HttpURLConnection.HTTP_NOT_MODIFIED && cachedFallback != null && cachedFallback.isFile) {
         partFile.delete()
+        if (!hasPdfHeader(cachedFallback)) {
+          if (normalizedKey.isNotEmpty()) NitroPdfDiskCache.remove(normalizedKey)
+          mainHandler.post {
+            if (loadGeneration == gen) onErrorListener?.callAndForget("The PDF could not be opened.")
+          }
+          return null
+        }
         if (normalizedKey.isNotEmpty()) {
           NitroPdfDiskCache.touchValidators(
             normalizedKey,
@@ -442,7 +536,7 @@ private constructor(
         }
         return cachedFallback
       }
-      if (status >= 400) {
+      if (status !in 200..299) {
         partFile.delete()
         mainHandler.post {
           if (loadGeneration == gen) onErrorListener?.callAndForget("HTTP $status")
@@ -499,6 +593,17 @@ private constructor(
       }
       emitProgress(force = true)
 
+      // Reject non-PDF responses (e.g. login HTML or error bodies) before promoting into disk cache.
+      if (!hasPdfHeader(partFile)) {
+        partFile.delete()
+        mainHandler.post {
+          if (loadGeneration == gen) {
+            onErrorListener?.callAndForget("The server did not return a PDF.")
+          }
+        }
+        return null
+      }
+
       if (normalizedKey.isNotEmpty()) {
         val promoted = NitroPdfDiskCache.promote(
           partFile = partFile,
@@ -511,11 +616,11 @@ private constructor(
         return promoted
       }
 
-      ownedTempFile = partFile
+      if (!setOwnedTempFile(partFile, gen)) return null
       return partFile
     } catch (error: Throwable) {
       partFile.delete()
-      if (loadGeneration == gen && cachedFallback != null && cachedFallback.isFile) {
+      if (loadGeneration == gen && cachedFallback != null && cachedFallback.isFile && hasPdfHeader(cachedFallback)) {
         if (normalizedKey.isNotEmpty()) {
           val pinned = NitroPdfDiskCache.pin(normalizedKey)
           if (pinned != null) {
@@ -527,7 +632,9 @@ private constructor(
       }
       throw error
     } finally {
-      if (activeConnection === conn) activeConnection = null
+      synchronized(resourceLock) {
+        if (activeConnection === conn) activeConnection = null
+      }
       runCatching { conn.disconnect() }
     }
   }
@@ -605,6 +712,14 @@ private constructor(
           }
         }
       } catch (error: Throwable) {
+        // Evict corrupted cached PDF so Retry downloads fresh bytes instead of failing on the same file.
+        val corruptKey = synchronized(resourceLock) {
+          if (loadGeneration == gen) pinnedCacheKey else null
+        }
+        if (corruptKey != null) {
+          releasePreviousDownload()
+          NitroPdfDiskCache.remove(corruptKey)
+        }
         mainHandler.post {
           if (loadGeneration == gen) {
             // Stops a queued jump: its page is gone and the load did not finish.
@@ -650,7 +765,7 @@ private constructor(
   }
 
   companion object : HybridPdfViewSpec.Companion {
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val ioExecutor = Executors.newFixedThreadPool(3)
 
     override fun constructor(): HybridPdfView {
       val context = AndroidHost.context

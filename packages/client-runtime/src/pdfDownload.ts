@@ -106,11 +106,7 @@ export function pdfAssetCacheKey(
 ): string | undefined {
   switch (resource._tag) {
     case "attachment":
-      return `t3-pdf:attachment:${JSON.stringify([
-        environmentId,
-        resource.attachmentId,
-        fileRevision ?? "",
-      ])}`;
+      return `t3-pdf:attachment:${JSON.stringify([environmentId, resource.attachmentId])}`;
     case SOURCE_CONTROL_MEDIA_ASSET: {
       const media = sourceControlClients.mediaUrl(resource.url);
       return media?.immutable
@@ -155,6 +151,20 @@ export function pdfExternalUrlCacheKey(rawUrl: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Returns true when `bytes` starts with the standard 5-byte `%PDF-` signature. */
+export function hasPdfMagicHeader(bytes: ArrayBuffer | Uint8Array): boolean {
+  const view =
+    bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes, 0, Math.min(5, bytes.byteLength));
+  return (
+    view.byteLength >= 5 &&
+    view[0] === 0x25 &&
+    view[1] === 0x50 &&
+    view[2] === 0x44 &&
+    view[3] === 0x46 &&
+    view[4] === 0x2d
+  );
 }
 
 /**

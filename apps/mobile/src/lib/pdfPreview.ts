@@ -11,7 +11,11 @@ import {
 } from "@t3tools/client-runtime/pdf-download";
 import { getMessages, msg } from "gt-react-native";
 
-import { downloadAttachmentForPreview, FileResponseMismatchError } from "./attachmentDownload";
+import {
+  downloadAttachmentForPreview,
+  FileResponseMismatchError,
+  isFileResponseMismatch,
+} from "./attachmentDownload";
 
 let partSequence = 0;
 function nextPartToken(): string {
@@ -24,6 +28,12 @@ const PDF_CACHE_MANIFEST = "manifest.json";
 
 interface StoredPdfCacheEntry extends PdfCacheManifestEntry {
   readonly fileName: string;
+  readonly etag?: string;
+  readonly lastModified?: string;
+}
+
+function isExternalUrlCacheKey(key: string): boolean {
+  return key.startsWith("t3-pdf:url:");
 }
 
 const pinnedCacheKeyCounts = new Map<string, number>();
@@ -158,6 +168,95 @@ function evictManifestEntries(
   }
 }
 
+export async function evictCachedPdf(cacheKey: string | undefined): Promise<void> {
+  if (!cacheKey) return;
+  const cacheEnv = await openPdfCacheDirectory().catch(() => null);
+  if (!cacheEnv) return;
+  const { dir, File: FileCtor } = cacheEnv;
+  const manifest = readManifest(dir, FileCtor);
+  const existing = manifest.get(cacheKey);
+  if (!existing) return;
+  manifest.delete(cacheKey);
+  if ((pinnedCacheKeyCounts.get(cacheKey) ?? 0) === 0) {
+    try {
+      const target = new FileCtor(dir, existing.fileName);
+      if (target.exists) target.delete();
+    } catch {
+      // ignore concurrent delete failure
+    }
+  }
+  writeManifest(dir, FileCtor, manifest);
+}
+
+async function downloadExternalPdfWithRevalidation(input: {
+  readonly source: string;
+  readonly partFile: InstanceType<typeof import("expo-file-system").File>;
+  readonly etag?: string;
+  readonly lastModified?: string;
+  readonly signal: AbortSignal;
+  readonly emitProgress: (bytesWritten: number, totalBytes: number, force?: boolean) => void;
+}): Promise<
+  | { readonly notModified: true; readonly etag?: string; readonly lastModified?: string }
+  | { readonly notModified: false; readonly etag?: string; readonly lastModified?: string }
+> {
+  const { fetch } = await import("expo/fetch");
+  const headers: Record<string, string> = {};
+  if (input.etag) headers["If-None-Match"] = input.etag;
+  if (input.lastModified) headers["If-Modified-Since"] = input.lastModified;
+
+  const response = await fetch(input.source, { signal: input.signal, headers });
+  const etag = response.headers.get("etag") ?? undefined;
+  const lastModified = response.headers.get("last-modified") ?? undefined;
+
+  if (response.status === 304) {
+    await response.body?.cancel().catch(() => undefined);
+    return {
+      notModified: true,
+      ...(etag ? { etag } : {}),
+      ...(lastModified ? { lastModified } : {}),
+    };
+  }
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new FileResponseMismatchError({
+      message: `The link did not serve the file (response has status: ${response.status}).`,
+    });
+  }
+  if (!response.body) {
+    throw new Error("The link returned no content.");
+  }
+
+  const contentLength = Number(response.headers.get("content-length"));
+  const totalBytes = Number.isSafeInteger(contentLength) && contentLength > 0 ? contentLength : -1;
+  const reader = response.body.getReader();
+  const writer = input.partFile.writableStream().getWriter();
+  let bytesWritten = 0;
+  input.emitProgress(0, totalBytes, true);
+  try {
+    while (true) {
+      if (input.signal.aborted) {
+        throw new Error("Download cancelled.");
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      await writer.write(value);
+      bytesWritten += value.byteLength;
+      input.emitProgress(bytesWritten, totalBytes);
+    }
+    await writer.close();
+    input.emitProgress(bytesWritten, totalBytes > 0 ? totalBytes : bytesWritten, true);
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    await writer.abort().catch(() => undefined);
+    throw error;
+  }
+  return {
+    notModified: false,
+    ...(etag ? { etag } : {}),
+    ...(lastModified ? { lastModified } : {}),
+  };
+}
+
 export interface PreparePdfPreviewOptions {
   readonly cacheKey?: string | undefined;
   readonly onProgress?: ((progress: PdfDownloadProgress) => void) | undefined;
@@ -201,7 +300,25 @@ export async function preparePdfPreview(
       const { dir, File: FileCtor } = cacheEnv;
       const manifest = readManifest(dir, FileCtor);
       const existing = manifest.get(effectiveCacheKey);
-      if (existing) {
+      const isExternal = isExternalUrlCacheKey(effectiveCacheKey);
+      const makePinnedResult = (fileUri: string, cached: boolean): PreparedPdfPreview => {
+        let disposed = false;
+        return {
+          uri: fileUri,
+          cached,
+          dispose: () => {
+            if (disposed) return;
+            disposed = true;
+            unpinCacheKey(effectiveCacheKey);
+            const current = readManifest(dir, FileCtor);
+            evictManifestEntries(dir, FileCtor, current);
+            writeManifest(dir, FileCtor, current);
+          },
+        };
+      };
+
+      // Non-external revisioned PDFs hit disk cache immediately with zero network round-trip.
+      if (existing && !isExternal) {
         const cachedFile = new FileCtor(dir, existing.fileName);
         if (cachedFile.exists) {
           pinCacheKey(effectiveCacheKey);
@@ -224,39 +341,75 @@ export async function preparePdfPreview(
               unpinCacheKey(effectiveCacheKey);
               return null;
             }
-            let disposed = false;
-            return {
-              uri: cachedFile.uri,
-              cached: true,
-              dispose: () => {
-                if (disposed) return;
-                disposed = true;
-                unpinCacheKey(effectiveCacheKey);
-                const latest = readManifest(dir, FileCtor);
-                evictManifestEntries(dir, FileCtor, latest);
-                writeManifest(dir, FileCtor, latest);
-              },
-            };
+            return makePinnedResult(cachedFile.uri, true);
           }
         }
       }
 
-      // Cache miss: download to a temp `.part` file, verify `%PDF-`, and promote atomically.
+      // Cache miss or external URL requiring conditional ETag/Last-Modified revalidation.
+      const cachedExternalFile =
+        existing && isExternal ? new FileCtor(dir, existing.fileName) : null;
+      const hasCachedExternal = cachedExternalFile !== null && cachedExternalFile.exists;
       const digest = pdfCacheKeyDigest(effectiveCacheKey);
       const partFile = new FileCtor(dir, `${digest}-${nextPartToken()}.part`);
       const finalName = `${digest}.pdf`;
       const finalFile = new FileCtor(dir, finalName);
       try {
-        emitProgress(0, -1, true);
-        await FileCtor.downloadFileAsync(source, partFile, {
-          signal,
-          ...(options?.onProgress
-            ? {
-                onProgress: ({ bytesWritten, totalBytes }) =>
-                  emitProgress(bytesWritten, totalBytes),
+        let nextEtag: string | undefined;
+        let nextLastModified: string | undefined;
+        if (isExternal) {
+          const outcome = await downloadExternalPdfWithRevalidation({
+            source,
+            partFile,
+            ...(hasCachedExternal && existing?.etag ? { etag: existing.etag } : {}),
+            ...(hasCachedExternal && existing?.lastModified
+              ? { lastModified: existing.lastModified }
+              : {}),
+            signal,
+            emitProgress,
+          });
+          if (outcome.notModified && hasCachedExternal && cachedExternalFile && existing) {
+            if (partFile.exists) partFile.delete();
+            pinCacheKey(effectiveCacheKey);
+            try {
+              await verifyPdfHeader(cachedExternalFile.uri);
+              const latest = readManifest(dir, FileCtor);
+              latest.set(effectiveCacheKey, {
+                ...existing,
+                lastAccessedAtMs: Date.now(),
+                ...(outcome.etag ? { etag: outcome.etag } : {}),
+                ...(outcome.lastModified ? { lastModified: outcome.lastModified } : {}),
+              });
+              writeManifest(dir, FileCtor, latest);
+              if (signal.aborted) {
+                unpinCacheKey(effectiveCacheKey);
+                return null;
               }
-            : {}),
-        });
+              return makePinnedResult(cachedExternalFile.uri, true);
+            } catch {
+              unpinCacheKey(effectiveCacheKey);
+              await evictCachedPdf(effectiveCacheKey);
+              throw new FileResponseMismatchError({
+                message: (await getMessages())(
+                  msg("The server did not return a PDF. Check the connection and try again."),
+                ),
+              });
+            }
+          }
+          nextEtag = outcome.etag;
+          nextLastModified = outcome.lastModified;
+        } else {
+          emitProgress(0, -1, true);
+          await FileCtor.downloadFileAsync(source, partFile, {
+            signal,
+            ...(options?.onProgress
+              ? {
+                  onProgress: ({ bytesWritten, totalBytes }) =>
+                    emitProgress(bytesWritten, totalBytes),
+                }
+              : {}),
+          });
+        }
         if (signal.aborted) {
           if (partFile.exists) partFile.delete();
           return null;
@@ -286,23 +439,13 @@ export async function preparePdfPreview(
           fileName: finalName,
           sizeBytes,
           lastAccessedAtMs: Date.now(),
+          ...(nextEtag ? { etag: nextEtag } : {}),
+          ...(nextLastModified ? { lastModified: nextLastModified } : {}),
         });
         pinCacheKey(effectiveCacheKey);
         evictManifestEntries(dir, FileCtor, latest, effectiveCacheKey);
         writeManifest(dir, FileCtor, latest);
-        let disposed = false;
-        return {
-          uri: finalFile.uri,
-          cached: false,
-          dispose: () => {
-            if (disposed) return;
-            disposed = true;
-            unpinCacheKey(effectiveCacheKey);
-            const current = readManifest(dir, FileCtor);
-            evictManifestEntries(dir, FileCtor, current);
-            writeManifest(dir, FileCtor, current);
-          },
-        };
+        return makePinnedResult(finalFile.uri, false);
       } catch (error) {
         try {
           if (partFile.exists) partFile.delete();
@@ -310,6 +453,22 @@ export async function preparePdfPreview(
           // ignore cleanup failure
         }
         if (signal.aborted) return null;
+        // Offline fallback when revalidating a previously cached external PDF.
+        if (
+          isExternal &&
+          hasCachedExternal &&
+          cachedExternalFile &&
+          existing &&
+          !isFileResponseMismatch(error)
+        ) {
+          pinCacheKey(effectiveCacheKey);
+          try {
+            await verifyPdfHeader(cachedExternalFile.uri);
+            return makePinnedResult(cachedExternalFile.uri, true);
+          } catch {
+            unpinCacheKey(effectiveCacheKey);
+          }
+        }
         throw error;
       }
     }

@@ -12,9 +12,30 @@ import type { useMediaActions } from "../../state/mediaActions";
 const harness = vi.hoisted(() => ({
   refreshAssetUrl:
     vi.fn<(environmentId: string, resource: { url: string }) => Promise<string | null>>(),
+  refreshAssetUrlWithMetadata:
+    vi.fn<
+      (
+        environmentId: string,
+        resource: unknown,
+      ) => Promise<{ readonly url: string; readonly fileRevision?: string } | null>
+    >(),
   alert: vi.fn(),
   share: vi.fn<typeof downloadAndShareAttachment>(),
   download: vi.fn<typeof downloadAttachmentForPreview>(),
+  nativeControls: {
+    presentFile: vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
+    downloadFile: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+    releaseDownloadedFile: vi
+      .fn<(...args: unknown[]) => Promise<void>>()
+      .mockResolvedValue(undefined),
+    cancelFileDownload: vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
+    isPdfCached: vi.fn<(cacheKey: string) => boolean>().mockReturnValue(false),
+    presentFiles: vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
+    updateFile: vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
+    dismissFile: vi.fn<(...args: unknown[]) => Promise<void>>().mockResolvedValue(undefined),
+    isFilePreviewFinished: vi.fn<() => boolean>().mockReturnValue(false),
+    addListener: vi.fn().mockReturnValue({ remove: vi.fn() }),
+  },
   previews: [] as unknown[],
   mounts: 0,
   presentationFinished: false,
@@ -22,6 +43,12 @@ const harness = vi.hoisted(() => ({
 
 vi.mock("../../state/assets", () => ({
   refreshAssetUrl: harness.refreshAssetUrl,
+  refreshAssetUrlWithMetadata: (...args: [string, unknown]) =>
+    harness.refreshAssetUrlWithMetadata.getMockImplementation()
+      ? harness.refreshAssetUrlWithMetadata(...args)
+      : harness
+          .refreshAssetUrl(args[0], args[1] as { url: string })
+          .then((url) => (url ? { url } : null)),
   useRefreshAssetUrl: (environmentId: string, resource: { url: string }) => () =>
     harness.refreshAssetUrl(environmentId, resource),
 }));
@@ -98,7 +125,7 @@ vi.mock("../../state/query", () => ({
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: { get: () => AsyncResult.success(grant) },
 }));
-vi.mock("expo", () => ({ requireNativeModule: vi.fn() }));
+vi.mock("expo", () => ({ requireNativeModule: () => harness.nativeControls }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("expo-haptics", () => ({ notificationAsync: vi.fn() }));
 vi.mock("react-native", () => ({
@@ -143,6 +170,7 @@ vi.mock("react-native-image-viewing", () => ({
 }));
 
 import { FilePreviewModal as AndroidFilePreviewModal } from "./FilePreviewModal.android";
+import { FilePreviewModal as IosFilePreviewModal } from "./FilePreviewModal";
 import type { FilePreviewItem, FilePreviewViewerProps } from "./FilePreviewModal.types";
 import { FilePreviewSession } from "./FilePreviewSession";
 
@@ -414,4 +442,97 @@ it("shows inline error with working Retry when PDF URL resolution fails", async 
   expect(retry).toBeDefined();
   await act(async () => retry.click());
   expect(preview.container.textContent).toBe("Project manual");
+});
+
+it("prefers fresh server fileRevision over stale item.cacheKey and bypasses stale resolvedUri on Retry without remounting", async () => {
+  harness.refreshAssetUrlWithMetadata.mockReset();
+  harness.refreshAssetUrlWithMetadata
+    .mockResolvedValueOnce({
+      url: "https://fresh.test/edited.pdf?token=2",
+      fileRevision: "rev-fresh-2",
+    })
+    .mockResolvedValueOnce({
+      url: "https://fresh.test/edited.pdf?token=3",
+      fileRevision: "rev-fresh-3",
+    });
+
+  const resource = {
+    _tag: "workspace-file",
+    threadId: ThreadId.make("thread"),
+    path: "/repo/spec.pdf",
+  } as const;
+  const staleCacheKey = 't3-pdf:file:["environment","","/repo/spec.pdf","rev-stale-1"]';
+  const pdf: FilePreviewItem = {
+    kind: "pdf",
+    name: "spec.pdf",
+    environmentId,
+    resource,
+    resolvedUri: "https://expired.test/spec.pdf?token=1",
+    cacheKey: staleCacheKey,
+  };
+
+  await using _preview = await openGallery(pdf, [], true);
+  // First render takes fast path with caller-supplied resolvedUri + staleCacheKey.
+  const first = harness.previews.at(-1) as {
+    readonly uri?: string;
+    readonly cacheKey?: string;
+    readonly onRetryResolution?: () => void;
+  };
+  expect(first.uri).toBe("https://expired.test/spec.pdf?token=1");
+  expect(first.cacheKey).toBe(staleCacheKey);
+  expect(harness.mounts).toBe(1);
+
+  // Triggering Retry must ignore stale resolvedUri, mint a fresh URL, prefer fresh fileRevision,
+  // and stay mounted in-place (mounts === 1, no <Modal> unmount/remount).
+  await act(async () => first.onRetryResolution?.());
+  const second = harness.previews.at(-1) as {
+    readonly uri?: string;
+    readonly cacheKey?: string;
+  };
+  expect(second.uri).toBe("https://fresh.test/edited.pdf?token=2");
+  expect(second.cacheKey).toContain("rev-fresh-2");
+  expect(second.cacheKey).not.toBe(staleCacheKey);
+  expect(harness.mounts).toBe(1);
+  harness.refreshAssetUrlWithMetadata.mockReset();
+});
+
+it("passes the exact active downloadId to cancelFileDownload when Cancel is tapped on iOS", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  harness.nativeControls.downloadFile.mockReset();
+  harness.nativeControls.cancelFileDownload.mockClear();
+  harness.nativeControls.isPdfCached.mockReturnValue(false);
+
+  const pendingDownload = Promise.withResolvers<unknown>();
+  harness.nativeControls.downloadFile.mockImplementation(() => pendingDownload.promise);
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onRequestClose = vi.fn();
+  const pdf: FilePreviewItem = {
+    kind: "pdf",
+    name: "Deck.pdf",
+    uri: "https://example.test/Deck.pdf",
+  };
+
+  try {
+    await act(async () => {
+      root.render(<IosFilePreviewModal source={pdf} onRequestClose={onRequestClose} />);
+    });
+
+    expect(harness.nativeControls.downloadFile).toHaveBeenCalledOnce();
+    const activeDownloadId = harness.nativeControls.downloadFile.mock.calls[0]?.[2];
+    expect(typeof activeDownloadId).toBe("string");
+    expect(activeDownloadId).toMatch(/:0$/);
+
+    const cancel = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Cancel",
+    )!;
+    expect(cancel).toBeDefined();
+    await act(async () => cancel.click());
+
+    expect(harness.nativeControls.cancelFileDownload).toHaveBeenCalledWith(activeDownloadId);
+    expect(onRequestClose).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+  }
 });

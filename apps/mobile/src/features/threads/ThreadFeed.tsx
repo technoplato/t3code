@@ -273,6 +273,16 @@ import {
 import { AppText as Text } from "../../components/ui/AppText";
 import { Toast } from "../../components/ui/Toast";
 import { VideoPreviewModal, type VideoPreviewSource } from "../../components/ui/VideoPreviewModal";
+
+function decodeExternalPdfFileName(href: string, fallback: string): string {
+  const segment = href.split(/[?#]/, 1)[0]?.split("/").at(-1)?.trim() ?? "";
+  if (!segment) return fallback;
+  try {
+    return decodeURIComponent(segment) || segment;
+  } catch {
+    return segment;
+  }
+}
 import {
   markdownFileEmbedLabel,
   resolveMarkdownMediaPreview,
@@ -4879,8 +4889,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (presentation.href) {
       if (/^https?:\/\//i.test(presentation.href) && isPdfFile({ name: presentation.href })) {
         const externalCacheKey = pdfExternalUrlCacheKey(presentation.href);
-        const externalName =
-          presentation.href.split(/[?#]/, 1)[0]?.split("/").at(-1)?.trim() || "Document.pdf";
+        const externalName = decodeExternalPdfFileName(presentation.href, gt`PDF`);
         openPreview(markdownLinkScope, {
           file: {
             kind: "pdf",

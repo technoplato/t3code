@@ -249,16 +249,27 @@ public final class T3NativeControlsModule: Module {
         completion: { result in
           switch result {
           case .success(let prepared):
-            promise.resolve([
+            let readAccessDir = prepared.isCached
+              ? T3PdfDiskCache.shared.directoryURL.absoluteString
+              : prepared.fileURL.deletingLastPathComponent().absoluteString
+            var payload: [String: Any] = [
               "localUri": prepared.fileURL.absoluteString,
-              "cacheDirUri": T3PdfDiskCache.shared.directoryURL.absoluteString,
+              "cacheDirUri": readAccessDir,
               "cached": prepared.isCached,
-            ])
+            ]
+            if let resolvedKey = prepared.cacheKey {
+              payload["cacheKey"] = resolvedKey
+            }
+            promise.resolve(payload)
           case .failure(let error):
             promise.reject(error)
           }
         }
       )
+    }
+
+    AsyncFunction("releaseDownloadedFile") { (localUri: String, cacheKey: String?) in
+      T3NativeFilePresentation.releaseDownloadedFile(localUri: localUri, cacheKey: cacheKey)
     }
 
     AsyncFunction("cancelFileDownload") { (identifier: String) in
@@ -610,8 +621,7 @@ public final class T3NativeControlsModule: Module {
       filePresentation = nil
       existing.finishImmediately()
     }
-    guard videoPresentation == nil, imageViewer == nil,
-      appContext?.utilities?.currentViewController() != nil
+    guard videoPresentation == nil, imageViewer == nil
     else { throw URLError(.cannotLoadFromNetwork) }
     let file = T3NativeFilePresentation(
       identifier: identifier,
@@ -696,8 +706,13 @@ public final class T3NativeControlsModule: Module {
     webLink: Bool,
     cacheKey: String?
   ) {
-    guard let presenter = appContext?.utilities?.currentViewController() else { file.dismiss(); return }
-    file.present(url: url, title: title, webLink: webLink, cacheKey: cacheKey, from: presenter)
+    file.present(
+      url: url,
+      title: title,
+      webLink: webLink,
+      cacheKey: cacheKey,
+      presenterProvider: { [weak self] in self?.appContext?.utilities?.currentViewController() }
+    )
   }
 
   private func dismissFilePresentation(identifier: String) {

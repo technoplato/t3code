@@ -39,7 +39,7 @@ import { createPortal } from "react-dom";
 import { type MessageResolver } from "~/i18n/messages";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 
-import { useAssetUrlRefresh } from "~/assets/assetUrls";
+import { useAssetUrlRefresh, useAssetUrlState } from "~/assets/assetUrls";
 import { textDirection } from "~/textDirection";
 import ChatMarkdown from "~/components/ChatMarkdown";
 import { maskMarkdownFrontmatter } from "@t3tools/shared/markdownFrontmatter";
@@ -217,6 +217,12 @@ export function AttachmentFilePreview(props: {
     props.file ? null : (props.asset?.environmentId ?? null),
     props.file ? null : resource,
   );
+  const pdfAssetState = useAssetUrlState(
+    props.file || kind !== "pdf" ? null : (props.asset?.environmentId ?? null),
+    props.file || kind !== "pdf" ? null : resource,
+  );
+  const pdfFileRevision =
+    pdfAssetState?._tag === "Success" ? pdfAssetState.fileRevision : undefined;
   const prepareDownload = useAssetUrlRefresh(props.asset?.environmentId ?? null, downloadResource);
   const [saving, setSaving] = useState(false);
   const [attaching, setAttaching] = useState(false);
@@ -534,7 +540,7 @@ export function AttachmentFilePreview(props: {
           : props.file
             ? `t3-pdf:blob:${blobKey(props.file)}`
             : props.asset && resource
-              ? pdfAssetCacheKey(props.asset.environmentId, resource)
+              ? pdfAssetCacheKey(props.asset.environmentId, resource, pdfFileRevision)
               : undefined
       }
     />

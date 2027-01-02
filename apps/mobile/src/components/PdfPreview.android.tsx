@@ -1,6 +1,9 @@
 import { FilePasswordPrompt } from "../features/files/FilePasswordPrompt";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import type { PdfDownloadProgress } from "@t3tools/client-runtime/pdf-download";
+import {
+  pdfExternalUrlCacheKey,
+  type PdfDownloadProgress,
+} from "@t3tools/client-runtime/pdf-download";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -13,7 +16,7 @@ import Pdf from "react-native-pdf-jsi";
 
 import { FilePreviewNotice } from "../features/files/FilePreviewFeedback";
 import { isFileResponseMismatch } from "../lib/attachmentDownload";
-import { pdfInitialPage, pdfLinkUrl, preparePdfPreview } from "../lib/pdfPreview";
+import { evictCachedPdf, pdfInitialPage, pdfLinkUrl, preparePdfPreview } from "../lib/pdfPreview";
 import { tryOpenExternalUrl } from "../lib/openExternalUrl";
 import { ControlPill } from "./ui/ControlPill";
 import { PdfLoadingView } from "./ui/PdfLoadingOverlay";
@@ -144,9 +147,13 @@ function PdfPreviewSession(props: {
       unsubscribe();
     };
   }, [key]);
+  const effectiveCacheKey = props.cacheKey ?? pdfExternalUrlCacheKey(props.uri.split("#", 1)[0]!);
   const retry = async () => {
     setRetrying(true);
     setProgress(null);
+    if (file !== null && unrenderable === file) {
+      await evictCachedPdf(effectiveCacheKey);
+    }
     const next = await props.refreshUri?.().catch(() => null);
     if (closed.current) return;
     setRetrying(false);
@@ -229,6 +236,7 @@ function PdfPreviewSession(props: {
           }}
           onError={() => {
             setUnrenderable(file);
+            void evictCachedPdf(effectiveCacheKey);
           }}
           style={{ flex: 1, width: "100%" }}
         />

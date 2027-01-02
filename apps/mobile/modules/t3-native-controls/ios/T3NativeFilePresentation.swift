@@ -230,35 +230,59 @@ final class T3FileDownloadRunner: NSObject, URLSessionDownloadDelegate, @uncheck
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-    guard let error else { return }
     lock.lock()
+    let alreadyFinished = finished
     let part = partFileURL
     let fallback = cachedFallbackURL
     let wasCancelled = cancelled
     lock.unlock()
 
+    if let error {
+      if let part {
+        try? FileManager.default.removeItem(at: part)
+      }
+      if wasCancelled {
+        finishWith(.failure(URLError(.cancelled)))
+        return
+      }
+      // If offline while revalidating an external cached PDF, serve the cached copy rather than failing.
+      let nsError = error as NSError
+      if nsError.code != NSURLErrorCancelled,
+         let fallback,
+         FileManager.default.isReadableFile(atPath: fallback.path) {
+        finishWith(.success((
+          fileURL: fallback,
+          mimeType: "application/pdf",
+          etag: nil,
+          lastModified: nil,
+          notModified: true
+        )))
+        return
+      }
+      finishWith(.failure(error))
+      return
+    }
+
+    // URLSession may complete without calling didFinishDownloadingTo (e.g. HTTP 304/204);
+    // always finish so finishTasksAndInvalidate() runs and callers never hang.
+    guard !alreadyFinished else { return }
     if let part {
       try? FileManager.default.removeItem(at: part)
     }
-    if wasCancelled {
-      finishWith(.failure(URLError(.cancelled)))
-      return
-    }
-    // If offline while revalidating an external cached PDF, serve the cached copy rather than failing.
-    let nsError = error as NSError
-    if nsError.code != NSURLErrorCancelled,
+    if let response = task.response as? HTTPURLResponse,
+       response.statusCode == 304,
        let fallback,
        FileManager.default.isReadableFile(atPath: fallback.path) {
       finishWith(.success((
         fileURL: fallback,
         mimeType: "application/pdf",
-        etag: nil,
-        lastModified: nil,
+        etag: response.value(forHTTPHeaderField: "ETag"),
+        lastModified: response.value(forHTTPHeaderField: "Last-Modified"),
         notModified: true
       )))
       return
     }
-    finishWith(.failure(error))
+    finishWith(.failure(URLError(.badServerResponse)))
   }
 }
 
@@ -296,9 +320,9 @@ final class T3FileDownloadManager: @unchecked Sendable {
     // Cancel any stale download with the same identifier first.
     cancel(identifier: identifier)
 
-    // Fast path: reusable environment PDF already on disk in T3PdfDiskCache (~0 ms).
+    // Fast path: reusable environment PDF already on disk in T3PdfDiskCache (~0 ms), pinned for caller.
     if let cacheKey, !cacheKey.isEmpty, !T3PdfDiskCache.isExternalUrlKey(cacheKey),
-       let cachedURL = T3PdfDiskCache.shared.cachedFileURL(forKey: cacheKey) {
+       let cachedURL = T3PdfDiskCache.shared.pin(key: cacheKey) {
       onProgress("ready", 0, 0)
       completion(.success(T3PreparedFile(fileURL: cachedURL, cacheKey: cacheKey, isCached: true)))
       return
@@ -307,8 +331,14 @@ final class T3FileDownloadManager: @unchecked Sendable {
     // Local file:// URL (already in T3PdfDiskCache or local draft attachment).
     if url.isFileURL {
       if T3PdfDiskCache.shared.containsURL(url), FileManager.default.isReadableFile(atPath: url.path) {
+        let pinnedKey: String? =
+          if let cacheKey, !cacheKey.isEmpty, T3PdfDiskCache.shared.pin(key: cacheKey) != nil {
+            cacheKey
+          } else {
+            nil
+          }
         onProgress("ready", 0, 0)
-        completion(.success(T3PreparedFile(fileURL: url, cacheKey: cacheKey, isCached: true)))
+        completion(.success(T3PreparedFile(fileURL: url, cacheKey: pinnedKey, isCached: pinnedKey != nil)))
         return
       }
       DispatchQueue.global(qos: .userInitiated).async {
@@ -317,7 +347,8 @@ final class T3FileDownloadManager: @unchecked Sendable {
             url: url,
             title: title,
             webLink: webLink,
-            cacheKey: cacheKey
+            cacheKey: cacheKey,
+            pinInCache: true
           )
           onProgress("ready", 0, 0)
           completion(.success(prepared))
@@ -335,7 +366,8 @@ final class T3FileDownloadManager: @unchecked Sendable {
             url: url,
             title: title,
             webLink: webLink,
-            cacheKey: cacheKey
+            cacheKey: cacheKey,
+            pinInCache: true
           )
           onProgress("ready", 0, 0)
           completion(.success(prepared))
@@ -404,11 +436,12 @@ final class T3FileDownloadManager: @unchecked Sendable {
               etag: downloaded.etag,
               lastModified: downloaded.lastModified
             )
+            let pinnedURL = T3PdfDiskCache.shared.pin(key: cacheKey)
             onProgress("ready", 0, 0)
             completion(.success(T3PreparedFile(
-              fileURL: downloaded.fileURL,
-              cacheKey: cacheKey,
-              isCached: true
+              fileURL: pinnedURL ?? downloaded.fileURL,
+              cacheKey: pinnedURL != nil ? cacheKey : nil,
+              isCached: pinnedURL != nil
             )))
             return
           }
@@ -421,7 +454,8 @@ final class T3FileDownloadManager: @unchecked Sendable {
                 webLink: webLink,
                 cacheKey: cacheKey,
                 etag: downloaded.etag,
-                lastModified: downloaded.lastModified
+                lastModified: downloaded.lastModified,
+                pinInCache: true
               )
               onProgress("ready", 0, 0)
               completion(.success(prepared))
@@ -462,6 +496,8 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
   private var openError: Error?
   private var dismissRequested = false
   private var finished = false
+  private var presenterRetryAttempts = 0
+  private static let maxPresenterRetryAttempts = 35
 
   init(
     identifier: String,
@@ -481,7 +517,15 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
   }
 
   /// Presents a cached/local file immediately (~0 ms) or streams download with progress before presenting.
-  func present(url: URL, title: String, webLink: Bool, cacheKey: String?, from presenter: UIViewController) {
+  func present(
+    url: URL,
+    title: String,
+    webLink: Bool,
+    cacheKey: String?,
+    presenterProvider: @escaping () -> UIViewController?
+  ) {
+    presenterRetryAttempts = 0
+
     // 1. Instant ~0 ms path when the PDF is already cached in T3PdfDiskCache (and not external).
     if let cacheKey, !cacheKey.isEmpty, !T3PdfDiskCache.isExternalUrlKey(cacheKey),
        let pinnedURL = T3PdfDiskCache.shared.pin(key: cacheKey) {
@@ -489,25 +533,34 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
       self.ownsTemporaryDirectory = false
       onProgress?("ready", 0, 0)
       settle(.success(T3PreparedFile(fileURL: pinnedURL, cacheKey: cacheKey, isCached: true)),
-             title: title, presenter: presenter)
+             title: title, presenterProvider: presenterProvider)
       return
     }
 
     // 2. Instant ~0 ms path when JS passes a file URL already inside T3PdfDiskCache (from downloadFile).
     if url.isFileURL, T3PdfDiskCache.shared.containsURL(url),
        FileManager.default.isReadableFile(atPath: url.path) {
-      if let cacheKey, !cacheKey.isEmpty {
-        _ = T3PdfDiskCache.shared.pin(key: cacheKey)
+      if let cacheKey, !cacheKey.isEmpty, T3PdfDiskCache.shared.pin(key: cacheKey) != nil {
         self.pinnedCacheKey = cacheKey
       }
       self.ownsTemporaryDirectory = false
       onProgress?("ready", 0, 0)
-      settle(.success(T3PreparedFile(fileURL: url, cacheKey: cacheKey, isCached: true)),
-             title: title, presenter: presenter)
+      settle(.success(T3PreparedFile(fileURL: url, cacheKey: self.pinnedCacheKey, isCached: true)),
+             title: title, presenterProvider: presenterProvider)
       return
     }
 
-    // 3. Fallback: direct download with progress events and thumbnail spinner.
+    // 3. Instant ~0 ms ownership handoff for an already-prepared `t3-preview-*` temp file from `downloadFile`.
+    if url.isFileURL, Self.isPreparedTempFileURL(url),
+       FileManager.default.isReadableFile(atPath: url.path) {
+      self.ownsTemporaryDirectory = true
+      onProgress?("ready", 0, 0)
+      settle(.success(T3PreparedFile(fileURL: url, cacheKey: nil, isCached: false)),
+             title: title, presenterProvider: presenterProvider)
+      return
+    }
+
+    // 4. Fallback: direct download with progress events and thumbnail spinner.
     spinnerDelay = Task { @MainActor [self] in
       try? await Task.sleep(nanoseconds: spinnerDelayNanoseconds)
       guard !Task.isCancelled else { return }
@@ -529,14 +582,14 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
         }
         DispatchQueue.main.async {
           guard let self else { return }
-          self.settlePrepared(result, title: title, presenter: presenter)
+          self.settlePrepared(result, title: title, presenterProvider: presenterProvider)
         }
       }
       return
     }
 
     guard ["https", "http"].contains(url.scheme?.lowercased() ?? "") else {
-      settle(.failure(URLError(.unsupportedURL)), title: title, presenter: presenter)
+      settle(.failure(URLError(.unsupportedURL)), title: title, presenterProvider: presenterProvider)
       return
     }
 
@@ -615,7 +668,7 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
           DispatchQueue.main.async {
             guard let self else { return }
             self.activeRunner = nil
-            self.settlePrepared(preparedResult, title: title, presenter: presenter)
+            self.settlePrepared(preparedResult, title: title, presenterProvider: presenterProvider)
           }
         }
       }
@@ -625,11 +678,11 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
   private func settlePrepared(
     _ result: Result<T3PreparedFile, Error>,
     title: String,
-    presenter: UIViewController
+    presenterProvider: @escaping () -> UIViewController?
   ) {
     if case .success(let prepared) = result {
-      if prepared.isCached, let key = prepared.cacheKey, !key.isEmpty {
-        _ = T3PdfDiskCache.shared.pin(key: key)
+      if prepared.isCached, let key = prepared.cacheKey, !key.isEmpty,
+         T3PdfDiskCache.shared.pin(key: key) != nil {
         self.pinnedCacheKey = key
         self.ownsTemporaryDirectory = false
       } else {
@@ -637,10 +690,14 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
       }
       onProgress?("ready", 0, 0)
     }
-    settle(result, title: title, presenter: presenter)
+    settle(result, title: title, presenterProvider: presenterProvider)
   }
 
-  private func settle(_ result: Result<T3PreparedFile, Error>, title: String, presenter: UIViewController) {
+  private func settle(
+    _ result: Result<T3PreparedFile, Error>,
+    title: String,
+    presenterProvider: @escaping () -> UIViewController?
+  ) {
     guard !finished, controller == nil, !dismissRequested else {
       if case .success(let prepared) = result {
         cleanupUnused(prepared)
@@ -663,7 +720,7 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
         return
       }
       self.file = file
-      show(file: file, title: title, presenter: presenter)
+      show(file: file, title: title, presenterProvider: presenterProvider)
     case .failure(let error):
       openError = error
       finish()
@@ -680,8 +737,57 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
     }
   }
 
-  private func show(file: URL, title: String, presenter: UIViewController) {
+  private func show(file: URL, title: String, presenterProvider: @escaping () -> UIViewController?) {
+    guard !finished, !dismissRequested, controller == nil else { return }
     cancelLoading()
+
+    guard let rawPresenter = presenterProvider() else {
+      if presenterRetryAttempts < Self.maxPresenterRetryAttempts {
+        presenterRetryAttempts += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+          self?.show(file: file, title: title, presenterProvider: presenterProvider)
+        }
+        return
+      }
+      openError = URLError(.cannotLoadFromNetwork)
+      finish()
+      return
+    }
+
+    // Walk up past any dismissing modal (e.g. RN's PDF loading <Modal>) to find the true presenter.
+    var candidate = rawPresenter
+    while candidate.isBeingDismissed, let parent = candidate.presentingViewController {
+      candidate = parent
+    }
+
+    let blockingChild = candidate.presentedViewController
+    let transitionBusy =
+      candidate.isBeingDismissed ||
+      candidate.isBeingPresented ||
+      blockingChild != nil
+
+    if transitionBusy {
+      if presenterRetryAttempts >= Self.maxPresenterRetryAttempts {
+        openError = URLError(.cannotLoadFromNetwork)
+        finish()
+        return
+      }
+      presenterRetryAttempts += 1
+      let coordinator = blockingChild?.transitionCoordinator ?? candidate.transitionCoordinator
+      if let coordinator {
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+          DispatchQueue.main.async {
+            self?.show(file: file, title: title, presenterProvider: presenterProvider)
+          }
+        }
+      } else {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+          self?.show(file: file, title: title, presenterProvider: presenterProvider)
+        }
+      }
+      return
+    }
+
     let item = FilePreviewItem()
     item.previewItemURL = file
     item.previewItemTitle = title
@@ -692,10 +798,19 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
     preview.onAppear = { [weak self] in self?.resumePendingDismissal() }
     preview.onDismiss = { [weak self] in self?.finish() }
     controller = preview
-    presenter.present(preview, animated: !UIAccessibility.isReduceMotionEnabled) { [self] in
-      resumePendingDismissal()
+    candidate.present(preview, animated: !UIAccessibility.isReduceMotionEnabled) { [weak self] in
+      self?.resumePendingDismissal()
     }
     preview.presentationController?.delegate = self
+
+    // Verify UIKit actually accepted presentation; never leave `filePresentation` stranded non-nil.
+    DispatchQueue.main.async { [weak self, weak preview] in
+      guard let self, let preview, !self.finished, self.controller === preview else { return }
+      if preview.presentingViewController == nil && !preview.isBeingPresented {
+        self.openError = URLError(.cannotLoadFromNetwork)
+        self.finish()
+      }
+    }
   }
 
   /// Shows over the tapped thumbnail that a slow open is on its way.
@@ -796,8 +911,28 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
     onFinish()
   }
 
-  private static func removeTemporaryDirectory(for file: URL) {
+  nonisolated private static func removeTemporaryDirectory(for file: URL) {
     try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+  }
+
+  nonisolated static func isPreparedTempFileURL(_ file: URL) -> Bool {
+    guard file.isFileURL else { return false }
+    let parent = file.deletingLastPathComponent().standardizedFileURL
+    let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL
+    return parent.deletingLastPathComponent().path == tempRoot.path
+      && parent.lastPathComponent.hasPrefix("t3-preview-")
+  }
+
+  /// Releases a pin or temporary preview directory obtained via `downloadFile`.
+  nonisolated static func releaseDownloadedFile(localUri: String, cacheKey: String?) {
+    if let cacheKey, !cacheKey.isEmpty {
+      T3PdfDiskCache.shared.unpin(key: cacheKey)
+    }
+    if let url = URL(string: localUri),
+       isPreparedTempFileURL(url),
+       !T3PdfDiskCache.shared.containsURL(url) {
+      removeTemporaryDirectory(for: url)
+    }
   }
 
   /// A link named like a file can serve a page about it (a forge's file view), or an error when it
@@ -833,7 +968,8 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
     url: URL,
     title: String,
     webLink: Bool,
-    cacheKey: String?
+    cacheKey: String?,
+    pinInCache: Bool = false
   ) throws -> T3PreparedFile {
     let directory = FileManager.default.temporaryDirectory
       .appendingPathComponent("t3-preview-\(UUID().uuidString)")
@@ -857,7 +993,8 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
         webLink: webLink,
         cacheKey: cacheKey,
         etag: nil,
-        lastModified: nil
+        lastModified: nil,
+        pinInCache: pinInCache
       )
       if prepared.isCached {
         try? FileManager.default.removeItem(at: directory)
@@ -877,7 +1014,8 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
     webLink: Bool,
     cacheKey: String?,
     etag: String?,
-    lastModified: String?
+    lastModified: String?,
+    pinInCache: Bool = false
   ) throws -> T3PreparedFile {
     let filename = URL(fileURLWithPath: title).lastPathComponent as NSString
     let originalExtension = filename.pathExtension
@@ -904,7 +1042,7 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
         title: title,
         etag: etag,
         lastModified: lastModified,
-        pin: false
+        pin: pinInCache
       )
       return T3PreparedFile(fileURL: cachedURL, cacheKey: cacheKey, isCached: true)
     }
@@ -917,9 +1055,14 @@ final class T3NativeFilePresentation: NSObject, QLPreviewControllerDataSource,
       fileExtension = originalExtension
     }
     let stem = filename.deletingPathExtension
-    var name = String(stem.prefix(60)).components(separatedBy: .controlCharacters).joined(separator: "_")
+    var name = String(stem.prefix(60))
+      .components(separatedBy: .controlCharacters)
+      .joined(separator: "_")
+      .replacingOccurrences(of: "/", with: "_")
+      .replacingOccurrences(of: ":", with: "_")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
     while name.utf8.count > 200 { name.removeLast() }
-    let baseName = name.isEmpty ? "Preview" : name
+    let baseName = (name.isEmpty || name.allSatisfy({ $0 == "." })) ? "Preview" : name
     let directory: URL
     if T3PdfDiskCache.shared.containsURL(downloadedPartURL) {
       directory = FileManager.default.temporaryDirectory

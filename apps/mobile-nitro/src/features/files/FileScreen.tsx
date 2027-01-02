@@ -44,7 +44,7 @@ import {
 } from "../../navigation/splitView.ts";
 import { copyText } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { useAssetUrl, useShownAssetUrl } from "../../state/assets.ts";
+import { refreshAssetUrl, useAssetUrl, useShownAssetUrl } from "../../state/assets.ts";
 import { useFilesystemReadAccess } from "../../state/filesystem.ts";
 import { formatQueryError } from "../../state/forge.ts";
 import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
@@ -75,7 +75,7 @@ import { FittedImage, urlMenuItems } from "./FilePreviews.tsx";
 import { HtmlFilePreview } from "./HtmlFilePreview.tsx";
 import { ThreadFilesInspectorPane } from "./FilesScreen.tsx";
 import { PdfFilePreview } from "./PdfFilePreview.tsx";
-import { getPendingFileLookup } from "./pendingFileLookup.ts";
+import { consumePendingFileLookup } from "./pendingFileLookup.ts";
 import {
   buildSourceCommentLines,
   sourceLineRowId,
@@ -157,7 +157,22 @@ export function ThreadFileScreen() {
     ? parent
     : [projectName, parent].filter(Boolean).join(" · ");
   const [resolvedLookupId, setResolvedLookupId] = useState<string | null>(null);
-  const pendingLookup = params.lookupId ? getPendingFileLookup(params.lookupId) : null;
+  const [consumedLookup, setConsumedLookup] = useState<{
+    readonly id: string;
+    readonly promise: Promise<string | null>;
+  } | null>(() => {
+    if (!params.lookupId) return null;
+    const promise = consumePendingFileLookup(params.lookupId);
+    return promise ? { id: params.lookupId, promise } : null;
+  });
+  if (params.lookupId && consumedLookup?.id !== params.lookupId) {
+    const promise = consumePendingFileLookup(params.lookupId);
+    if (promise) {
+      setConsumedLookup({ id: params.lookupId, promise });
+    }
+  }
+  const pendingLookup =
+    params.lookupId && consumedLookup?.id === params.lookupId ? consumedLookup.promise : null;
   const lookupPending =
     params.lookupId !== undefined && pendingLookup !== null && resolvedLookupId !== params.lookupId;
   useEffect(() => {
@@ -387,6 +402,14 @@ function AssetFile(
   const resource = workspaceAssetResource(props.threadRef, props.cwd, props.path);
   const { state: assetState } = useShownAssetUrl(props.threadRef.environmentId, resource);
   const url = assetState._tag === "Success" ? assetState.url : null;
+  const pdfResolutionError =
+    props.view === "pdf" && assetState._tag === "Failure"
+      ? m(
+          msg(
+            "Reconnect to this environment and try again. The file may have been moved or deleted.",
+          ),
+        )
+      : null;
   const pdfCacheKey =
     props.view === "pdf"
       ? pdfAssetCacheKey(
@@ -486,7 +509,13 @@ function AssetFile(
               })}
         />
       ) : props.view === "pdf" ? (
-        <PdfFilePreview url={url} title={props.title} cacheKey={pdfCacheKey} />
+        <PdfFilePreview
+          url={url}
+          title={props.title}
+          cacheKey={pdfCacheKey}
+          resolutionError={pdfResolutionError}
+          onRefreshUrl={() => refreshAssetUrl(props.threadRef.environmentId, resource)}
+        />
       ) : props.view === "video" ? (
         <VideoFilePreview url={url} media={{ name: props.title }} />
       ) : props.view === "audio" ? (

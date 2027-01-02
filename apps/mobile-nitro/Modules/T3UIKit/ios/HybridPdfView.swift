@@ -112,6 +112,17 @@ private final class T3NitroPdfDiskCache: @unchecked Sendable {
     }
   }
 
+  func remove(key: String) {
+    guard !key.isEmpty else { return }
+    queue.sync {
+      guard let entry = entries.removeValue(forKey: key) else { return }
+      if pinnedCounts[key, default: 0] == 0 {
+        try? fm.removeItem(at: dirURL.appendingPathComponent(entry.fileName, isDirectory: false))
+      }
+      saveManifestLocked()
+    }
+  }
+
   func promote(
     partURL: URL,
     key: String,
@@ -388,22 +399,43 @@ private final class NitroPdfDownloadRunner: NSObject, URLSessionDownloadDelegate
   }
 
   func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-    guard let error else { return }
     lock.lock()
+    let alreadyFinished = finished
     let part = partURL
     let fallback = fallbackURL
     let wasCancelled = cancelled
     lock.unlock()
 
-    if let part { try? FileManager.default.removeItem(at: part) }
-    if wasCancelled { return }
-    let nsError = error as NSError
-    if nsError.code == NSURLErrorCancelled { return }
-    if let fallback, FileManager.default.isReadableFile(atPath: fallback.path) {
-      finish(.success((fileURL: fallback, etag: nil, lastModified: nil, notModified: true)))
+    if let error {
+      if let part { try? FileManager.default.removeItem(at: part) }
+      if wasCancelled { return }
+      let nsError = error as NSError
+      if nsError.code == NSURLErrorCancelled { return }
+      if let fallback, FileManager.default.isReadableFile(atPath: fallback.path) {
+        finish(.success((fileURL: fallback, etag: nil, lastModified: nil, notModified: true)))
+        return
+      }
+      finish(.failure(error))
       return
     }
-    finish(.failure(error))
+
+    // URLSession can finish without invoking didFinishDownloadingTo (e.g. HTTP 304/204).
+    // Always settle so finishTasksAndInvalidate() breaks the session delegate retain cycle.
+    guard !alreadyFinished else { return }
+    if let part { try? FileManager.default.removeItem(at: part) }
+    if let http = task.response as? HTTPURLResponse,
+       http.statusCode == 304,
+       let fallback,
+       FileManager.default.isReadableFile(atPath: fallback.path) {
+      finish(.success((
+        fileURL: fallback,
+        etag: http.value(forHTTPHeaderField: "ETag"),
+        lastModified: http.value(forHTTPHeaderField: "Last-Modified"),
+        notModified: true
+      )))
+      return
+    }
+    finish(.failure(URLError(.badServerResponse)))
   }
 }
 
@@ -429,7 +461,7 @@ final class HybridPdfView: HybridPdfViewSpec {
 
   func afterUpdate() throws {
     view.documentTitle = title
-    if url != loadedURL || cacheKey != loadedCacheKey {
+    if view.consumeReleasedFlag() || url != loadedURL || cacheKey != loadedCacheKey {
       loadedURL = url
       loadedCacheKey = cacheKey
       appliedPassword = password
@@ -446,6 +478,9 @@ final class HybridPdfView: HybridPdfViewSpec {
 
   func setOnLoadEnd(listener: (any Callback<(Double), Void>)?) throws {
     view.onLoadEnd = listener
+    if listener == nil {
+      view.releaseIfClosed()
+    }
   }
 
   func setOnPasswordRequired(listener: (any Callback<(Bool), Void>)?) throws {
@@ -471,6 +506,7 @@ final class PdfHostView: UIView, PDFViewDelegate, UIDragInteractionDelegate {
   private var lockedDocument: PDFDocument?
   private var currentSourceURL: URL?
   private var loadGeneration: UInt64 = 0
+  private var wasReleased = false
 
   var documentTitle = ""
   var onProgress: (any Callback<(Double, Double), Void>)?
@@ -523,6 +559,32 @@ final class PdfHostView: UIView, PDFViewDelegate, UIDragInteractionDelegate {
     }
     if let ownedTempFileURL {
       try? FileManager.default.removeItem(at: ownedTempFileURL)
+    }
+  }
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    if window == nil && onLoadEnd == nil {
+      releaseIfClosed()
+    }
+  }
+
+  func consumeReleasedFlag() -> Bool {
+    guard wasReleased else { return false }
+    wasReleased = false
+    return true
+  }
+
+  func releaseIfClosed() {
+    DispatchQueue.main.async { [weak self] in
+      guard let self, self.onLoadEnd == nil, self.window == nil else { return }
+      self.loadGeneration &+= 1
+      self.wasReleased = true
+      self.lockedDocument = nil
+      self.currentSourceURL = nil
+      self.pdfView.document = nil
+      self.dragHandle.isHidden = true
+      self.releasePreviousResources()
     }
   }
 
@@ -589,6 +651,8 @@ final class PdfHostView: UIView, PDFViewDelegate, UIDragInteractionDelegate {
         DispatchQueue.main.async {
           guard let self, self.loadGeneration == generation else { return }
           guard let document else {
+            self.releasePreviousResources()
+            T3NitroPdfDiskCache.shared.remove(key: normalizedKey)
             self.onError?.callAndForget("The PDF could not be opened. It may be damaged.")
             return
           }
@@ -636,15 +700,44 @@ final class PdfHostView: UIView, PDFViewDelegate, UIDragInteractionDelegate {
             let finalURL: URL
             var newPinnedKey: String?
             var newTempFile: URL?
+            let document: PDFDocument?
             if downloaded.notModified, !normalizedKey.isEmpty {
               T3NitroPdfDiskCache.shared.touchValidators(
                 key: normalizedKey,
                 etag: downloaded.etag,
                 lastModified: downloaded.lastModified
               )
-              finalURL = T3NitroPdfDiskCache.shared.pin(key: normalizedKey) ?? downloaded.fileURL
-              newPinnedKey = normalizedKey
+              if let pinnedURL = T3NitroPdfDiskCache.shared.pin(key: normalizedKey) {
+                finalURL = pinnedURL
+                newPinnedKey = normalizedKey
+              } else {
+                finalURL = downloaded.fileURL
+              }
+              document = PDFDocument(url: finalURL)
+              if document == nil {
+                if let newPinnedKey {
+                  T3NitroPdfDiskCache.shared.unpin(key: newPinnedKey)
+                }
+                T3NitroPdfDiskCache.shared.remove(key: normalizedKey)
+                DispatchQueue.main.async {
+                  guard let self, self.loadGeneration == generation else { return }
+                  self.downloadRunner = nil
+                  self.onError?.callAndForget("The PDF could not be opened. It may be damaged.")
+                }
+                return
+              }
             } else if !normalizedKey.isEmpty {
+              // Validate PDF bytes BEFORE promoting into disk cache so HTML/error pages never poison cache.
+              let validated = autoreleasepool { PDFDocument(url: downloaded.fileURL) != nil }
+              guard validated else {
+                try? FileManager.default.removeItem(at: downloaded.fileURL)
+                DispatchQueue.main.async {
+                  guard let self, self.loadGeneration == generation else { return }
+                  self.downloadRunner = nil
+                  self.onError?.callAndForget("The PDF could not be opened. It may be damaged.")
+                }
+                return
+              }
               do {
                 finalURL = try T3NitroPdfDiskCache.shared.promote(
                   partURL: downloaded.fileURL,
@@ -663,12 +756,13 @@ final class PdfHostView: UIView, PDFViewDelegate, UIDragInteractionDelegate {
                 }
                 return
               }
+              document = PDFDocument(url: finalURL)
             } else {
               finalURL = downloaded.fileURL
               newTempFile = downloaded.fileURL
+              document = PDFDocument(url: finalURL)
             }
 
-            let document = PDFDocument(url: finalURL)
             DispatchQueue.main.async {
               guard let self, self.loadGeneration == generation else {
                 if let newPinnedKey { T3NitroPdfDiskCache.shared.unpin(key: newPinnedKey) }
@@ -680,6 +774,10 @@ final class PdfHostView: UIView, PDFViewDelegate, UIDragInteractionDelegate {
               self.ownedTempFileURL = newTempFile
               self.currentSourceURL = finalURL
               guard let document else {
+                if let newPinnedKey {
+                  self.releasePreviousResources()
+                  T3NitroPdfDiskCache.shared.remove(key: newPinnedKey)
+                }
                 self.onError?.callAndForget("The PDF could not be opened. It may be damaged.")
                 return
               }
