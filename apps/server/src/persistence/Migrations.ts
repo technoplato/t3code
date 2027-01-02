@@ -548,7 +548,7 @@ const migrationEntries = [
   ],
   [190, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
   [191, "ProjectionProjectTheme", () => import("./Migrations/191_ProjectionProjectTheme.ts")],
-  [192, "Provenance", () => import("./Migrations/192_Provenance.ts")],
+  [194, "Provenance", () => import("./Migrations/194_Provenance.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

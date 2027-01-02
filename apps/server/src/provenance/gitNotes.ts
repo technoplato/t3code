@@ -1,10 +1,18 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  Note,
+  COMMIT_SHA_PATTERN,
+  FullNoteJson,
   NoteJson,
   PROVENANCE_GIT_NOTES_REF,
   PROVENANCE_SCHEMA_VERSION,
   ProvenanceError,
+  ScrubbedNoteJson,
+  type CommitProvenance,
+  type FullNote,
+  type Note,
   type Provenance,
+  type ScrubbedNote,
+  type ScrubbedNoteEntry,
   type Span,
 } from "@t3tools/contracts/provenance";
 import * as DateTime from "effect/DateTime";
@@ -21,16 +29,48 @@ export type NotesPrivacyMode = "local" | "scrub" | "off";
 export const POST_COMMIT_HOOK_START_MARKER = "# >>> t3-provenance-hook >>>";
 export const POST_COMMIT_HOOK_END_MARKER = "# <<< t3-provenance-hook <<<";
 
-const POST_COMMIT_HOOK_BLOCK = [
-  POST_COMMIT_HOOK_START_MARKER,
-  "if command -v t3 >/dev/null 2>&1; then",
-  '  t3 provenance bind-commit HEAD --cwd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" --quiet >/dev/null 2>&1 || true',
-  "fi",
-  POST_COMMIT_HOOK_END_MARKER,
-].join("\n");
+const REDACTED_THREAD_ID = ThreadId.make("redacted");
+const SHELL_SHEBANG_REGEX =
+  /^#!\s*(?:\/(?:usr\/)?bin\/(?:sh|bash|dash|zsh|ksh)|\/usr\/bin\/env\s+(?:-S\s+)?(?:sh|bash|dash|zsh|ksh))(?:\s|$)/;
+const CHERRY_PICK_TRAILER_REGEX = /\(cherry picked from commit ([0-9a-fA-F]{7,40})\)/gi;
 
 const decodeNote = Schema.decodeUnknownOption(NoteJson);
-const encodeNote = Schema.encodeSync(NoteJson);
+const encodeFullNote = Schema.encodeSync(FullNoteJson);
+const encodeScrubbedNote = Schema.encodeSync(ScrubbedNoteJson);
+
+function shellSingleQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+export interface PostCommitHookInstallOptions {
+  readonly cliPath?: string | undefined;
+  readonly baseDir?: string | undefined;
+  readonly forceTrackedHooksPath?: boolean | undefined;
+}
+
+export function buildPostCommitHookBlock(options?: PostCommitHookInstallOptions): string {
+  const defaultBin = options?.cliPath?.trim() || "t3";
+  const baseDir = options?.baseDir?.trim();
+  const baseDirEnvLine =
+    baseDir && baseDir.length > 0
+      ? `T3_STATE_DIR="\${T3CODE_HOME:-${shellSingleQuote(baseDir)}}"`
+      : 'T3_STATE_DIR="${T3CODE_HOME:-}"';
+  const lines = [
+    POST_COMMIT_HOOK_START_MARKER,
+    `T3_BIN="\${T3CODE_CLI_PATH:-${shellSingleQuote(defaultBin)}}"`,
+    baseDirEnvLine,
+    'if [ -x "$T3_BIN" ] || command -v "$T3_BIN" >/dev/null 2>&1; then',
+    '  T3_TOPLEVEL="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"',
+    '  if [ -n "$T3_STATE_DIR" ]; then',
+    '    "$T3_BIN" provenance bind-commit HEAD --cwd "$T3_TOPLEVEL" --base-dir "$T3_STATE_DIR" --quiet >/dev/null 2>&1 || true',
+    "  else",
+    '    "$T3_BIN" provenance bind-commit HEAD --cwd "$T3_TOPLEVEL" --quiet >/dev/null 2>&1 || true',
+    "  fi",
+    "fi",
+    POST_COMMIT_HOOK_END_MARKER,
+  ];
+  return lines.join("\n");
+}
 
 const runGit = Effect.fn("Provenance.git")(function* (input: {
   readonly operation: string;
@@ -72,6 +112,7 @@ export interface RepoContext {
 
 export const resolveRepoContext = Effect.fn("Provenance.resolveRepoContext")(function* (
   cwd: string,
+  options?: { readonly includeBranch?: boolean | undefined },
 ): Effect.fn.Return<
   RepoContext | null,
   ProvenanceError,
@@ -100,15 +141,17 @@ export const resolveRepoContext = Effect.fn("Provenance.resolveRepoContext")(fun
     .realPath(rawTopLevel)
     .pipe(Effect.orElseSucceed(() => path.resolve(cwd, rawTopLevel)));
 
-  const branchResult = yield* runGit({
-    operation: "Provenance.resolveBranch",
-    cwd,
-    args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
-  });
-  const branch =
-    branchResult.exitCode === 0 && branchResult.stdout.trim().length > 0
-      ? branchResult.stdout.trim()
-      : null;
+  let branch: string | null = null;
+  if (options?.includeBranch !== false) {
+    const branchResult = yield* runGit({
+      operation: "Provenance.resolveBranch",
+      cwd,
+      args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+    });
+    if (branchResult.exitCode === 0 && branchResult.stdout.trim().length > 0) {
+      branch = branchResult.stdout.trim();
+    }
+  }
 
   return { repoDir, topLevel, branch };
 });
@@ -138,8 +181,8 @@ export const toRepoRelativePath = Effect.fn("Provenance.toRepoRelativePath")(fun
 
 /**
  * Reads per-repository privacy policy for Git Notes (`t3.provenance.notes`).
- * Defaults to `"local"`: notes stay strictly in the local repository and are NEVER pushed to remotes.
- * Set `git config --local t3.provenance.notes scrub` or `off` for strict client/public repos.
+ * Fails CLOSED to `"off"` whenever unset, unrecognized, or unreadable so client/public repos
+ * never receive unexpected Git Notes without explicit opt-in (`local` or `scrub`).
  */
 export const readNotesPrivacyMode = Effect.fn("Provenance.readNotesPrivacyMode")(function* (
   cwd: string,
@@ -149,41 +192,61 @@ export const readNotesPrivacyMode = Effect.fn("Provenance.readNotesPrivacyMode")
     cwd,
     args: ["config", "--get", "t3.provenance.notes"],
   }).pipe(Effect.orElseSucceed(() => null));
-  const raw = result && result.exitCode === 0 ? result.stdout.trim().toLowerCase() : "";
-  if (raw === "off" || raw === "false" || raw === "disabled") return "off";
+  if (!result || result.exitCode !== 0) return "off";
+  const raw = result.stdout.trim().toLowerCase();
+  if (raw === "local") return "local";
   if (raw === "scrub" || raw === "redacted" || raw === "client") return "scrub";
-  return "local";
+  return "off";
 });
 
-/** Scrubs private prompts, Tandem recording links, and thread titles for scrubbed notes. */
-export function scrubProvenanceForNote(entry: Provenance): Provenance {
-  const base = {
-    ...entry,
-    threadLink: "t3-thread://redacted",
-    rootThreadLink: "t3-thread://redacted",
-    ancestorChain: entry.ancestorChain.map((ancestor) => ({
-      ...ancestor,
-      title: "[redacted]",
-      link: "t3-thread://redacted",
-    })),
-    promptText: null,
-    prompts: [],
-    tandemMoments: [],
-  };
-  if (entry.kind === "commit") {
-    return {
-      ...base,
-      kind: "commit",
-      commitSha: entry.commitSha,
-      ...(entry.commitSubject === undefined ? {} : { commitSubject: entry.commitSubject }),
-      sourceTurnIds: entry.sourceTurnIds,
-    };
-  }
+/**
+ * Projects a provenance entry strictly by allow-list for scrubbed Git Notes.
+ * Strips all local paths (`repoDir`, `cwd`), thread/run/checkpoint/provider identifiers,
+ * prompts, and recording fields so zero private or product-specific strings appear in the note.
+ */
+export function scrubEntryForNote(entry: Provenance, commitSha: string): ScrubbedNoteEntry {
   return {
-    ...base,
-    kind: "turn",
-    commitSha: entry.commitSha,
+    id: entry.id,
+    schemaVersion: PROVENANCE_SCHEMA_VERSION,
+    kind: "commit",
+    commitSha: entry.commitSha ?? commitSha,
+    branch: entry.branch,
+    model: entry.model,
+    fileRanges: entry.fileRanges,
+    recordedAt: entry.recordedAt,
   };
+}
+
+function materializeNoteEntries(note: Note): ReadonlyArray<Provenance> {
+  if (note.privacy === "scrub") {
+    return note.entries.map(
+      (entry): CommitProvenance => ({
+        id: entry.id,
+        schemaVersion: entry.schemaVersion,
+        kind: "commit",
+        repoDir: "<redacted>",
+        cwd: "<redacted>",
+        branch: entry.branch,
+        commitSha: entry.commitSha,
+        sourceTurnIds: [],
+        threadId: REDACTED_THREAD_ID,
+        threadLink: "t3-thread://redacted",
+        rootThreadId: REDACTED_THREAD_ID,
+        rootThreadLink: "t3-thread://redacted",
+        ancestorChain: [],
+        runId: null,
+        checkpointRef: null,
+        providerInstanceId: null,
+        model: entry.model,
+        promptText: null,
+        prompts: [],
+        fileRanges: entry.fileRanges,
+        tandemMoments: [],
+        recordedAt: entry.recordedAt,
+      }),
+    );
+  }
+  return note.entries;
 }
 
 /**
@@ -236,14 +299,14 @@ export function parseNotePayload(raw: string): ReadonlyArray<Provenance> {
   if (trimmed.length === 0) return [];
   const single = decodeNote(trimmed);
   if (single._tag === "Some") {
-    return single.value.entries;
+    return materializeNoteEntries(single.value);
   }
   const byId = new Map<string, Provenance>();
   const blocks = trimmed.split(/\n{2,}/);
   for (const block of blocks) {
     const decoded = decodeNote(block.trim());
     if (decoded._tag === "Some") {
-      for (const entry of decoded.value.entries) {
+      for (const entry of materializeNoteEntries(decoded.value)) {
         byId.set(entry.id, entry);
       }
     }
@@ -251,10 +314,38 @@ export function parseNotePayload(raw: string): ReadonlyArray<Provenance> {
   return Array.from(byId.values());
 }
 
+/**
+ * Lists all commit SHAs that carry a note under `refs/notes/t3-provenance` in a single git call.
+ * Returns an empty set immediately when `refs/notes/t3-provenance` does not exist so read-only
+ * lookups avoid spawning `git notes show` per commit.
+ */
+export const listProvenanceNoteCommitShas = Effect.fn("Provenance.listProvenanceNoteCommitShas")(
+  function* (cwd: string): Effect.fn.Return<ReadonlySet<string>, never, VcsProcess.VcsProcess> {
+    const result = yield* runGit({
+      operation: "Provenance.listNotes",
+      cwd,
+      args: ["notes", `--ref=${PROVENANCE_GIT_NOTES_REF}`, "list"],
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (!result || result.exitCode !== 0 || result.stdout.trim().length === 0) {
+      return new Set<string>();
+    }
+    const annotated = new Set<string>();
+    for (const line of result.stdout.split(/\r?\n/)) {
+      const parts = line.trim().split(/\s+/);
+      const targetSha = parts[1];
+      if (targetSha && /^[0-9a-f]{40}$/i.test(targetSha)) {
+        annotated.add(targetSha.toLowerCase());
+      }
+    }
+    return annotated;
+  },
+);
+
 export const readCommitNote = Effect.fn("Provenance.readCommitNote")(function* (input: {
   readonly cwd: string;
   readonly commitSha: string;
 }): Effect.fn.Return<ReadonlyArray<Provenance>, never, VcsProcess.VcsProcess> {
+  if (!COMMIT_SHA_PATTERN.test(input.commitSha)) return [];
   const result = yield* runGit({
     operation: "Provenance.readCommitNote",
     cwd: input.cwd,
@@ -285,17 +376,36 @@ export const writeCommitNote = Effect.fn("Provenance.writeCommitNote")(function*
     mergedById.set(entry.id, entry);
   }
   for (const entry of input.entries) {
-    mergedById.set(entry.id, mode === "scrub" ? scrubProvenanceForNote(entry) : entry);
+    mergedById.set(entry.id, entry);
   }
   const now = yield* DateTime.now;
-  const note: Note = {
-    schemaVersion: PROVENANCE_SCHEMA_VERSION,
-    kind: "commit",
-    commitSha: input.commitSha,
-    recordedAt: DateTime.formatIso(now),
-    entries: Array.from(mergedById.values()),
-  };
-  const payload = `${encodeNote(note)}\n`;
+  const recordedAt = DateTime.formatIso(now);
+
+  let payload: string;
+  if (mode === "scrub") {
+    const scrubbedNote: ScrubbedNote = {
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      kind: "commit",
+      privacy: "scrub",
+      commitSha: input.commitSha,
+      recordedAt,
+      entries: Array.from(mergedById.values()).map((entry) =>
+        scrubEntryForNote(entry, input.commitSha),
+      ),
+    };
+    payload = `${encodeScrubbedNote(scrubbedNote)}\n`;
+  } else {
+    const fullNote: FullNote = {
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      kind: "commit",
+      privacy: "local",
+      commitSha: input.commitSha,
+      recordedAt,
+      entries: Array.from(mergedById.values()),
+    };
+    payload = `${encodeFullNote(fullNote)}\n`;
+  }
+
   const result = yield* runGit({
     operation: "Provenance.writeCommitNote",
     cwd: input.cwd,
@@ -315,20 +425,90 @@ export interface ResolvedCommitInfo {
   readonly commitSha: string;
   readonly subject: string;
   readonly fileRanges: ReadonlyArray<Span>;
+  readonly patchId: string | null;
 }
+
+export const resolveCommitShaRef = Effect.fn("Provenance.resolveCommitShaRef")(function* (input: {
+  readonly cwd: string;
+  readonly ref: string;
+}): Effect.fn.Return<string | null, ProvenanceError, VcsProcess.VcsProcess> {
+  const trimmed = input.ref.trim();
+  if (trimmed.length === 0 || trimmed.startsWith("-")) return null;
+  const shaResult = yield* runGit({
+    operation: "Provenance.resolveCommitSha",
+    cwd: input.cwd,
+    args: ["rev-parse", "--verify", "--quiet", `${trimmed}^{commit}`],
+  });
+  if (shaResult.exitCode !== 0) return null;
+  const commitSha = shaResult.stdout.trim();
+  return /^[0-9a-f]{40}$/i.test(commitSha) ? commitSha : null;
+});
+
+export const computeCommitPatchId = Effect.fn("Provenance.computeCommitPatchId")(function* (input: {
+  readonly cwd: string;
+  readonly commitSha: string;
+}): Effect.fn.Return<string | null, never, VcsProcess.VcsProcess> {
+  if (!COMMIT_SHA_PATTERN.test(input.commitSha)) return null;
+  const patchResult = yield* runGit({
+    operation: "Provenance.showCommitPatch",
+    cwd: input.cwd,
+    args: [
+      "-c",
+      "diff.relative=false",
+      "show",
+      "--format=",
+      "--patch",
+      "--no-color",
+      "--no-ext-diff",
+      "--no-textconv",
+      input.commitSha,
+    ],
+  }).pipe(Effect.orElseSucceed(() => null));
+  if (!patchResult || patchResult.exitCode !== 0 || patchResult.stdout.trim().length === 0) {
+    return null;
+  }
+  const patchIdResult = yield* runGit({
+    operation: "Provenance.computePatchId",
+    cwd: input.cwd,
+    args: ["patch-id", "--stable"],
+    stdin: patchResult.stdout,
+  }).pipe(Effect.orElseSucceed(() => null));
+  if (!patchIdResult || patchIdResult.exitCode !== 0) return null;
+  const firstToken = patchIdResult.stdout.trim().split(/\s+/, 1)[0] ?? "";
+  return /^[0-9a-f]{40}$/i.test(firstToken) ? firstToken.toLowerCase() : null;
+});
+
+export function extractCherryPickSourceShas(message: string): ReadonlyArray<string> {
+  const matches: string[] = [];
+  for (const match of message.matchAll(CHERRY_PICK_TRAILER_REGEX)) {
+    const sha = match[1]?.trim().toLowerCase();
+    if (sha && !matches.includes(sha)) {
+      matches.push(sha);
+    }
+  }
+  return matches;
+}
+
+export const readCommitMessage = Effect.fn("Provenance.readCommitMessage")(function* (input: {
+  readonly cwd: string;
+  readonly commitSha: string;
+}): Effect.fn.Return<string, never, VcsProcess.VcsProcess> {
+  if (!COMMIT_SHA_PATTERN.test(input.commitSha)) return "";
+  const result = yield* runGit({
+    operation: "Provenance.readCommitMessage",
+    cwd: input.cwd,
+    args: ["show", "-s", "--format=%B", input.commitSha],
+  }).pipe(Effect.orElseSucceed(() => null));
+  return result && result.exitCode === 0 ? result.stdout : "";
+});
 
 export const resolveCommitInfo = Effect.fn("Provenance.resolveCommitInfo")(function* (input: {
   readonly cwd: string;
   readonly ref: string;
+  readonly includePatchId?: boolean | undefined;
 }): Effect.fn.Return<ResolvedCommitInfo | null, ProvenanceError, VcsProcess.VcsProcess> {
-  const shaResult = yield* runGit({
-    operation: "Provenance.resolveCommitSha",
-    cwd: input.cwd,
-    args: ["rev-parse", "--verify", "--quiet", `${input.ref}^{commit}`],
-  });
-  if (shaResult.exitCode !== 0) return null;
-  const commitSha = shaResult.stdout.trim();
-  if (commitSha.length === 0) return null;
+  const commitSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: input.ref });
+  if (commitSha === null) return null;
 
   const subjectResult = yield* runGit({
     operation: "Provenance.resolveCommitSubject",
@@ -356,9 +536,99 @@ export const resolveCommitInfo = Effect.fn("Provenance.resolveCommitInfo")(funct
     ],
   });
   const fileRanges = diffResult.exitCode === 0 ? parseUnifiedZeroDiffSpans(diffResult.stdout) : [];
+  const patchId =
+    input.includePatchId && fileRanges.length > 0
+      ? yield* computeCommitPatchId({ cwd: input.cwd, commitSha })
+      : null;
 
-  return { commitSha, subject, fileRanges };
+  return { commitSha, subject, fileRanges, patchId };
 });
+
+/**
+ * Finds commits made directly on `HEAD` during a turn (between baseline and turn end).
+ * Uses ancestry from `baselineRef` (or its first parent) when available, falling back to
+ * first-parent commits whose committer timestamp falls inside the turn window.
+ */
+export const listMidTurnCommits = Effect.fn("Provenance.listMidTurnCommits")(function* (input: {
+  readonly cwd: string;
+  readonly baselineRef: string | null;
+  readonly requestedAtMs: number;
+  readonly completedAtMs: number;
+}): Effect.fn.Return<ReadonlyArray<string>, never, VcsProcess.VcsProcess> {
+  const headSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: "HEAD" }).pipe(
+    Effect.orElseSucceed(() => null),
+  );
+  if (headSha === null) return [];
+
+  if (input.baselineRef !== null) {
+    const candidateAncestors = [input.baselineRef, `${input.baselineRef}^1`];
+    for (const candidate of candidateAncestors) {
+      const candidateSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: candidate }).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (candidateSha === null) continue;
+      if (candidateSha === headSha) return [];
+      const isAncestor = yield* runGit({
+        operation: "Provenance.isBaselineAncestor",
+        cwd: input.cwd,
+        args: ["merge-base", "--is-ancestor", candidateSha, headSha],
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (isAncestor && isAncestor.exitCode === 0) {
+        const revList = yield* runGit({
+          operation: "Provenance.listCommitsSinceBaseline",
+          cwd: input.cwd,
+          args: ["rev-list", "--first-parent", "--reverse", "-n", "20", `${candidateSha}..${headSha}`],
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (!revList || revList.exitCode !== 0) return [];
+        return revList.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => /^[0-9a-f]{40}$/i.test(line));
+      }
+    }
+  }
+
+  const startSec = Math.floor(Math.min(input.requestedAtMs, input.completedAtMs) / 1000) - 1;
+  const endSec = Math.ceil(Math.max(input.requestedAtMs, input.completedAtMs) / 1000) + 5;
+  const logResult = yield* runGit({
+    operation: "Provenance.listCommitsInWindow",
+    cwd: input.cwd,
+    args: ["log", "--first-parent", "-n", "20", "--format=%H %ct", headSha],
+  }).pipe(Effect.orElseSucceed(() => null));
+  if (!logResult || logResult.exitCode !== 0) return [];
+  const matches: string[] = [];
+  for (const line of logResult.stdout.split(/\r?\n/)) {
+    const [sha, tsRaw] = line.trim().split(/\s+/);
+    if (!sha || !tsRaw || !/^[0-9a-f]{40}$/i.test(sha)) continue;
+    const ts = Number.parseInt(tsRaw, 10);
+    if (!Number.isFinite(ts)) continue;
+    if (ts >= startSec && ts <= endSec) {
+      matches.push(sha);
+    } else if (ts < startSec) {
+      break;
+    }
+  }
+  return matches.toReversed();
+});
+
+/** Lists paths currently dirty (staged or unstaged) relative to `HEAD`. */
+export const listDirtyPathsRelativeToHead = Effect.fn("Provenance.listDirtyPathsRelativeToHead")(
+  function* (cwd: string): Effect.fn.Return<ReadonlySet<string>, never, VcsProcess.VcsProcess> {
+    const result = yield* runGit({
+      operation: "Provenance.listDirtyPaths",
+      cwd,
+      args: ["-c", "diff.relative=false", "diff", "--name-only", "HEAD"],
+    }).pipe(Effect.orElseSucceed(() => null));
+    const dirty = new Set<string>();
+    if (result && result.exitCode === 0) {
+      for (const line of result.stdout.split(/\r?\n/)) {
+        const normalized = normalizeRepoRelativePath(line);
+        if (normalized.length > 0) dirty.add(normalized);
+      }
+    }
+    return dirty;
+  },
+);
 
 export const diffRefsUnifiedZero = Effect.fn("Provenance.diffRefsUnifiedZero")(function* (input: {
   readonly cwd: string;
@@ -437,14 +707,33 @@ export interface PostCommitHookResult {
   readonly action: "installed" | "already_installed" | "uninstalled" | "not_installed" | "status";
 }
 
-const resolvePostCommitHookPath = Effect.fn("Provenance.resolvePostCommitHookPath")(function* (
+const resolvePostCommitHookTarget = Effect.fn("Provenance.resolvePostCommitHookTarget")(function* (
   cwd: string,
 ): Effect.fn.Return<
-  string,
+  { readonly hookPath: string; readonly isCustomHooksPath: boolean; readonly isTrackedHooksDir: boolean },
   ProvenanceError,
   VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path
 > {
+  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const repo = yield* resolveRepoContext(cwd, { includeBranch: false });
+  if (repo === null) {
+    return yield* new ProvenanceError({
+      operation: "resolveHooksPath",
+      detail: "Directory is not a Git repository.",
+    });
+  }
+
+  const hooksPathConfig = yield* runGit({
+    operation: "Provenance.readCoreHooksPath",
+    cwd,
+    args: ["config", "--get", "core.hooksPath"],
+  }).pipe(Effect.orElseSucceed(() => null));
+  const customHooksPath =
+    hooksPathConfig && hooksPathConfig.exitCode === 0 && hooksPathConfig.stdout.trim().length > 0
+      ? hooksPathConfig.stdout.trim()
+      : null;
+
   const hooksPathResult = yield* runGit({
     operation: "Provenance.resolveHooksPath",
     cwd,
@@ -456,11 +745,41 @@ const resolvePostCommitHookPath = Effect.fn("Provenance.resolvePostCommitHookPat
       detail: "Directory is not a Git repository.",
     });
   }
-  const hooksDir = hooksPathResult.stdout.trim();
-  return path.join(
-    path.isAbsolute(hooksDir) ? hooksDir : path.resolve(cwd, hooksDir),
-    "post-commit",
-  );
+  const rawHooksDir = hooksPathResult.stdout.trim();
+  const resolvedHooksDir = path.isAbsolute(rawHooksDir)
+    ? rawHooksDir
+    : path.resolve(repo.topLevel, rawHooksDir);
+  const canonicalHooksDir = yield* fileSystem
+    .realPath(resolvedHooksDir)
+    .pipe(Effect.orElseSucceed(() => resolvedHooksDir));
+
+  let isTrackedHooksDir = false;
+  if (customHooksPath !== null) {
+    const relFromTop = path.relative(repo.topLevel, canonicalHooksDir);
+    const relFromGit = path.relative(repo.repoDir, canonicalHooksDir);
+    const insideWorktree =
+      relFromTop.length > 0 && !relFromTop.startsWith("..") && !path.isAbsolute(relFromTop);
+    const insideGitDir =
+      relFromGit === "" || (!relFromGit.startsWith("..") && !path.isAbsolute(relFromGit));
+    if (insideWorktree && !insideGitDir) {
+      isTrackedHooksDir = true;
+    } else {
+      const trackedCheck = yield* runGit({
+        operation: "Provenance.checkTrackedHooksPath",
+        cwd: repo.topLevel,
+        args: ["ls-files", "--", customHooksPath],
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (trackedCheck && trackedCheck.exitCode === 0 && trackedCheck.stdout.trim().length > 0) {
+        isTrackedHooksDir = true;
+      }
+    }
+  }
+
+  return {
+    hookPath: path.join(resolvedHooksDir, "post-commit"),
+    isCustomHooksPath: customHooksPath !== null,
+    isTrackedHooksDir,
+  };
 });
 
 function stripHookBlock(contents: string): string {
@@ -483,7 +802,7 @@ export const postCommitHookStatus = Effect.fn("Provenance.postCommitHookStatus")
   VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path
 > {
   const fileSystem = yield* FileSystem.FileSystem;
-  const hookPath = yield* resolvePostCommitHookPath(cwd);
+  const { hookPath } = yield* resolvePostCommitHookTarget(cwd);
   const existing = yield* fileSystem
     .readFileString(hookPath)
     .pipe(Effect.orElseSucceed(() => null));
@@ -493,6 +812,7 @@ export const postCommitHookStatus = Effect.fn("Provenance.postCommitHookStatus")
 
 export const installPostCommitHook = Effect.fn("Provenance.installPostCommitHook")(function* (
   cwd: string,
+  options?: PostCommitHookInstallOptions,
 ): Effect.fn.Return<
   PostCommitHookResult,
   ProvenanceError,
@@ -500,7 +820,15 @@ export const installPostCommitHook = Effect.fn("Provenance.installPostCommitHook
 > {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const hookPath = yield* resolvePostCommitHookPath(cwd);
+  const { hookPath, isTrackedHooksDir } = yield* resolvePostCommitHookTarget(cwd);
+
+  if (isTrackedHooksDir && !options?.forceTrackedHooksPath) {
+    return yield* new ProvenanceError({
+      operation: "installPostCommitHook",
+      detail: `Refusing to modify tracked core.hooksPath (${hookPath}) without explicit --force-tracked-hooks flag.`,
+    });
+  }
+
   yield* fileSystem.makeDirectory(path.dirname(hookPath), { recursive: true }).pipe(
     Effect.mapError(
       (cause) =>
@@ -517,10 +845,20 @@ export const installPostCommitHook = Effect.fn("Provenance.installPostCommitHook
   if (existing !== null && existing.includes(POST_COMMIT_HOOK_START_MARKER)) {
     return { hookPath, installed: true, action: "already_installed" };
   }
+  if (existing !== null && existing.trim().length > 0) {
+    const firstLine = existing.split(/\r?\n/, 1)[0] ?? "";
+    if (!SHELL_SHEBANG_REGEX.test(firstLine)) {
+      return yield* new ProvenanceError({
+        operation: "installPostCommitHook",
+        detail: `Refusing to append shell snippet to non-shell post-commit hook (${firstLine || "missing shell shebang"}).`,
+      });
+    }
+  }
+  const hookBlock = buildPostCommitHookBlock(options);
   const nextContent =
     existing === null || existing.trim().length === 0
-      ? `#!/bin/sh\n${POST_COMMIT_HOOK_BLOCK}\n`
-      : `${existing.trimEnd()}\n\n${POST_COMMIT_HOOK_BLOCK}\n`;
+      ? `#!/bin/sh\n${hookBlock}\n`
+      : `${existing.trimEnd()}\n\n${hookBlock}\n`;
   yield* fileSystem.writeFileString(hookPath, nextContent).pipe(
     Effect.andThen(fileSystem.chmod(hookPath, 0o755)),
     Effect.mapError(
@@ -543,7 +881,7 @@ export const uninstallPostCommitHook = Effect.fn("Provenance.uninstallPostCommit
   VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path
 > {
   const fileSystem = yield* FileSystem.FileSystem;
-  const hookPath = yield* resolvePostCommitHookPath(cwd);
+  const { hookPath } = yield* resolvePostCommitHookTarget(cwd);
   const existing = yield* fileSystem
     .readFileString(hookPath)
     .pipe(Effect.orElseSucceed(() => null));

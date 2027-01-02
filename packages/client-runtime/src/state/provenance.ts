@@ -14,7 +14,15 @@ export function createProvenanceEnvironmentAtoms<R, ER>(
     idleTtlMs: 60_000,
   });
 
+  const files = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:provenance:files",
+    tag: WS_METHODS.provenanceFiles,
+    staleTimeMs: 10_000,
+    idleTtlMs: 60_000,
+  });
+
   return {
     lookup,
+    files,
   };
 }

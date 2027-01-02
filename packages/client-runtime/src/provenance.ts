@@ -1,5 +1,7 @@
-import type { Provenance, Span } from "@t3tools/contracts/provenance";
+import type { Moment, Provenance, Span } from "@t3tools/contracts/provenance";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+
+export const REDACTED_PROVENANCE_THREAD_LINK = "t3-thread://redacted";
 
 export function normalizeProvenancePath(value: string): string {
   let normalized = value.trim().replaceAll("\\", "/");
@@ -10,6 +12,45 @@ export function normalizeProvenancePath(value: string): string {
     normalized = normalized.slice(1);
   }
   return normalized;
+}
+
+/**
+ * Validates external URLs attached to provenance moments (such as Tandem recordings).
+ * Strictly permits `https:` URLs only; rejects `javascript:`, `file:`, `http:`, `data:`, etc.
+ */
+export function safeProvenanceExternalUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface SafeProvenanceMoment {
+  readonly moment: Moment;
+  readonly safeUrl: string;
+  readonly key: string;
+}
+
+export function safeProvenanceMoments(
+  entry: Provenance,
+  maxCount = 3,
+): ReadonlyArray<SafeProvenanceMoment> {
+  const safe: SafeProvenanceMoment[] = [];
+  for (const [index, moment] of entry.tandemMoments.entries()) {
+    const safeUrl = safeProvenanceExternalUrl(moment.url);
+    if (safeUrl === null) continue;
+    safe.push({
+      moment,
+      safeUrl,
+      key: `${moment.url}:${index}`,
+    });
+    if (safe.length >= maxCount) break;
+  }
+  return safe;
 }
 
 export function shortProvenanceSha(sha: string | null | undefined): string | null {
@@ -77,20 +118,35 @@ export interface ParsedProvenanceThreadTarget {
   readonly threadId: string;
 }
 
+/**
+ * Resolves a provenance thread link into `{ environmentId, threadId }`.
+ * Returns `null` for redacted/scrubbed entries so clients render them non-clickable.
+ */
 export function parseProvenanceThreadTarget(
   link: string,
   fallbackEnvironmentId: string,
   fallbackThreadId: string,
-): ParsedProvenanceThreadTarget {
-  const parsed = parseThreadLinkHref(link);
+): ParsedProvenanceThreadTarget | null {
+  const trimmed = link.trim();
+  const fallbackTrimmed = fallbackThreadId.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.toLowerCase() === REDACTED_PROVENANCE_THREAD_LINK ||
+    trimmed.toLowerCase().startsWith(`${REDACTED_PROVENANCE_THREAD_LINK}/`) ||
+    fallbackTrimmed.toLowerCase() === "redacted"
+  ) {
+    return null;
+  }
+  const parsed = parseThreadLinkHref(trimmed);
   if (parsed !== null) {
     return {
       environmentId: parsed.environmentId ?? fallbackEnvironmentId,
       threadId: parsed.threadId,
     };
   }
+  if (fallbackTrimmed.length === 0) return null;
   return {
     environmentId: fallbackEnvironmentId,
-    threadId: fallbackThreadId,
+    threadId: fallbackTrimmed,
   };
 }

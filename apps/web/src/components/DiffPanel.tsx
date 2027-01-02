@@ -94,6 +94,7 @@ import { useClientSettings, updateClientSettings } from "../hooks/useSettings";
 import { formatShortTimestamp } from "../timestampFormat";
 import { DiffFilePathCopyButton } from "./DiffFilePathCopyButton";
 import { FileProvenanceButton } from "./provenance/FileProvenanceButton";
+import { provenanceEnvironment } from "../state/provenance";
 import { DiffPanelLoadingState, DiffPanelShell, type DiffPanelMode } from "./DiffPanelShell";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "./DiffWorkerPoolProvider";
 import { DiffStatLabel } from "./chat/DiffStatLabel";
@@ -226,6 +227,7 @@ const DiffFileHeaderSuffix = memo(function DiffFileHeaderSuffix({
   threadRef,
   filePath,
   workspaceRoot,
+  hasProvenance,
   hasStat,
   error,
   truncated,
@@ -235,6 +237,7 @@ const DiffFileHeaderSuffix = memo(function DiffFileHeaderSuffix({
   threadRef: ScopedThreadRef | null | undefined;
   filePath: string;
   workspaceRoot: string | undefined;
+  hasProvenance: boolean;
   hasStat: boolean;
   error: boolean;
   truncated: boolean;
@@ -244,13 +247,14 @@ const DiffFileHeaderSuffix = memo(function DiffFileHeaderSuffix({
     <>
       <span data-diff-copy-path className="inline-flex items-center gap-0.5">
         <DiffFilePathCopyButton filePath={filePath} workspaceRoot={workspaceRoot} />
-        {environmentId && workspaceRoot ? (
+        {hasProvenance && environmentId && workspaceRoot ? (
           <FileProvenanceButton
             environmentId={environmentId}
             cwd={workspaceRoot}
             relativePath={filePath}
             threadRef={threadRef}
             compact
+            lazy
           />
         ) : null}
       </span>
@@ -1155,6 +1159,37 @@ export default function DiffPanel({
       externalRevealRef.current = key;
     }
   }, [collapseScopeKey, selectedFilePath, selectedFileRevealRequestId, revealDiffFile]);
+
+  const primaryProvenanceCwd = diffPathRepositoryRoot ?? activeCwd;
+  const primaryProvenancePaths = Array.from(
+    new Set(
+      codeViewFiles.flatMap(({ filePath }) => {
+        const repositoryFile = repositoryFileTarget(filePath);
+        const targetCwd = repositoryFile?.cwd ?? primaryProvenanceCwd;
+        if (targetCwd !== primaryProvenanceCwd) return [];
+        const targetPath = repositoryFile?.path ?? filePath;
+        return targetPath.length > 0 ? [targetPath] : [];
+      }),
+    ),
+  )
+    .toSorted()
+    .slice(0, 500);
+  const provenanceFilesQuery = useEnvironmentQuery(
+    visible &&
+      canReadFiles &&
+      activeThread != null &&
+      primaryProvenanceCwd !== undefined &&
+      primaryProvenancePaths.length > 0
+      ? provenanceEnvironment.files({
+          environmentId: activeThread.environmentId,
+          input: {
+            cwd: primaryProvenanceCwd,
+            relativePaths: primaryProvenancePaths,
+          },
+        })
+      : null,
+  );
+  const provenanceFileSet = new Set(provenanceFilesQuery.data?.paths ?? []);
 
   // A tracked repository's file is named from the thread's folder; on disk it belongs to the
   // repository's own folder, which may sit outside the thread's.
@@ -2135,12 +2170,21 @@ export default function DiffPanel({
                       const path = resolveFileDiffPath(fileDiff);
                       const state = fileStates.get(path);
                       const repositoryFile = repositoryFileTarget(path);
+                      const provenanceCwd = repositoryFile?.cwd ?? diffPathRepositoryRoot ?? activeCwd;
+                      const provenancePath = repositoryFile?.path ?? path;
+                      const hasProvenance =
+                        canReadFiles &&
+                        provenanceCwd !== undefined &&
+                        (provenanceCwd === primaryProvenanceCwd
+                          ? provenanceFileSet.has(provenancePath)
+                          : true);
                       return (
                         <DiffFileHeaderSuffix
                           environmentId={activeThread?.environmentId}
                           threadRef={panelThreadRef}
-                          filePath={repositoryFile?.path ?? path}
-                          workspaceRoot={repositoryFile?.cwd ?? activeCwd}
+                          filePath={provenancePath}
+                          workspaceRoot={provenanceCwd}
+                          hasProvenance={hasProvenance}
                           hasStat={fileStats.has(path)}
                           error={state?.error ?? false}
                           truncated={state?.truncated ?? false}

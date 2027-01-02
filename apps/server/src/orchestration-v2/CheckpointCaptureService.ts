@@ -68,6 +68,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const provenanceService = yield* Effect.serviceOption(ProvenanceService.ProvenanceService);
+    const serviceScope = yield* Effect.scope;
 
     const execute = Effect.fn("orchestrationV2.checkpointCapture.execute")(function* (input: {
       readonly threadId: ThreadId;
@@ -457,8 +458,8 @@ export const layer: Layer.Layer<
         }),
       );
 
-      // Record provider-agnostic turn provenance after unlocking the thread so git/Tandem I/O never
-      // blocks orchestration commands or fails checkpoint finalization.
+      // Fork provider-agnostic turn provenance capture onto the service scope after unlocking the
+      // thread so git diff / Tandem transcript I/O never delays turn settlement or delegated wakes.
       if (committedForProvenance && Option.isSome(provenanceService)) {
         const scopesById = new Map<CheckpointScopeId, string>([
           [scope.id, scope.cwd],
@@ -494,37 +495,49 @@ export const layer: Layer.Layer<
           (target) => target.checkpoint.status === "ready" && target.checkpoint.files.length > 0,
         );
 
-        yield* Effect.forEach(
-          provenanceTargets,
-          (target) =>
-            provenanceService.value
-              .recordTurn({
+        if (provenanceTargets.length > 0) {
+          yield* Effect.forEach(
+            provenanceTargets,
+            (target) =>
+              provenanceService.value
+                .recordTurn({
+                  threadId: input.threadId,
+                  runId: run.id,
+                  scopeId: target.scopeId,
+                  cwd: target.cwd,
+                  checkpointRef: target.checkpoint.ref,
+                  baselineRef: target.baselineRef,
+                  baselineOrdinal: baselineOrdinalWithinScope,
+                  userMessageId: run.userMessageId,
+                  fallbackPaths: target.checkpoint.files.map((file) => file.path),
+                  providerInstanceId: run.providerInstanceId,
+                  model: run.modelSelection.model,
+                  requestedAt: run.requestedAt,
+                  completedAt: run.completedAt ?? capturedAt,
+                })
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("CheckpointCaptureService provenance capture failed", {
+                      threadId: input.threadId,
+                      runId: run.id,
+                      scopeId: target.scopeId,
+                      cause,
+                    }),
+                  ),
+                ),
+            { concurrency: 2, discard: true },
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("CheckpointCaptureService provenance background fiber failed", {
                 threadId: input.threadId,
                 runId: run.id,
-                scopeId: target.scopeId,
-                cwd: target.cwd,
-                checkpointRef: target.checkpoint.ref,
-                baselineRef: target.baselineRef,
-                baselineOrdinal: baselineOrdinalWithinScope,
-                userMessageId: run.userMessageId,
-                fallbackPaths: target.checkpoint.files.map((file) => file.path),
-                providerInstanceId: run.providerInstanceId,
-                model: run.modelSelection.model,
-                requestedAt: run.requestedAt,
-                completedAt: run.completedAt ?? capturedAt,
-              })
-              .pipe(
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("CheckpointCaptureService provenance capture failed", {
-                    threadId: input.threadId,
-                    runId: run.id,
-                    scopeId: target.scopeId,
-                    cause,
-                  }),
-                ),
-              ),
-          { concurrency: 2, discard: true },
-        );
+                cause,
+              }),
+            ),
+            Effect.forkIn(serviceScope),
+            Effect.asVoid,
+          );
+        }
       }
     });
 

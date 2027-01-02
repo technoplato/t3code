@@ -1,3 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
+import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
+import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 import {
   collectProvenanceFileSpans,
   formatProvenanceSummarySpans,
@@ -5,11 +8,15 @@ import {
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
   provenancePrimaryPrompt,
+  safeProvenanceMoments,
   shortProvenanceSha,
 } from "@t3tools/client-runtime/provenance";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Provenance } from "@t3tools/contracts/provenance";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
+import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
@@ -17,10 +24,15 @@ import { SingleScreenStack } from "../../navigation/createSheetSplitNavigator.ts
 import { PresentedGroup } from "../../navigation/createSheetStackNavigator.tsx";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { openUrl } from "../../platform/native.ts";
+import type { DetailRoutes } from "../../routes.ts";
+import { environmentPresentations } from "../../state/environments.ts";
+import { peerLinkEnvironment } from "../../state/peerLinks.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { rem, useTextRoles } from "../../ui/typography.ts";
+
+const NO_LINK_NAMES = Atom.make(AsyncResult.initial<{ readonly links: [] }>());
 
 export function FileProvenanceSheet(props: {
   readonly environmentId: EnvironmentId;
@@ -30,30 +42,69 @@ export function FileProvenanceSheet(props: {
 }) {
   const m = useMessages();
   const title = m(msg("Why this exists"));
+  const parentNavigation = useNavigation<StackNavigationProp<DetailRoutes>>();
+  const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const offered = offersLinkedEnvironments(presentations.get(props.environmentId)?.serverConfig);
+  const names = useAtomValue(
+    offered
+      ? peerLinkEnvironment.names({ environmentId: props.environmentId, input: {} })
+      : NO_LINK_NAMES,
+  );
+  const links = AsyncResult.getOrElse(names, () => null)?.links ?? [];
+
+  const openThread = (
+    target: { readonly environmentId: string | null; readonly threadId: string },
+    threadTitle: string | null,
+  ) => {
+    const targetEnvId = EnvironmentId.make(target.environmentId ?? String(props.environmentId));
+    const targetThreadId = ThreadId.make(target.threadId);
+    const own = presentations.get(targetEnvId);
+    const link = links.find((candidate) => candidate.environmentId === targetEnvId);
+    const how = resolveLinkedThreadOpen({
+      environmentId: targetEnvId,
+      viaEnvironmentId: props.environmentId,
+      own: own && { connected: own.connection.phase === "connected" },
+      linked: link !== undefined,
+    });
+    props.onClose();
+    if (how === "linked" && link !== undefined) {
+      parentNavigation.push("LinkedThread", {
+        viaEnvironmentId: props.environmentId,
+        environmentId: targetEnvId,
+        threadId: targetThreadId,
+        label: link.label,
+        ...(threadTitle ? { title: threadTitle } : {}),
+      });
+      return;
+    }
+    if (how === "unavailable") return;
+    openAppLink({
+      kind: "thread",
+      environmentId: targetEnvId,
+      threadId: targetThreadId,
+    });
+  };
 
   return (
     <PresentedGroup presentation="formSheet" detents={[0.55, 0.92]} onDismiss={props.onClose}>
       <SingleScreenStack title={title} headerShown>
-        <FileProvenanceSheetContent {...props} />
+        <FileProvenanceSheetContent {...props} onOpenThread={openThread} />
       </SingleScreenStack>
     </PresentedGroup>
   );
 }
 
-function FileProvenanceSheetContent(props: Parameters<typeof FileProvenanceSheet>[0]) {
+function FileProvenanceSheetContent(
+  props: Parameters<typeof FileProvenanceSheet>[0] & {
+    readonly onOpenThread: (
+      target: { readonly environmentId: string | null; readonly threadId: string },
+      title: string | null,
+    ) => void;
+  },
+) {
   const m = useMessages();
   const theme = useTheme();
   const size = useTextRoles();
-
-  const openThread = (link: string, fallbackThreadId: string) => {
-    const target = parseProvenanceThreadTarget(link, String(props.environmentId), fallbackThreadId);
-    props.onClose();
-    openAppLink({
-      kind: "thread",
-      environmentId: EnvironmentId.make(target.environmentId ?? String(props.environmentId)),
-      threadId: ThreadId.make(target.threadId),
-    });
-  };
 
   return (
     <ScrollPage
@@ -73,7 +124,20 @@ function FileProvenanceSheetContent(props: Parameters<typeof FileProvenanceSheet
           .filter(Boolean)
           .join(" · ");
         const rootTitle = entry.ancestorChain[0]?.title || m(msg("Originating thread"));
-        const hasSeparateWorker = entry.threadLink !== entry.rootThreadLink;
+        const rootTarget = parseProvenanceThreadTarget(
+          entry.rootThreadLink,
+          String(props.environmentId),
+          String(entry.rootThreadId),
+        );
+        const hasSeparateWorker = entry.threadId !== entry.rootThreadId;
+        const workerTarget = hasSeparateWorker
+          ? parseProvenanceThreadTarget(
+              entry.threadLink,
+              String(props.environmentId),
+              String(entry.threadId),
+            )
+          : null;
+        const safeMoments = safeProvenanceMoments(entry, 3);
 
         return (
           <GroupedSection
@@ -104,27 +168,29 @@ function FileProvenanceSheetContent(props: Parameters<typeof FileProvenanceSheet
               {...(entry.kind === "commit" && entry.commitSubject
                 ? { subtitle: entry.commitSubject }
                 : {})}
-              chevron
-              onPress={() => openThread(entry.rootThreadLink, String(entry.rootThreadId))}
+              {...(rootTarget
+                ? { chevron: true, onPress: () => props.onOpenThread(rootTarget, rootTitle) }
+                : {})}
             />
             {hasSeparateWorker ? (
               <GroupedRow
                 key={`${entry.id}:worker`}
                 icon="bubble.left"
                 title={m(msg("Worker thread"))}
-                chevron
-                onPress={() => openThread(entry.threadLink, String(entry.threadId))}
+                {...(workerTarget
+                  ? { chevron: true, onPress: () => props.onOpenThread(workerTarget, null) }
+                  : {})}
               />
             ) : null}
-            {entry.tandemMoments.slice(0, 3).map((moment) => (
+            {safeMoments.map(({ moment, safeUrl, key }) => (
               <GroupedRow
-                key={moment.url}
+                key={key}
                 icon="waveform"
                 title={moment.title || m(msg("Tandem recording"))}
                 {...(moment.excerpt ? { subtitle: moment.excerpt } : {})}
                 detail={formatProvenanceTimestamp(moment.timestampSec)}
                 chevron
-                onPress={() => openUrl(moment.url)}
+                onPress={() => openUrl(safeUrl)}
               />
             ))}
           </GroupedSection>

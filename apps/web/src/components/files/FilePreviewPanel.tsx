@@ -2260,11 +2260,11 @@ function FilePreviewPanelContent({
           ) : null}
           {/* Document previews render their actions here instead of a second header row. */}
           <div ref={setDocumentActionsSlot} className="contents" />
-          {relativePath && !attachment && !isHostFile ? (
+          {canReadFiles && previewPath !== null && !attachment && !isHostFile ? (
             <FileProvenanceButton
               environmentId={environmentId}
               cwd={cwd}
-              relativePath={relativePath}
+              relativePath={previewPath}
               threadRef={threadRef}
             />
           ) : null}

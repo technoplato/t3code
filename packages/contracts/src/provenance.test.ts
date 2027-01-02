@@ -8,9 +8,13 @@ import {
   NoteJson,
   PROVENANCE_SCHEMA_VERSION,
   Provenance,
+  ProvenanceFilesInput,
+  ProvenanceFilesResult,
   ProvenanceJson,
   ProvenanceLookupInput,
   ProvenanceLookupResult,
+  ScrubbedNote,
+  ScrubbedNoteJson,
 } from "./provenance.ts";
 
 const encodeProvenanceJson = Schema.encodeSync(ProvenanceJson);
@@ -18,8 +22,12 @@ const decodeProvenanceJson = Schema.decodeSync(ProvenanceJson);
 const decodeProvenanceExit = Schema.decodeUnknownExit(Provenance);
 const encodeNoteJson = Schema.encodeSync(NoteJson);
 const decodeNoteJson = Schema.decodeSync(NoteJson);
+const encodeScrubbedNoteJson = Schema.encodeSync(ScrubbedNoteJson);
 const decodeLookupInput = Schema.decodeSync(ProvenanceLookupInput);
+const decodeLookupInputExit = Schema.decodeUnknownExit(ProvenanceLookupInput);
 const decodeLookupResult = Schema.decodeSync(ProvenanceLookupResult);
+const decodeFilesInput = Schema.decodeSync(ProvenanceFilesInput);
+const decodeFilesResult = Schema.decodeSync(ProvenanceFilesResult);
 
 const sampleTurn: Provenance = {
   id: "turn:run-1:repo-hash",
@@ -100,22 +108,68 @@ describe("Provenance versioned ADT contracts", () => {
     expect(decodedCommit).toEqual(sampleCommit);
   });
 
-  it("rejects mismatched schemaVersion and invalid commit variant without commitSha", () => {
+  it("rejects mismatched schemaVersion, invalid commit variant, non-https moment URLs, and non-hex commitSha", () => {
     expect(Exit.isFailure(decodeProvenanceExit({ ...sampleTurn, schemaVersion: 2 }))).toBe(true);
     expect(Exit.isFailure(decodeProvenanceExit({ ...sampleCommit, commitSha: null }))).toBe(true);
     expect(Exit.isFailure(decodeProvenanceExit({ ...sampleTurn, kind: "unknown" }))).toBe(true);
+
+    for (const unsafeUrl of [
+      "javascript:alert(1)",
+      "http://og.pisspoursoftware.xyz/recording/1",
+      "file:///etc/passwd",
+      "data:text/html,hi",
+    ]) {
+      expect(
+        Exit.isFailure(
+          decodeProvenanceExit({
+            ...sampleTurn,
+            tandemMoments: [{ ...sampleTurn.tandemMoments[0]!, url: unsafeUrl }],
+          }),
+        ),
+      ).toBe(true);
+    }
+
+    for (const badSha of ["--option", "abc%", "a_b_c", "HEAD", "xyz1234", "123"]) {
+      expect(Exit.isFailure(decodeLookupInputExit({ cwd: "/repo", commitSha: badSha }))).toBe(true);
+    }
+    expect(
+      Exit.isSuccess(decodeLookupInputExit({ cwd: "/repo", commitSha: "abc1234" })),
+    ).toBe(true);
   });
 
-  it("round-trips Git Notes payload and lookup RPC payloads", () => {
-    const note: Note = {
+  it("round-trips full and allow-list scrubbed Git Notes plus RPC lookup/files payloads", () => {
+    const fullNote: Note = {
       schemaVersion: PROVENANCE_SCHEMA_VERSION,
       kind: "commit",
+      privacy: "local",
       commitSha: sampleCommit.commitSha,
       recordedAt: sampleCommit.recordedAt,
       entries: [sampleCommit],
     };
-    const encoded = encodeNoteJson(note);
-    expect(decodeNoteJson(encoded)).toEqual(note);
+    expect(decodeNoteJson(encodeNoteJson(fullNote))).toEqual(fullNote);
+
+    const scrubbedNote: ScrubbedNote = {
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      kind: "commit",
+      privacy: "scrub",
+      commitSha: sampleCommit.commitSha,
+      recordedAt: sampleCommit.recordedAt,
+      entries: [
+        {
+          id: sampleCommit.id,
+          schemaVersion: PROVENANCE_SCHEMA_VERSION,
+          kind: "commit",
+          commitSha: sampleCommit.commitSha,
+          branch: sampleCommit.branch,
+          model: sampleCommit.model,
+          fileRanges: sampleCommit.fileRanges,
+          recordedAt: sampleCommit.recordedAt,
+        },
+      ],
+    };
+    const rawScrubbed = encodeScrubbedNoteJson(scrubbedNote);
+    expect(rawScrubbed).not.toMatch(/tandem|scribe|\/Users\/|repoDir|checkpointRef|threadId/i);
+    expect(decodeNoteJson(rawScrubbed)).toEqual(scrubbedNote);
 
     const lookupInput = decodeLookupInput({
       cwd: "/repo",
@@ -131,5 +185,13 @@ describe("Provenance versioned ADT contracts", () => {
       source: "merged",
     });
     expect(lookupResult.entries).toHaveLength(2);
+
+    const filesInput = decodeFilesInput({ cwd: "/repo", relativePaths: ["src/a.ts", "src/b.ts"] });
+    expect(filesInput.relativePaths).toEqual(["src/a.ts", "src/b.ts"]);
+    const filesResult = decodeFilesResult({
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      paths: ["src/a.ts"],
+    });
+    expect(filesResult.paths).toEqual(["src/a.ts"]);
   });
 });

@@ -1,6 +1,6 @@
 import type { Span } from "@t3tools/contracts/provenance";
 
-const HUNK_HEADER_REGEX = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
+const HUNK_HEADER_REGEX = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
 function unquoteGitPath(raw: string): string {
   const trimmed = raw.trim();
@@ -63,48 +63,103 @@ export function normalizeRepoRelativePath(value: string): string {
   return normalized;
 }
 
+function readQuotedToken(text: string, start: number): { readonly token: string; readonly end: number } {
+  let end = start + 1;
+  while (end < text.length) {
+    if (text[end] === "\\" && end + 1 < text.length) {
+      end += 2;
+      continue;
+    }
+    if (text[end] === '"') {
+      end += 1;
+      break;
+    }
+    end += 1;
+  }
+  return { token: text.slice(start, end), end };
+}
+
 function parseDiffGitHeaderPaths(headerLine: string): {
   readonly oldPath: string | null;
   readonly newPath: string | null;
 } {
   const rest = headerLine.slice("diff --git ".length).trim();
-  const tokens: string[] = [];
-  let index = 0;
-  while (index < rest.length && tokens.length < 2) {
-    while (index < rest.length && rest[index] === " ") index += 1;
-    if (index >= rest.length) break;
-    if (rest[index] === '"') {
-      let end = index + 1;
-      while (end < rest.length) {
-        if (rest[end] === "\\" && end + 1 < rest.length) {
-          end += 2;
-          continue;
-        }
-        if (rest[end] === '"') {
-          end += 1;
-          break;
-        }
-        end += 1;
+  if (rest.length === 0) return { oldPath: null, newPath: null };
+
+  // Case 1: First path is C-quoted (`diff --git "a/..." ...`).
+  if (rest.startsWith('"')) {
+    const first = readQuotedToken(rest, 0);
+    const tail = rest.slice(first.end).trimStart();
+    if (tail.startsWith('"')) {
+      const second = readQuotedToken(tail, 0);
+      return {
+        oldPath: stripDiffPrefix(first.token, "a/"),
+        newPath: stripDiffPrefix(second.token, "b/"),
+      };
+    }
+    return {
+      oldPath: stripDiffPrefix(first.token, "a/"),
+      newPath: tail.length > 0 ? stripDiffPrefix(tail, "b/") : null,
+    };
+  }
+
+  // Case 2: Second path is C-quoted (`diff --git a/... "b/..."`).
+  const quotedSecondIndex = rest.indexOf(' "b/');
+  if (quotedSecondIndex !== -1) {
+    const firstToken = rest.slice(0, quotedSecondIndex);
+    const second = readQuotedToken(rest, quotedSecondIndex + 1);
+    return {
+      oldPath: stripDiffPrefix(firstToken, "a/"),
+      newPath: stripDiffPrefix(second.token, "b/"),
+    };
+  }
+
+  // Case 3: Both paths are unquoted and identical (handles spaces in filenames cleanly).
+  if (rest.startsWith("a/") && rest.length % 2 === 1) {
+    const mid = (rest.length - 1) / 2;
+    if (rest[mid] === " ") {
+      const left = rest.slice(0, mid);
+      const right = rest.slice(mid + 1);
+      if (right.startsWith("b/") && left.slice(2) === right.slice(2)) {
+        const same = left.slice(2);
+        return { oldPath: same, newPath: same };
       }
-      tokens.push(rest.slice(index, end));
-      index = end;
-    } else {
-      const nextSpace = rest.indexOf(" ", index);
-      const end = nextSpace === -1 ? rest.length : nextSpace;
-      tokens.push(rest.slice(index, end));
-      index = end;
     }
   }
+
+  // Case 4: Unquoted rename or differing paths (`diff --git a/old name b/new name`).
+  const splitIndex = rest.indexOf(" b/");
+  if (splitIndex !== -1) {
+    return {
+      oldPath: stripDiffPrefix(rest.slice(0, splitIndex), "a/"),
+      newPath: stripDiffPrefix(rest.slice(splitIndex + 1), "b/"),
+    };
+  }
+
+  const firstSpace = rest.indexOf(" ");
+  if (firstSpace === -1) {
+    return { oldPath: stripDiffPrefix(rest, "a/"), newPath: null };
+  }
   return {
-    oldPath: tokens[0] === undefined ? null : stripDiffPrefix(tokens[0], "a/"),
-    newPath: tokens[1] === undefined ? null : stripDiffPrefix(tokens[1], "b/"),
+    oldPath: stripDiffPrefix(rest.slice(0, firstSpace), "a/"),
+    newPath: stripDiffPrefix(rest.slice(firstSpace + 1).trimStart(), "b/"),
   };
+}
+
+function parseBinaryFilesLine(line: string): string | null {
+  const match = /^Binary files (.+) and (.+) differ$/.exec(line);
+  if (!match) return null;
+  const oldTarget = stripDiffPrefix(match[1]!, "a/");
+  const newTarget = stripDiffPrefix(match[2]!, "b/");
+  return newTarget ?? oldTarget;
 }
 
 /**
  * Parses `git diff --unified=0` / `git diff-tree -p --unified=0` output into
  * merged, sorted Agent-Trace-compatible `{ path, startLine, endLine }` spans.
- * Deleted or binary files without added lines emit a file-level `{ startLine: 0, endLine: 0 }` span.
+ * Deleted, binary, or mode-only files without added lines emit a file-level `{ startLine: 0, endLine: 0 }` span.
+ * Deletions inside a still-existing file anchor at `Math.max(1, newStart)` so deleting line 1
+ * never produces a wildcard `0-0` span.
  */
 export function parseUnifiedZeroDiffSpans(diffOutput: string): ReadonlyArray<Span> {
   if (diffOutput.trim().length === 0) return [];
@@ -114,6 +169,7 @@ export function parseUnifiedZeroDiffSpans(diffOutput: string): ReadonlyArray<Spa
   let currentNewPath: string | null = null;
   let currentSectionSawSpan = false;
   let currentSectionHasHeader = false;
+  let inFileHeader = true;
 
   const pushSpan = (rawPath: string, startLine: number, endLine: number) => {
     const path = normalizeRepoRelativePath(rawPath);
@@ -144,44 +200,73 @@ export function parseUnifiedZeroDiffSpans(diffOutput: string): ReadonlyArray<Spa
       currentNewPath = parsedHeader.newPath;
       currentSectionSawSpan = false;
       currentSectionHasHeader = true;
+      inFileHeader = true;
       continue;
     }
 
-    if (line.startsWith("--- ")) {
-      currentOldPath = stripDiffPrefix(line.slice(4), "a/");
-      continue;
-    }
-
-    if (line.startsWith("+++ ")) {
-      currentNewPath = stripDiffPrefix(line.slice(4), "b/");
-      continue;
-    }
-
-    if (line.startsWith("rename to ")) {
-      currentNewPath = unquoteGitPath(line.slice("rename to ".length));
-      continue;
-    }
-
-    if (line.startsWith("Binary files ")) {
-      const target = currentNewPath ?? currentOldPath;
-      if (target !== null) {
-        pushSpan(target, 0, 0);
+    // Only parse file headers before the first hunk of each file so added lines starting with
+    // `++ ` (rendered as `+++ `) or removed lines starting with `-- ` (`--- `) inside hunk bodies
+    // can never hijack the current file path.
+    if (inFileHeader) {
+      if (line.startsWith("--- ")) {
+        currentOldPath = stripDiffPrefix(line.slice(4), "a/");
+        currentSectionHasHeader = true;
+        continue;
       }
-      continue;
+
+      if (line.startsWith("+++ ")) {
+        currentNewPath = stripDiffPrefix(line.slice(4), "b/");
+        currentSectionHasHeader = true;
+        continue;
+      }
+
+      if (line.startsWith("rename from ")) {
+        currentOldPath = unquoteGitPath(line.slice("rename from ".length));
+        currentSectionHasHeader = true;
+        continue;
+      }
+
+      if (line.startsWith("rename to ")) {
+        currentNewPath = unquoteGitPath(line.slice("rename to ".length));
+        currentSectionHasHeader = true;
+        continue;
+      }
+
+      if (line.startsWith("copy to ")) {
+        currentNewPath = unquoteGitPath(line.slice("copy to ".length));
+        currentSectionHasHeader = true;
+        continue;
+      }
+
+      if (line.startsWith("Binary files ")) {
+        const target = parseBinaryFilesLine(line) ?? currentNewPath ?? currentOldPath;
+        if (target !== null) {
+          pushSpan(target, 0, 0);
+        }
+        continue;
+      }
     }
 
     const match = HUNK_HEADER_REGEX.exec(line);
     if (!match) continue;
+    inFileHeader = false;
     const target = currentNewPath ?? currentOldPath;
     if (target === null) continue;
 
-    const newStart = Number.parseInt(match[1]!, 10);
-    const newCount = match[2] === undefined ? 1 : Number.parseInt(match[2], 10);
+    const newStart = Number.parseInt(match[3]!, 10);
+    const newCount = match[4] === undefined ? 1 : Number.parseInt(match[4], 10);
     if (!Number.isFinite(newStart) || !Number.isFinite(newCount)) continue;
 
     if (newCount === 0) {
-      const anchor = Math.max(0, newStart);
-      pushSpan(target, anchor, anchor);
+      if (currentNewPath === null) {
+        // Whole-file deletion (`+++ /dev/null`) has no surviving lines.
+        pushSpan(target, 0, 0);
+      } else {
+        // Deletion inside an existing file: anchor at line >= 1 so deleting line 1 never becomes
+        // a file-wide `0-0` wildcard span.
+        const anchor = Math.max(1, newStart);
+        pushSpan(target, anchor, anchor);
+      }
     } else {
       const startLine = Math.max(1, newStart);
       const endLine = Math.max(startLine, startLine + newCount - 1);

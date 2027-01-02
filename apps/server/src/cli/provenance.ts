@@ -1,5 +1,10 @@
 import { PositiveInt, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { Provenance, ProvenanceLookupResult, Span } from "@t3tools/contracts/provenance";
+import {
+  COMMIT_SHA_PATTERN,
+  type Provenance,
+  type ProvenanceLookupResult,
+  type Span,
+} from "@t3tools/contracts/provenance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Config from "effect/Config";
@@ -16,7 +21,8 @@ import * as Flag from "effect/cli/Flag";
 
 import * as ServerConfig from "../config.ts";
 import { resolveBaseDir } from "../os-jank.ts";
-import Migration192Provenance from "../persistence/Migrations/192_Provenance.ts";
+import Migration194Provenance from "../persistence/Migrations/194_Provenance.ts";
+import { resolveCommitShaRef } from "../provenance/gitNotes.ts";
 import * as ProvenanceService from "../provenance/ProvenanceService.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { baseDirFlag } from "./serverFlags.ts";
@@ -147,7 +153,7 @@ function formatEntryLines(entry: Provenance): ReadonlyArray<string> {
 
   lines.push("  Thread:");
   lines.push(`    ${entry.rootThreadLink}`);
-  if (entry.threadLink !== entry.rootThreadLink) {
+  if (entry.threadId !== entry.rootThreadId) {
     lines.push(`    ${entry.threadLink}`);
   }
 
@@ -173,6 +179,42 @@ function formatEntryLines(entry: Provenance): ReadonlyArray<string> {
 
   return lines;
 }
+
+const resolveNearestExistingDir = Effect.fnUntraced(function* (candidatePath: string) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let current = path.resolve(candidatePath);
+  for (let step = 0; step < 32; step += 1) {
+    const stat = yield* fileSystem.stat(current).pipe(Effect.orElseSucceed(() => null));
+    if (stat !== null) {
+      return stat.type === "Directory" ? current : path.dirname(current);
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return null;
+});
+
+const resolveHookCliPath = Effect.fnUntraced(function* () {
+  const path = yield* Path.Path;
+  const env = yield* HostProcess.Environment;
+  const explicit = env.T3CODE_CLI_PATH?.trim();
+  if (explicit && explicit.length > 0) return explicit;
+  const execPath = process.execPath;
+  const execName = path.basename(execPath).toLowerCase();
+  // When running as a standalone compiled `t3` binary, use its exact path instead of bare `t3`.
+  if (
+    execPath.length > 0 &&
+    !execName.startsWith("node") &&
+    !execName.startsWith("bun") &&
+    !execName.startsWith("deno") &&
+    !execName.startsWith("electron")
+  ) {
+    return execPath;
+  }
+  return "t3";
+});
 
 const makeProvenanceCliLayer = Effect.fn("cli.provenance.layer")(function* (options: {
   readonly baseDir: Option.Option<string>;
@@ -202,15 +244,18 @@ const makeProvenanceCliLayer = Effect.fn("cli.provenance.layer")(function* (opti
 
   const preparedSqliteLayer =
     !options.readonly || !dbExists
-      ? Layer.effectDiscard(Migration192Provenance.pipe(Effect.ignore)).pipe(
+      ? Layer.effectDiscard(Migration194Provenance.pipe(Effect.ignore)).pipe(
           Layer.provideMerge(sqliteLayer),
         )
       : sqliteLayer;
 
-  return ProvenanceService.layer.pipe(
-    Layer.provide(preparedSqliteLayer),
-    Layer.provide(VcsProcess.layer),
-  );
+  return {
+    resolvedBaseDir,
+    layer: ProvenanceService.layer.pipe(
+      Layer.provide(preparedSqliteLayer),
+      Layer.provide(VcsProcess.layer),
+    ),
+  };
 });
 
 const cwdFlag = Flag.String("cwd").pipe(
@@ -244,7 +289,8 @@ const runLookup = Effect.fn("cli.provenance.lookup")(function* (input: {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const processCwd = yield* HostProcess.WorkingDirectory;
-  const cwd = Option.getOrElse(input.cwd, () => processCwd);
+  const explicitCwd = Option.getOrUndefined(input.cwd);
+  let cwd = explicitCwd ?? processCwd;
 
   const rawTarget = Option.getOrUndefined(input.target);
   let relativePath: string | undefined;
@@ -253,10 +299,16 @@ const runLookup = Effect.fn("cli.provenance.lookup")(function* (input: {
   let header = `Provenance (${cwd})`;
 
   if (rawTarget !== undefined && rawTarget.trim().length > 0) {
-    const candidateFilePath = path.isAbsolute(rawTarget) ? rawTarget : path.resolve(cwd, rawTarget);
-    const fileExists = yield* fileSystem
-      .exists(candidateFilePath)
-      .pipe(Effect.orElseSucceed(() => false));
+    const preParsed = parseTargetSpec(rawTarget, { forceFile: input.forceFile });
+    const probePath =
+      preParsed.kind === "file"
+        ? path.isAbsolute(preParsed.value)
+          ? preParsed.value
+          : path.resolve(cwd, preParsed.value)
+        : path.isAbsolute(rawTarget)
+          ? rawTarget
+          : path.resolve(cwd, rawTarget);
+    const fileExists = yield* fileSystem.exists(probePath).pipe(Effect.orElseSucceed(() => false));
     const parsed = parseTargetSpec(rawTarget, {
       forceFile: input.forceFile,
       fileExists,
@@ -265,7 +317,18 @@ const runLookup = Effect.fn("cli.provenance.lookup")(function* (input: {
       commitSha = parsed.value;
       header = `Provenance for commit ${parsed.value}`;
     } else {
-      relativePath = parsed.value;
+      const targetAbsolute = path.isAbsolute(parsed.value)
+        ? parsed.value
+        : path.resolve(cwd, parsed.value);
+      // When `--cwd` was omitted, resolve the target repository from the passed file path itself
+      // so `t3 blame /other/repo/file.ts:10` works cleanly from any shell directory.
+      if (explicitCwd === undefined) {
+        const targetDir = yield* resolveNearestExistingDir(targetAbsolute);
+        if (targetDir !== null) {
+          cwd = targetDir;
+        }
+      }
+      relativePath = targetAbsolute;
       line = line ?? parsed.line;
       header =
         line !== undefined
@@ -274,7 +337,30 @@ const runLookup = Effect.fn("cli.provenance.lookup")(function* (input: {
     }
   }
 
-  const serviceLayer = yield* makeProvenanceCliLayer({
+  // Resolve symbolic Git refs (such as `HEAD` or `HEAD~1`) to their 40-char SHA before calling
+  // the strictly hex-validated `ProvenanceService.lookup` boundary.
+  if (commitSha !== undefined && !COMMIT_SHA_PATTERN.test(commitSha)) {
+    const resolvedSha = yield* resolveCommitShaRef({ cwd, ref: commitSha }).pipe(
+      Effect.provide(VcsProcess.layer),
+      Effect.orElseSucceed(() => null),
+    );
+    if (resolvedSha === null) {
+      const empty: ProvenanceLookupResult = {
+        schemaVersion: 1,
+        entries: [],
+        source: "empty",
+      };
+      if (input.json) {
+        yield* Console.log(encodeJson(empty));
+      } else {
+        yield* Console.log(formatProvenanceNarrow(empty, header));
+      }
+      return;
+    }
+    commitSha = resolvedSha;
+  }
+
+  const { layer: serviceLayer } = yield* makeProvenanceCliLayer({
     baseDir: input.baseDir,
     readonly: true,
   });
@@ -324,7 +410,7 @@ const bindCommitCommand = Command.make("bind-commit", {
     Effect.fn("cli.provenance.bindCommit")(function* (flags) {
       const processCwd = yield* HostProcess.WorkingDirectory;
       const cwd = Option.getOrElse(flags.cwd, () => processCwd);
-      const serviceLayer = yield* makeProvenanceCliLayer({
+      const { layer: serviceLayer } = yield* makeProvenanceCliLayer({
         baseDir: flags.baseDir,
         readonly: false,
       });
@@ -369,6 +455,10 @@ const installHookCommand = Command.make("install-hook", {
     Flag.withDescription("Remove the T3 provenance block from the post-commit hook."),
     Flag.withDefault(false),
   ),
+  forceTrackedHooks: Flag.Boolean("force-tracked-hooks").pipe(
+    Flag.withDescription("Allow installing into a repository-tracked core.hooksPath directory."),
+    Flag.withDefault(false),
+  ),
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
@@ -378,7 +468,10 @@ const installHookCommand = Command.make("install-hook", {
     Effect.fn("cli.provenance.installHook")(function* (flags) {
       const processCwd = yield* HostProcess.WorkingDirectory;
       const cwd = Option.getOrElse(flags.cwd, () => processCwd);
-      const serviceLayer = yield* makeProvenanceCliLayer({
+      const cliPath = yield* resolveHookCliPath();
+      const envHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
+      const explicitBaseDir = Option.getOrUndefined(Option.orElse(flags.baseDir, () => envHome));
+      const { layer: serviceLayer } = yield* makeProvenanceCliLayer({
         baseDir: flags.baseDir,
         readonly: true,
       });
@@ -388,7 +481,11 @@ const installHookCommand = Command.make("install-hook", {
             ? service.hookStatus(cwd)
             : flags.uninstall
               ? service.uninstallHook(cwd)
-              : service.installHook(cwd),
+              : service.installHook(cwd, {
+                  cliPath,
+                  baseDir: explicitBaseDir,
+                  forceTrackedHooksPath: flags.forceTrackedHooks,
+                }),
         ),
         Effect.provide(serviceLayer),
       );

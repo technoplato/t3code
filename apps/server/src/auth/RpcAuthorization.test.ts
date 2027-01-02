@@ -69,6 +69,11 @@ describe("RPC authorization scopes", () => {
     );
   });
 
+  it("requires filesystem read scope for provenance file and lookup RPCs", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.provenanceLookup)).toBe(AuthFilesystemReadScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.provenanceFiles)).toBe(AuthFilesystemReadScope);
+  });
+
   it("separates passive terminal observation from operations that can change a shell", () => {
     for (const method of [WS_METHODS.terminalObserve, WS_METHODS.subscribeTerminalMetadata]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalReadScope);

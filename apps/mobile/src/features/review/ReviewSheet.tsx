@@ -1,5 +1,6 @@
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import { LegendList } from "@legendapp/list/react-native";
@@ -40,6 +41,7 @@ import { Toast } from "../../components/ui/Toast";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { provenanceEnvironment } from "../../state/provenance";
 import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
 import { FileProvenanceSheet } from "../provenance/FileProvenanceSheet";
 import { useThreadDraftForThread } from "../../state/use-thread-composer-state";
 import { EnvironmentConnectionNotice } from "../connection/EnvironmentConnectionNotice";
@@ -636,14 +638,25 @@ export function ReviewSheet(props: ReviewSheetProps) {
       : undefined,
   });
   const { collapsedFileIds, toggleExpandedFile, toggleViewedFile, viewedFileIds } = fileVisibility;
+  const canReadFiles = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const [visibleFileId, setVisibleFileId] = useState<string | null>(null);
+  const [debouncedVisibleFileId, setDebouncedVisibleFileId] = useState<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces scroll-driven visibleFileId so rapid scrolling never fires per-file provenance RPCs
+  useEffect(() => {
+    if (visibleFileId === null) {
+      setDebouncedVisibleFileId(null);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedVisibleFileId(visibleFileId), 250);
+    return () => clearTimeout(timer);
+  }, [visibleFileId]);
   const [provenanceOpen, setProvenanceOpen] = useState(false);
   const activeReviewFile =
-    (visibleFileId !== null
-      ? nativeReviewDiffData.files.find((file) => file.id === visibleFileId)
+    (debouncedVisibleFileId !== null
+      ? nativeReviewDiffData.files.find((file) => file.id === debouncedVisibleFileId)
       : undefined) ?? nativeReviewDiffData.files[0];
   const provenanceQuery = useEnvironmentQuery(
-    isEnvironmentReady && selectedThreadCwd !== null && activeReviewFile !== undefined
+    isEnvironmentReady && canReadFiles && selectedThreadCwd !== null && activeReviewFile !== undefined
       ? provenanceEnvironment.lookup({
           environmentId,
           input: { cwd: selectedThreadCwd, relativePath: activeReviewFile.path, limit: 12 },

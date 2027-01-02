@@ -5,6 +5,7 @@ import {
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
   provenancePrimaryPrompt,
+  safeProvenanceMoments,
   shortProvenanceSha,
 } from "@t3tools/client-runtime/provenance";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -19,14 +20,19 @@ import {
   HistoryIcon,
   MessagesSquareIcon,
 } from "lucide-react";
+import { useState } from "react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "~/components/ui/popover";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { Spinner } from "~/components/ui/spinner";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { resolveThreadOpenRoute } from "~/lib/sideChatPane";
+import { openLinkedThreadRead, resolveThreadOpenRoute } from "~/lib/sideChatPane";
 import { readThreadShell } from "~/state/entities";
+import { useEnvironmentLabel } from "~/state/environments";
+import { useLinkedThreadOpen } from "~/state/linkedThreadView";
+import { useLinkedEnvironmentLabel } from "~/state/peerLinks";
 import { provenanceEnvironment } from "~/state/provenance";
 import { useEnvironmentQuery } from "~/state/query";
 import { textDirection } from "~/textDirection";
@@ -38,6 +44,109 @@ export interface FileProvenanceButtonProps {
   readonly relativePath: string;
   readonly threadRef?: ScopedThreadRef | null | undefined;
   readonly compact?: boolean | undefined;
+  /**
+   * When true (used in multi-file DiffPanel headers after a single batch presence check),
+   * skips eager per-file `provenance.lookup` on mount and fetches full entries only when the
+   * user opens the popover.
+   */
+  readonly lazy?: boolean | undefined;
+}
+
+function ProvenanceThreadAction(props: {
+  readonly viaEnvironmentId: EnvironmentId;
+  readonly link: string;
+  readonly fallbackThreadId: string;
+  readonly label: string;
+  readonly primary?: boolean | undefined;
+  readonly threadRef: ScopedThreadRef | null | undefined;
+}) {
+  const navigate = useNavigate();
+  const view = useOwnerWindow();
+  const target = parseProvenanceThreadTarget(
+    props.link,
+    props.viaEnvironmentId,
+    props.fallbackThreadId,
+  );
+  const targetEnvId =
+    target === null ? null : EnvironmentId.make(target.environmentId ?? props.viaEnvironmentId);
+  const targetThreadId = target === null ? null : ThreadId.make(target.threadId);
+  const openMode = useLinkedThreadOpen(props.viaEnvironmentId, targetEnvId);
+  const ownLabel = useEnvironmentLabel(targetEnvId);
+  const linkedLabel = useLinkedEnvironmentLabel(
+    targetEnvId !== null && openMode === "linked" ? props.viaEnvironmentId : null,
+    targetEnvId ?? props.viaEnvironmentId,
+  );
+
+  const toneClass = props.primary
+    ? "font-medium text-primary"
+    : "text-muted-foreground hover:text-foreground";
+
+  if (targetEnvId === null || targetThreadId === null) {
+    return (
+      <span className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground">
+        {props.primary ? <MessagesSquareIcon className="size-3 shrink-0" /> : null}
+        <span dir={textDirection(props.label)} className="truncate">
+          {props.label}
+        </span>
+      </span>
+    );
+  }
+
+  const targetRef: ScopedThreadRef = {
+    environmentId: targetEnvId,
+    threadId: targetThreadId,
+  };
+
+  if (openMode === "linked") {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          openLinkedThreadRead({
+            panelRef: props.threadRef ?? null,
+            target: {
+              viaEnvironmentId: props.viaEnvironmentId,
+              environmentId: targetEnvId,
+              threadId: targetThreadId,
+              label: ownLabel ?? linkedLabel ?? String(targetEnvId),
+              title: props.label,
+            },
+            intent: "primary",
+            navigate,
+          });
+        }}
+        className={`inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs hover:underline ${toneClass}`}
+      >
+        {props.primary ? <MessagesSquareIcon className="size-3 shrink-0" /> : null}
+        <span dir={textDirection(props.label)} className="truncate">
+          {props.label}
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <Link
+      to="/$environmentId/$threadId"
+      params={{ environmentId: targetRef.environmentId, threadId: targetRef.threadId }}
+      onClick={(event) => {
+        const shell = readThreadShell(targetRef);
+        if (shell?.lineage.sideChat !== true || event.button !== 0) return;
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(resolveThreadOpenRoute(targetRef, shell, view !== window)),
+        });
+      }}
+      className={`inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs hover:underline ${toneClass}`}
+    >
+      {props.primary ? <MessagesSquareIcon className="size-3 shrink-0" /> : null}
+      <span dir={textDirection(props.label)} className="truncate">
+        {props.label}
+      </span>
+    </Link>
+  );
 }
 
 function ProvenanceEntryCard(props: {
@@ -47,39 +156,16 @@ function ProvenanceEntryCard(props: {
   readonly threadRef: ScopedThreadRef | null | undefined;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
-  const view = useOwnerWindow();
   const openLink = useOpenLink(props.threadRef);
   const sha = shortProvenanceSha(props.entry.commitSha);
   const spans = collectProvenanceFileSpans(props.entry, props.relativePath);
   const spanSummary = formatProvenanceSummarySpans(spans);
   const promptText = provenancePrimaryPrompt(props.entry);
   const lineageLabel = provenanceLineageLabel(props.entry);
-
-  const rootTarget = parseProvenanceThreadTarget(
-    props.entry.rootThreadLink,
-    props.environmentId,
-    props.entry.rootThreadId,
-  );
-  const rootEnvId = EnvironmentId.make(rootTarget.environmentId ?? props.environmentId);
-  const rootThreadId = ThreadId.make(rootTarget.threadId);
-  const rootRef: ScopedThreadRef = { environmentId: rootEnvId, threadId: rootThreadId };
-
-  const workerTarget =
-    props.entry.threadLink !== props.entry.rootThreadLink
-      ? parseProvenanceThreadTarget(
-          props.entry.threadLink,
-          props.environmentId,
-          props.entry.threadId,
-        )
-      : null;
-  const workerRef: ScopedThreadRef | null =
-    workerTarget === null
-      ? null
-      : {
-          environmentId: EnvironmentId.make(workerTarget.environmentId ?? props.environmentId),
-          threadId: ThreadId.make(workerTarget.threadId),
-        };
+  const hasSeparateWorker = props.entry.threadId !== props.entry.rootThreadId;
+  const safeMoments = safeProvenanceMoments(props.entry, 3);
+  const rootLabel = props.entry.ancestorChain[0]?.title || gt`Originating thread`;
+  const workerLabel = gt`Worker thread`;
 
   return (
     <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
@@ -128,61 +214,33 @@ function ProvenanceEntryCard(props: {
       ) : null}
 
       <div className="flex flex-wrap items-center gap-2 pt-0.5">
-        <Link
-          to="/$environmentId/$threadId"
-          params={{ environmentId: rootRef.environmentId, threadId: rootRef.threadId }}
-          onClick={(event) => {
-            const shell = readThreadShell(rootRef);
-            if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            void navigate({
-              to: "/$environmentId/$threadId",
-              params: buildThreadRouteParams(
-                resolveThreadOpenRoute(rootRef, shell, view !== window),
-              ),
-            });
-          }}
-          className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-primary hover:underline"
-        >
-          <MessagesSquareIcon className="size-3 shrink-0" />
-          <span dir={textDirection(props.entry.ancestorChain[0]?.title ?? "")} className="truncate">
-            {props.entry.ancestorChain[0]?.title || gt`Originating thread`}
-          </span>
-        </Link>
-        {workerRef ? (
-          <Link
-            to="/$environmentId/$threadId"
-            params={{ environmentId: workerRef.environmentId, threadId: workerRef.threadId }}
-            onClick={(event) => {
-              const shell = readThreadShell(workerRef);
-              if (shell?.lineage.sideChat !== true || event.button !== 0) return;
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-              event.preventDefault();
-              void navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(
-                  resolveThreadOpenRoute(workerRef, shell, view !== window),
-                ),
-              });
-            }}
-            className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground hover:text-foreground hover:underline"
-          >
-            <span className="truncate">
-              <T>Worker thread</T>
-            </span>
-          </Link>
+        <ProvenanceThreadAction
+          viaEnvironmentId={props.environmentId}
+          link={props.entry.rootThreadLink}
+          fallbackThreadId={String(props.entry.rootThreadId)}
+          label={rootLabel}
+          primary
+          threadRef={props.threadRef}
+        />
+        {hasSeparateWorker ? (
+          <ProvenanceThreadAction
+            viaEnvironmentId={props.environmentId}
+            link={props.entry.threadLink}
+            fallbackThreadId={String(props.entry.threadId)}
+            label={workerLabel}
+            threadRef={props.threadRef}
+          />
         ) : null}
       </div>
 
-      {props.entry.tandemMoments.length > 0 ? (
+      {safeMoments.length > 0 ? (
         <div className="flex flex-col gap-1 border-t border-border/50 pt-1.5">
-          {props.entry.tandemMoments.slice(0, 3).map((moment) => (
+          {safeMoments.map(({ moment, safeUrl, key }) => (
             <button
-              key={moment.url}
+              key={key}
               type="button"
               onClick={(event) => {
-                void openLink(moment.url, { event });
+                void openLink(safeUrl, { event }).catch(() => undefined);
               }}
               className="group flex flex-col gap-0.5 rounded px-1.5 py-1 text-left transition-colors hover:bg-background/80"
             >
@@ -211,27 +269,32 @@ function ProvenanceEntryCard(props: {
 
 export function FileProvenanceButton(props: FileProvenanceButtonProps) {
   const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const shouldFetch = props.lazy !== true || open;
   const query = useEnvironmentQuery(
-    provenanceEnvironment.lookup({
-      environmentId: props.environmentId,
-      input: {
-        cwd: props.cwd,
-        relativePath: props.relativePath,
-        limit: 12,
-      },
-    }),
+    shouldFetch
+      ? provenanceEnvironment.lookup({
+          environmentId: props.environmentId,
+          input: {
+            cwd: props.cwd,
+            relativePath: props.relativePath,
+            limit: 12,
+          },
+        })
+      : null,
   );
 
   const entries = query.data?.entries ?? [];
-  if (entries.length === 0) {
+  if (props.lazy !== true && entries.length === 0) {
     return null;
   }
 
   const label = gt`Why this exists`;
   const count = entries.length;
+  const isLoadingEntries = shouldFetch && query.isPending && entries.length === 0;
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <SharedTooltipTrigger
         label={label}
         render={
@@ -255,21 +318,29 @@ export function FileProvenanceButton(props: FileProvenanceButtonProps) {
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-2 border-b border-border/60 pb-1.5">
             <PopoverTitle>{label}</PopoverTitle>
-            <span className="text-2xs text-muted-foreground">
-              {gt`${plural({ count }, { one: part`${{ count }} record`, other: part`${{ count }} records` })}`}
-            </span>
+            {count > 0 ? (
+              <span className="text-2xs text-muted-foreground">
+                {gt`${plural({ count }, { one: part`${{ count }} record`, other: part`${{ count }} records` })}`}
+              </span>
+            ) : null}
           </div>
-          <div className="flex max-h-96 flex-col gap-2 overflow-y-auto pr-0.5">
-            {entries.map((entry) => (
-              <ProvenanceEntryCard
-                key={entry.id}
-                entry={entry}
-                relativePath={props.relativePath}
-                environmentId={props.environmentId}
-                threadRef={props.threadRef}
-              />
-            ))}
-          </div>
+          {isLoadingEntries ? (
+            <div className="flex items-center justify-center py-4 text-muted-foreground">
+              <Spinner size="sm" />
+            </div>
+          ) : (
+            <div className="flex max-h-96 flex-col gap-2 overflow-y-auto pr-0.5">
+              {entries.map((entry) => (
+                <ProvenanceEntryCard
+                  key={entry.id}
+                  entry={entry}
+                  relativePath={props.relativePath}
+                  environmentId={props.environmentId}
+                  threadRef={props.threadRef}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </PopoverPopup>
     </Popover>

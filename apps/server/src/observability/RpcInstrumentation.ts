@@ -143,6 +143,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.goldStandardGetForThread]: "goldStandard",
   [WS_METHODS.goldStandardSubscribeForThread]: "goldStandard",
   [WS_METHODS.provenanceLookup]: "review",
+  [WS_METHODS.provenanceFiles]: "review",
   [WS_METHODS.scheduledTasksUpsert]: "scheduledTasks",
   [WS_METHODS.scheduledTasksSetEnabled]: "scheduledTasks",
   [WS_METHODS.scheduledTasksDelete]: "scheduledTasks",

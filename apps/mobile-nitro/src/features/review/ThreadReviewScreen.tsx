@@ -388,9 +388,21 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
       : null;
 
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [visibleFileId, setVisibleFileId] = useState<string | null>(null);
+  const [debouncedVisibleFileId, setDebouncedVisibleFileId] = useState<string | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces scroll-driven visibleFileId so rapid scrolling never fires per-file provenance RPCs
+  useEffect(() => {
+    if (visibleFileId === null) {
+      setDebouncedVisibleFileId(null);
+      return;
+    }
+    const timer = setTimeout(() => setDebouncedVisibleFileId(visibleFileId), 250);
+    return () => clearTimeout(timer);
+  }, [visibleFileId]);
   const [provenanceOpen, setProvenanceOpen] = useState(false);
+  const activeFileId = debouncedVisibleFileId ?? selectedFileId;
   const activeReviewFile =
-    (selectedFileId !== null ? data.files.find((file) => file.id === selectedFileId) : undefined) ??
+    (activeFileId !== null ? data.files.find((file) => file.id === activeFileId) : undefined) ??
     data.files[0];
   const provenanceResult = useOptionalAtomValue(
     gitCwd !== null && activeReviewFile !== undefined
@@ -564,6 +576,7 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
           extraBottomInset={selectionTitle !== null ? 80 : 0}
           handle={handle}
           refreshing={loading}
+          onVisibleFileChange={setVisibleFileId}
           onPressLine={onPressLine}
           onToggleComment={(commentId) =>
             setCollapsedComments((current) => toggled(current, commentId))

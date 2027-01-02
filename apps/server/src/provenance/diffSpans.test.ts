@@ -48,6 +48,67 @@ describe("diffSpans", () => {
     ]);
   });
 
+  it("anchors deleting line 1 of an existing file to line 1 (never 0-0 wildcard)", () => {
+    const diff = [
+      "diff --git a/src/keep.ts b/src/keep.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/keep.ts",
+      "+++ b/src/keep.ts",
+      "@@ -1,2 +0,0 @@",
+      "-// removed header",
+      "-// removed subtitle",
+    ].join("\n");
+
+    const spans = parseUnifiedZeroDiffSpans(diff);
+    expect(spans).toEqual([{ path: "src/keep.ts", startLine: 1, endLine: 1 }]);
+    expect(spansMatchFileLine(spans, "src/keep.ts", 1)).toBe(true);
+    expect(spansMatchFileLine(spans, "src/keep.ts", 50)).toBe(false);
+  });
+
+  it("does not misparse added `++ ` or removed `-- ` lines inside hunks as file headers", () => {
+    const diff = [
+      "diff --git a/src/counter.ts b/src/counter.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/counter.ts",
+      "+++ b/src/counter.ts",
+      "@@ -1,2 +1,3 @@",
+      "--- a/spoofed-old.ts",
+      "+++ b/spoofed-new.ts",
+      "+const ok = true;",
+      "@@ -10,0 +12,2 @@",
+      "+const tail1 = 1;",
+      "+const tail2 = 2;",
+    ].join("\n");
+
+    const spans = parseUnifiedZeroDiffSpans(diff);
+    expect(spans).toEqual([
+      { path: "src/counter.ts", startLine: 1, endLine: 3 },
+      { path: "src/counter.ts", startLine: 12, endLine: 13 },
+    ]);
+  });
+
+  it("handles unquoted filenames containing spaces for binary, empty, and mode-only files", () => {
+    const diff = [
+      "diff --git a/my assets/logo dark.png b/my assets/logo dark.png",
+      "new file mode 100644",
+      "index 0000000..1234567",
+      "Binary files /dev/null and b/my assets/logo dark.png differ",
+      "diff --git a/empty folder/new file.txt b/empty folder/new file.txt",
+      "new file mode 100644",
+      "index 0000000..e69de29",
+      "diff --git a/scripts/run build.sh b/scripts/run build.sh",
+      "old mode 100644",
+      "new mode 100755",
+    ].join("\n");
+
+    const spans = parseUnifiedZeroDiffSpans(diff);
+    expect(spans).toEqual([
+      { path: "empty folder/new file.txt", startLine: 0, endLine: 0 },
+      { path: "my assets/logo dark.png", startLine: 0, endLine: 0 },
+      { path: "scripts/run build.sh", startLine: 0, endLine: 0 },
+    ]);
+  });
+
   it("merges adjacent/overlapping spans and matches exact file and line queries", () => {
     const merged = mergeAndSortSpans([
       { path: "./src/app.ts", startLine: 20, endLine: 25 },

@@ -5,11 +5,11 @@ import {
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
   provenancePrimaryPrompt,
+  safeProvenanceMoments,
   shortProvenanceSha,
 } from "@t3tools/client-runtime/provenance";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { Provenance } from "@t3tools/contracts/provenance";
-import { StackActions, useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
@@ -19,6 +19,7 @@ import { ListSection } from "../../components/ui/ListSection";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { useOpenThreadLink } from "../threads/useOpenThreadLink";
 
 export function FileProvenanceSheet(props: {
   readonly open: boolean;
@@ -28,18 +29,21 @@ export function FileProvenanceSheet(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const navigation = useNavigation();
+  const openThreadLink = useOpenThreadLink(props.environmentId);
 
   if (!props.open) return null;
 
-  const openThread = (link: string, fallbackThreadId: string) => {
-    const target = parseProvenanceThreadTarget(link, String(props.environmentId), fallbackThreadId);
+  const openThread = (
+    target: { readonly environmentId: string | null; readonly threadId: string },
+    title: string | null,
+  ) => {
     props.onClose();
-    navigation.dispatch(
-      StackActions.replace("Thread", {
-        environmentId: target.environmentId ?? String(props.environmentId),
-        threadId: target.threadId,
-      }),
+    openThreadLink(
+      {
+        environmentId: EnvironmentId.make(target.environmentId ?? String(props.environmentId)),
+        threadId: ThreadId.make(target.threadId),
+      },
+      title,
     );
   };
 
@@ -56,7 +60,20 @@ export function FileProvenanceSheet(props: {
             .filter(Boolean)
             .join(" · ");
           const rootTitle = entry.ancestorChain[0]?.title || gt`Originating thread`;
-          const hasSeparateWorker = entry.threadLink !== entry.rootThreadLink;
+          const rootTarget = parseProvenanceThreadTarget(
+            entry.rootThreadLink,
+            String(props.environmentId),
+            String(entry.rootThreadId),
+          );
+          const hasSeparateWorker = entry.threadId !== entry.rootThreadId;
+          const workerTarget = hasSeparateWorker
+            ? parseProvenanceThreadTarget(
+                entry.threadLink,
+                String(props.environmentId),
+                String(entry.threadId),
+              )
+            : null;
+          const safeMoments = safeProvenanceMoments(entry, 3);
 
           return (
             <ListSection
@@ -78,24 +95,24 @@ export function FileProvenanceSheet(props: {
                 description={
                   entry.kind === "commit" && entry.commitSubject ? entry.commitSubject : undefined
                 }
-                onPress={() => openThread(entry.rootThreadLink, String(entry.rootThreadId))}
+                onPress={rootTarget ? () => openThread(rootTarget, rootTitle) : undefined}
               />
               {hasSeparateWorker ? (
                 <ListRow
                   icon="bubble.left"
                   label={gt`Worker thread`}
-                  onPress={() => openThread(entry.threadLink, String(entry.threadId))}
+                  onPress={workerTarget ? () => openThread(workerTarget, null) : undefined}
                 />
               ) : null}
-              {entry.tandemMoments.slice(0, 3).map((moment) => (
+              {safeMoments.map(({ moment, safeUrl, key }) => (
                 <ListRow
-                  key={moment.url}
+                  key={key}
                   icon="waveform"
                   label={moment.title || gt`Tandem recording`}
                   description={moment.excerpt || undefined}
                   detail={formatProvenanceTimestamp(moment.timestampSec)}
                   onPress={() => {
-                    void tryOpenExternalUrl(moment.url, "external-link");
+                    void tryOpenExternalUrl(safeUrl, "external-link");
                   }}
                 />
               ))}

@@ -21,9 +21,34 @@ export type ProvenanceSchemaVersion = typeof ProvenanceSchemaVersion.Type;
 export const ProvenanceKind = Schema.Literals(["turn", "commit"]);
 export type ProvenanceKind = typeof ProvenanceKind.Type;
 
+export const COMMIT_SHA_PATTERN = /^[0-9a-fA-F]{4,40}$/;
+
+const isCommitShaPrefix = Schema.makeFilter((value: string) => COMMIT_SHA_PATTERN.test(value), {
+  expected: "a 4-40 character hexadecimal commit SHA",
+});
+
+export const CommitShaPrefix = TrimmedNonEmptyString.check(isCommitShaPrefix);
+export type CommitShaPrefix = typeof CommitShaPrefix.Type;
+
+const isHttpsUrl = Schema.makeFilter(
+  (value: string) => {
+    try {
+      return new URL(value).protocol === "https:";
+    } catch {
+      return false;
+    }
+  },
+  {
+    expected: "an https:// URL",
+  },
+);
+
+export const HttpsUrl = TrimmedNonEmptyString.check(isHttpsUrl);
+export type HttpsUrl = typeof HttpsUrl.Type;
+
 /**
  * Agent-Trace-compatible line range within a repository-relative file path.
- * `0` denotes a file-level attribution (deletion, binary file, or empty file) with no line span.
+ * `0` denotes a file-level attribution (deleted, binary, or empty file) with no line span.
  */
 export const Span = Schema.Struct({
   path: TrimmedNonEmptyString,
@@ -49,7 +74,7 @@ export const Moment = Schema.Struct({
   title: Schema.optional(Schema.String),
   sectionId: Schema.optional(TrimmedNonEmptyString),
   timestampSec: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
-  url: TrimmedNonEmptyString,
+  url: HttpsUrl,
   excerpt: Schema.String,
   speaker: Schema.optional(Schema.String),
 });
@@ -98,6 +123,7 @@ export const CommitProvenance = Schema.Struct({
   kind: Schema.Literal("commit"),
   commitSha: TrimmedNonEmptyString,
   commitSubject: Schema.optional(Schema.String),
+  patchId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   sourceTurnIds: Schema.Array(TrimmedNonEmptyString),
 });
 export type CommitProvenance = typeof CommitProvenance.Type;
@@ -111,26 +137,72 @@ export type Provenance = typeof Provenance.Type;
 
 export const ProvenanceJson = Schema.fromJsonString(Provenance);
 
-/** Compact versioned JSON payload stored in local Git Notes (`refs/notes/t3-provenance`). */
-export const Note = Schema.Struct({
+/**
+ * Strict allow-list entry serialized inside scrubbed Git Notes (`t3.provenance.notes = scrub`).
+ * Contains zero local paths, zero thread/run/checkpoint identifiers, zero prompts, and zero audio/recording fields.
+ */
+export const ScrubbedNoteEntry = Schema.Struct({
+  id: TrimmedNonEmptyString,
   schemaVersion: ProvenanceSchemaVersion,
   kind: Schema.Literal("commit"),
+  commitSha: TrimmedNonEmptyString,
+  branch: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  fileRanges: Schema.Array(Span),
+  recordedAt: IsoDateTime,
+});
+export type ScrubbedNoteEntry = typeof ScrubbedNoteEntry.Type;
+
+/** Scrubbed Git Note payload serialized strictly by allow-list. */
+export const ScrubbedNote = Schema.Struct({
+  schemaVersion: ProvenanceSchemaVersion,
+  kind: Schema.Literal("commit"),
+  privacy: Schema.Literal("scrub"),
+  commitSha: TrimmedNonEmptyString,
+  recordedAt: IsoDateTime,
+  entries: Schema.Array(ScrubbedNoteEntry),
+});
+export type ScrubbedNote = typeof ScrubbedNote.Type;
+
+/** Full local-only Git Note payload (`t3.provenance.notes = local`). */
+export const FullNote = Schema.Struct({
+  schemaVersion: ProvenanceSchemaVersion,
+  kind: Schema.Literal("commit"),
+  privacy: Schema.optional(Schema.Literal("local")),
   commitSha: TrimmedNonEmptyString,
   recordedAt: IsoDateTime,
   entries: Schema.Array(Provenance),
 });
+export type FullNote = typeof FullNote.Type;
+
+/** Compact versioned JSON payload stored in local Git Notes (`refs/notes/t3-provenance`). */
+export const Note = Schema.Union([ScrubbedNote, FullNote]);
 export type Note = typeof Note.Type;
 
 export const NoteJson = Schema.fromJsonString(Note);
+export const ScrubbedNoteJson = Schema.fromJsonString(ScrubbedNote);
+export const FullNoteJson = Schema.fromJsonString(FullNote);
 
 export const ProvenanceLookupInput = Schema.Struct({
   cwd: NonBlankString,
   relativePath: Schema.optional(TrimmedNonEmptyString),
-  commitSha: Schema.optional(TrimmedNonEmptyString),
+  commitSha: Schema.optional(CommitShaPrefix),
   line: Schema.optional(PositiveInt),
   limit: Schema.optional(PositiveInt.check(Schema.isLessThanOrEqualTo(100))),
 });
 export type ProvenanceLookupInput = typeof ProvenanceLookupInput.Type;
+
+export const ProvenanceFilesInput = Schema.Struct({
+  cwd: NonBlankString,
+  relativePaths: Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(500)),
+});
+export type ProvenanceFilesInput = typeof ProvenanceFilesInput.Type;
+
+export const ProvenanceFilesResult = Schema.Struct({
+  schemaVersion: ProvenanceSchemaVersion,
+  paths: Schema.Array(TrimmedNonEmptyString),
+});
+export type ProvenanceFilesResult = typeof ProvenanceFilesResult.Type;
 
 export const ProvenanceLookupSource = Schema.Literals(["sqlite", "notes", "merged", "empty"]);
 export type ProvenanceLookupSource = typeof ProvenanceLookupSource.Type;

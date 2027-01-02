@@ -119,7 +119,7 @@ describe("CLI provenance & blame", () => {
   });
 
   it.live(
-    "runs `t3 provenance bind-commit`, `t3 provenance <commit> --json`, and `t3 blame <file:line>` end-to-end",
+    "runs `t3 provenance bind-commit`, `t3 provenance HEAD --json`, and `t3 blame <abs-file:line>` without --cwd end-to-end",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -139,7 +139,8 @@ describe("CLI provenance & blame", () => {
         yield* runGit(["init", "-b", "main"]);
         yield* runGit(["config", "user.email", "test@example.com"]);
         yield* runGit(["config", "user.name", "Test User"]);
-        yield* fs.writeFileString(path.join(repoDir, "hello.ts"), "export const v = 1;\n");
+        const helloFile = path.join(repoDir, "hello.ts");
+        yield* fs.writeFileString(helloFile, "export const v = 1;\n");
         yield* runGit(["add", "hello.ts"]);
         yield* runGit(["commit", "-m", "feat: add hello"]);
         const sha = (yield* runGit(["rev-parse", "HEAD"])).stdout.trim();
@@ -160,13 +161,19 @@ describe("CLI provenance & blame", () => {
           { version: "0.0.0" },
         );
 
+        // Omit `--cwd` and pass absolute file path directly — CLI resolves repo from the file path.
+        yield* runCliWith(["blame", `${helloFile}:1`, "--base-dir", baseDir, "--json"], {
+          version: "0.0.0",
+        });
+
+        // Symbolic commit ref `HEAD` resolves cleanly before calling the hex-validated service.
         yield* runCliWith(
-          ["blame", "hello.ts:1", "--cwd", repoDir, "--base-dir", baseDir, "--json"],
+          ["provenance", "HEAD", "--cwd", repoDir, "--base-dir", baseDir, "--json"],
           { version: "0.0.0" },
         );
 
         const lines = (yield* TestConsole.logLines).map(String);
-        assert.isAtLeast(lines.length, 2);
+        assert.isAtLeast(lines.length, 3);
         const bindPayload = JSON.parse(lines[0]!) as { bound: boolean; commitSha: string };
         assert.isTrue(bindPayload.bound);
         assert.strictEqual(bindPayload.commitSha, sha);
@@ -175,6 +182,10 @@ describe("CLI provenance & blame", () => {
         assert.strictEqual(blamePayload.schemaVersion, PROVENANCE_SCHEMA_VERSION);
         assert.strictEqual(blamePayload.entries.length, 1);
         assert.strictEqual(blamePayload.entries[0]!.commitSha, sha);
+
+        const headPayload = JSON.parse(lines[2]!) as ProvenanceLookupResult;
+        assert.strictEqual(headPayload.entries.length, 1);
+        assert.strictEqual(headPayload.entries[0]!.commitSha, sha);
       }).pipe(
         Effect.scoped,
         Effect.provide(Layer.merge(CliTestLayer, Layer.fresh(TestConsole.layer))),

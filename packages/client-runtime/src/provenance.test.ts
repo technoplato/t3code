@@ -10,6 +10,8 @@ import {
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
   provenancePrimaryPrompt,
+  safeProvenanceExternalUrl,
+  safeProvenanceMoments,
   shortProvenanceSha,
 } from "./provenance.ts";
 
@@ -83,16 +85,54 @@ describe("client-runtime provenance helpers", () => {
     expect(provenanceLineageLabel(sampleEntry)).toBe("captain t3 → Implement #5090");
   });
 
-  it("parses t3-thread://v2 deep links and falls back safely when redacted", () => {
+  it("parses t3-thread://v2 deep links and returns null for redacted links", () => {
     expect(
       parseProvenanceThreadTarget("t3-thread://v2/env-9/thread-42", "env-1", "fallback"),
     ).toEqual({
       environmentId: "env-9",
       threadId: "thread-42",
     });
-    expect(parseProvenanceThreadTarget("t3-thread://redacted", "env-1", "fallback")).toEqual({
-      environmentId: "env-1",
-      threadId: "fallback",
-    });
+    expect(parseProvenanceThreadTarget("t3-thread://redacted", "env-1", "fallback")).toBeNull();
+    expect(
+      parseProvenanceThreadTarget("t3-thread://v2/env-1/redacted", "env-1", "redacted"),
+    ).toBeNull();
+  });
+
+  it("strictly validates https:// external URLs and produces unique moment keys", () => {
+    expect(
+      safeProvenanceExternalUrl("https://og.pisspoursoftware.xyz/recording/1?t=42"),
+    ).toBe("https://og.pisspoursoftware.xyz/recording/1?t=42");
+    expect(safeProvenanceExternalUrl("javascript:alert(1)")).toBeNull();
+    expect(safeProvenanceExternalUrl("http://og.pisspoursoftware.xyz/recording/1")).toBeNull();
+    expect(safeProvenanceExternalUrl("file:///etc/passwd")).toBeNull();
+    expect(safeProvenanceExternalUrl("not a url")).toBeNull();
+
+    const momentsEntry: Provenance = {
+      ...sampleEntry,
+      tandemMoments: [
+        {
+          recordingId: "r1",
+          timestampSec: 10,
+          url: "javascript:alert(1)",
+          excerpt: "unsafe",
+        },
+        {
+          recordingId: "r2",
+          timestampSec: 20,
+          url: "https://og.pisspoursoftware.xyz/recording/r2?t=20",
+          excerpt: "safe 1",
+        },
+        {
+          recordingId: "r2",
+          timestampSec: 20,
+          url: "https://og.pisspoursoftware.xyz/recording/r2?t=20",
+          excerpt: "safe dup",
+        },
+      ],
+    };
+    const safe = safeProvenanceMoments(momentsEntry, 5);
+    expect(safe).toHaveLength(2);
+    expect(safe[0]!.key).toBe("https://og.pisspoursoftware.xyz/recording/r2?t=20:1");
+    expect(safe[1]!.key).toBe("https://og.pisspoursoftware.xyz/recording/r2?t=20:2");
   });
 });

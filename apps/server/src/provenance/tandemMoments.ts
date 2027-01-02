@@ -1,3 +1,4 @@
+import * as NodeFs from "node:fs/promises";
 import type { Moment } from "@t3tools/contracts/provenance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -13,6 +14,9 @@ const MAX_MOMENTS_PER_RECORDING = 4;
 const MAX_TOTAL_MOMENTS = 8;
 const MAX_EXCERPT_CHARS = 260;
 const MOMENT_CLUSTER_GAP_SEC = 18;
+const MAX_TRANSCRIPT_READ_BYTES = 512 * 1024;
+const BINARY_SEARCH_PROBE_BYTES = 64 * 1024;
+const MAX_BINARY_SEARCH_PROBES = 8;
 
 const RecordingMetaSchema = Schema.Struct({
   id: Schema.String,
@@ -33,7 +37,8 @@ const TranscriptLineSchema = Schema.Struct({
   at: Schema.optional(Schema.NullOr(Schema.String)),
   atMs: Schema.optional(Schema.NullOr(Schema.Number)),
   text: Schema.optional(Schema.NullOr(Schema.String)),
-  speaker: Schema.optional(Schema.NullOr(Schema.String)),
+  his: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  speaker: Schema.optional(Schema.NullOr(Schema.Union([Schema.String, Schema.Number]))),
   speakerLabel: Schema.optional(Schema.NullOr(Schema.String)),
   isFinal: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
@@ -91,6 +96,126 @@ function folderDatePrefixMs(folderName: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function isPrimarySpeakerSegment(line: typeof TranscriptLineSchema.Type): boolean {
+  if (line.his === true) return true;
+  if (line.his === false) return false;
+  const label = line.speakerLabel?.trim() ?? "";
+  if (label === "🎩" || label.toLowerCase() === "me" || label.toLowerCase() === "user") {
+    return true;
+  }
+  if (typeof line.speaker === "string") {
+    const speaker = line.speaker.trim();
+    if (speaker === "🎩" || speaker.toLowerCase() === "me" || speaker.toLowerCase() === "user") {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractLineTimestampMs(
+  line: typeof TranscriptLineSchema.Type,
+  recStartMs: number,
+): number {
+  const startSec =
+    typeof line.start === "number" && Number.isFinite(line.start) && line.start >= 0
+      ? line.start
+      : 0;
+  return parseTimestampMs(line.atMs, line.at) ?? Math.round(recStartMs + startSec * 1000);
+}
+
+function firstTimestampInSlice(slice: string, recStartMs: number, skipPartialFirstLine: boolean): number | null {
+  const lines = slice.split(/\r?\n/);
+  const startIdx = skipPartialFirstLine ? 1 : 0;
+  for (let index = startIdx; index < lines.length; index += 1) {
+    const trimmed = lines[index]?.trim() ?? "";
+    if (trimmed.length === 0) continue;
+    const decoded = decodeTranscriptLine(trimmed);
+    if (decoded._tag === "Some") {
+      return extractLineTimestampMs(decoded.value, recStartMs);
+    }
+  }
+  return null;
+}
+
+async function readChunkUtf8(
+  handle: NodeFs.FileHandle,
+  offset: number,
+  length: number,
+): Promise<string> {
+  const buf = Buffer.allocUnsafe(length);
+  const { bytesRead } = await handle.read(buf, 0, length, offset);
+  return buf.subarray(0, bytesRead).toString("utf8");
+}
+
+/**
+ * Bounded async read of `transcript.jsonl` so multi-megabyte live recordings never stall the
+ * server event loop. Reads the tail window first (covering live turns in 1 bounded read) and
+ * uses at most 8 small probes to locate older windows inside large files.
+ */
+async function readBoundedTranscriptSlice(
+  transcriptPath: string,
+  recStartMs: number,
+  startMs: number,
+  endMs: number,
+): Promise<string | null> {
+  let handle: NodeFs.FileHandle | null = null;
+  try {
+    handle = await NodeFs.open(transcriptPath, "r");
+    const info = await handle.stat();
+    const fileSize = info.size;
+    if (fileSize <= 0) return "";
+    if (fileSize <= MAX_TRANSCRIPT_READ_BYTES) {
+      return await readChunkUtf8(handle, 0, fileSize);
+    }
+
+    const tailOffset = fileSize - MAX_TRANSCRIPT_READ_BYTES;
+    const tailText = await readChunkUtf8(handle, tailOffset, MAX_TRANSCRIPT_READ_BYTES);
+    const tailFirstTs = firstTimestampInSlice(tailText, recStartMs, true);
+    if (tailFirstTs === null || tailFirstTs <= startMs) {
+      const firstNewline = tailText.indexOf("\n");
+      return firstNewline === -1 ? tailText : tailText.slice(firstNewline + 1);
+    }
+    if (tailFirstTs <= endMs) {
+      // Window straddles the tail boundary: back up one chunk so we cover both sides within cap.
+      const backOffset = Math.max(0, tailOffset - MAX_TRANSCRIPT_READ_BYTES / 2);
+      const windowLen = Math.min(MAX_TRANSCRIPT_READ_BYTES, fileSize - backOffset);
+      const text = await readChunkUtf8(handle, backOffset, windowLen);
+      if (backOffset === 0) return text;
+      const nl = text.indexOf("\n");
+      return nl === -1 ? text : text.slice(nl + 1);
+    }
+
+    // Window is earlier in a large recording: binary search with bounded probes.
+    let low = 0;
+    let high = tailOffset;
+    for (let probe = 0; probe < MAX_BINARY_SEARCH_PROBES && high - low > MAX_TRANSCRIPT_READ_BYTES / 2; probe += 1) {
+      const mid = Math.floor((low + high) / 2);
+      const probeLen = Math.min(BINARY_SEARCH_PROBE_BYTES, fileSize - mid);
+      const probeText = await readChunkUtf8(handle, mid, probeLen);
+      const probeTs = firstTimestampInSlice(probeText, recStartMs, mid > 0);
+      if (probeTs === null) break;
+      if (probeTs < startMs) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+
+    const finalOffset = Math.max(0, low);
+    const finalLen = Math.min(MAX_TRANSCRIPT_READ_BYTES, fileSize - finalOffset);
+    const finalText = await readChunkUtf8(handle, finalOffset, finalLen);
+    if (finalOffset === 0) return finalText;
+    const firstNewline = finalText.indexOf("\n");
+    return firstNewline === -1 ? finalText : finalText.slice(firstNewline + 1);
+  } catch {
+    return null;
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => undefined);
+    }
+  }
+}
+
 interface ParsedSegment {
   readonly sectionId: string | undefined;
   readonly timestampSec: number;
@@ -113,16 +238,20 @@ function parseMatchingSegments(
     if (decoded._tag === "None") continue;
     const line = decoded.value;
     if (line.isFinal === false) continue;
+    if (!isPrimarySpeakerSegment(line)) continue;
     const text = line.text?.trim() ?? "";
     if (text.length === 0) continue;
     const startSec =
       typeof line.start === "number" && Number.isFinite(line.start) && line.start >= 0
         ? line.start
         : 0;
-    const atMs = parseTimestampMs(line.atMs, line.at) ?? Math.round(recStartMs + startSec * 1000);
+    const atMs = extractLineTimestampMs(line, recStartMs);
     if (atMs < startMs || atMs > endMs) continue;
     const sectionId = line.id?.trim() || undefined;
-    const speaker = line.speakerLabel?.trim() || line.speaker?.trim() || undefined;
+    const speaker =
+      line.speakerLabel?.trim() ||
+      (typeof line.speaker === "string" ? line.speaker.trim() : undefined) ||
+      undefined;
     segments.push({ sectionId, timestampSec: startSec, atMs, text, speaker });
   }
   return segments.toSorted((left, right) => left.atMs - right.atMs);
@@ -193,8 +322,10 @@ const resolveCandidateRecordingsDirs = Effect.fnUntraced(function* (override?: s
 });
 
 /**
- * Read-only lookup of active Tandem recordings spanning `[windowStartMs - lookback, windowEndMs + grace]`.
- * Gracefully returns `[]` when Tandem is not installed or no recording overlaps the window.
+ * Read-only lookup of speaker-filtered (`his: true` / `🎩`) Tandem speech moments overlapping
+ * `[windowStartMs - lookback, windowEndMs + grace]`.
+ * Gracefully returns `[]` when Tandem is not installed or when no matching human speech segments
+ * overlap the window (never fabricates fallback moments for silent/unrelated recordings).
  */
 export const findTandemMoments = Effect.fn("Provenance.findTandemMoments")(function* (
   input: TandemMomentLookupInput,
@@ -224,8 +355,6 @@ export const findTandemMoments = Effect.fn("Provenance.findTandemMoments")(funct
     .pipe(Effect.orElseSucceed(() => [] as string[]));
   if (folderNames.length === 0) return [];
 
-  // Narrow to folders whose embedded calendar date could plausibly overlap the window,
-  // or fall back to the newest folders when custom fixture names omit dates.
   const datedMatches = folderNames.filter((name) => {
     const dateMs = folderDatePrefixMs(name);
     if (dateMs === null) return true;
@@ -265,32 +394,19 @@ export const findTandemMoments = Effect.fn("Provenance.findTandemMoments")(funct
     if (recEndMs < startMs || recStartMs > endMs) continue;
 
     const title = meta.title?.trim() || undefined;
-    const transcriptRaw = yield* fileSystem
-      .readFileString(path.join(folderPath, "transcript.jsonl"))
-      .pipe(Effect.orElseSucceed(() => null));
-    const matchedSegments =
-      transcriptRaw === null
-        ? []
-        : parseMatchingSegments(transcriptRaw, recStartMs, startMs, endMs);
+    const transcriptPath = path.join(folderPath, "transcript.jsonl");
+    const transcriptSlice = yield* Effect.tryPromise(() =>
+      readBoundedTranscriptSlice(transcriptPath, recStartMs, startMs, endMs),
+    ).pipe(Effect.orElseSucceed(() => null));
+    if (transcriptSlice === null || transcriptSlice.length === 0) continue;
+
+    const matchedSegments = parseMatchingSegments(transcriptSlice, recStartMs, startMs, endMs);
+    if (matchedSegments.length === 0) continue;
 
     const recordingMoments = clusterSegmentsToMoments(recordingId, title, matchedSegments);
-    if (recordingMoments.length > 0) {
-      for (const moment of recordingMoments) {
-        if (moments.length >= MAX_TOTAL_MOMENTS) break;
-        moments.push(moment);
-      }
-    } else {
-      const offsetSec = Math.max(
-        0,
-        Math.round(((Math.max(input.windowStartMs, recStartMs) - recStartMs) / 1000) * 100) / 100,
-      );
-      moments.push({
-        recordingId,
-        ...(title ? { title } : {}),
-        timestampSec: offsetSec,
-        url: buildTandemRecordingUrl(recordingId, offsetSec),
-        excerpt: title ?? `Active Tandem recording ${recordingId.slice(0, 8)}`,
-      });
+    for (const moment of recordingMoments) {
+      if (moments.length >= MAX_TOTAL_MOMENTS) break;
+      moments.push(moment);
     }
   }
 

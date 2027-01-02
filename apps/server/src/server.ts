@@ -740,7 +740,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
   Layer.provide(ProviderUsageAnalytics.layer),
-  Layer.provide(ProvenanceService.layer),
+  Layer.provide(ProvenanceService.layer.pipe(Layer.provide(layerKnownWorkspaces))),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
   Layer.provide(
@@ -1136,7 +1136,7 @@ const layerMakeRoutes = Layer.mergeAll(
 ).pipe(
   Layer.provide(
     Layer.mergeAll(
-      ProvenanceService.layer,
+      ProvenanceService.layer.pipe(Layer.provide(layerKnownWorkspaces)),
       RemoteOpenService.layer.pipe(Layer.provide(ProcessRunner.layer)),
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
       GoldStandardService.layer.pipe(

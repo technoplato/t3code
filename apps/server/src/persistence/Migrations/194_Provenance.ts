@@ -18,6 +18,7 @@ export default Effect.gen(function* () {
       cwd TEXT NOT NULL,
       branch TEXT,
       commit_sha TEXT,
+      patch_id TEXT,
       thread_id TEXT NOT NULL,
       root_thread_id TEXT NOT NULL,
       run_id TEXT,
@@ -33,8 +34,12 @@ export default Effect.gen(function* () {
     ON provenance(repo_dir, commit_sha)
   `;
   yield* sql`
-    CREATE INDEX IF NOT EXISTS provenance_repo_kind_commit_idx
-    ON provenance(repo_dir, kind, commit_sha, recorded_at DESC)
+    CREATE INDEX IF NOT EXISTS provenance_repo_patch_idx
+    ON provenance(repo_dir, patch_id)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS provenance_repo_cwd_kind_commit_idx
+    ON provenance(repo_dir, cwd, kind, commit_sha, recorded_at DESC)
   `;
   yield* sql`
     CREATE INDEX IF NOT EXISTS provenance_thread_idx
@@ -56,6 +61,10 @@ export default Effect.gen(function* () {
   yield* sql`
     CREATE INDEX IF NOT EXISTS attribution_repo_path_idx
     ON attribution(repo_dir, path, recorded_at DESC)
+  `;
+  yield* sql`
+    CREATE INDEX IF NOT EXISTS attribution_repo_path_commit_idx
+    ON attribution(repo_dir, path, commit_sha, recorded_at DESC)
   `;
   yield* sql`
     CREATE INDEX IF NOT EXISTS attribution_provenance_idx

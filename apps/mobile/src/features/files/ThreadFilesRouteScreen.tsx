@@ -800,7 +800,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   const [provenanceOpen, setProvenanceOpen] = useState(false);
   const previewKey = JSON.stringify([environmentId, cwd, relativePath, previewRevision]);
   const provenanceQuery = useEnvironmentQuery(
-    canReadFiles && environmentId !== null && cwd !== null && relativePath !== null
+    canReadFiles &&
+      environmentId !== null &&
+      cwd !== null &&
+      relativePath !== null &&
+      directoryPath === null
       ? provenanceEnvironment.lookup({
           environmentId,
           input: { cwd, relativePath, limit: 12 },

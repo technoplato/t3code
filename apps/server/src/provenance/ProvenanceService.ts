@@ -1,6 +1,8 @@
 import { CheckpointRef, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ThreadCaptain } from "@t3tools/contracts/orchestrationV2";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  COMMIT_SHA_PATTERN,
   PROVENANCE_SCHEMA_VERSION,
   ProvenanceError,
   type Ancestor,
@@ -9,6 +11,8 @@ import {
   type Moment,
   type Prompt,
   type Provenance,
+  type ProvenanceFilesInput,
+  type ProvenanceFilesResult,
   type ProvenanceLookupInput,
   type ProvenanceLookupResult,
   type Span,
@@ -27,20 +31,29 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import { mergeAndSortSpans, normalizeRepoRelativePath, spansMatchFileLine } from "./diffSpans.ts";
 import {
   blameFileLine,
+  computeCommitPatchId,
   diffRefsUnifiedZero,
+  extractCherryPickSourceShas,
   installPostCommitHook,
+  listDirtyPathsRelativeToHead,
+  listMidTurnCommits,
+  listProvenanceNoteCommitShas,
   postCommitHookStatus,
+  readCommitMessage,
   readCommitNote,
   recentCommitsForFile,
   resolveCommitInfo,
+  resolveCommitShaRef,
   resolveRepoContext,
   toRepoRelativePath,
   uninstallPostCommitHook,
   writeCommitNote,
   type NotesPrivacyMode,
+  type PostCommitHookInstallOptions,
   type PostCommitHookResult,
 } from "./gitNotes.ts";
 import * as ProvenanceStore from "./ProvenanceStore.ts";
@@ -49,12 +62,14 @@ import { findTandemMoments } from "./tandemMoments.ts";
 const MAX_ANCESTOR_DEPTH = 16;
 const MAX_PROMPT_TEXT_CHARS = 2_000;
 const DEFAULT_LOOKUP_LIMIT = 20;
+const MAX_NOTE_FILES_SCAN_COMMITS = 20;
+const PROMPT_TANDEM_AFTER_MS = 15_000;
 
 const ThreadRowPayloadSchema = Schema.Struct({
   id: Schema.optional(Schema.String),
   title: Schema.optional(Schema.String),
   createdBy: Schema.optional(Schema.Literals(["user", "agent", "system"])),
-  captain: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  captain: Schema.optional(Schema.NullOr(ThreadCaptain)),
   lineage: Schema.optional(
     Schema.Struct({
       parentThreadId: Schema.optional(Schema.NullOr(Schema.String)),
@@ -127,12 +142,33 @@ interface ResolvedLineage {
   readonly ancestorChain: ReadonlyArray<Ancestor>;
   readonly promptText: string | null;
   readonly prompts: ReadonlyArray<Prompt>;
+  readonly originatingHumanPromptAtMs: number | null;
 }
 
 function truncatePrompt(text: string): string {
   const trimmed = text.trim();
   if (trimmed.length <= MAX_PROMPT_TEXT_CHARS) return trimmed;
   return `${trimmed.slice(0, MAX_PROMPT_TEXT_CHARS - 1).trimEnd()}…`;
+}
+
+function minIsoTimestamp(candidates: ReadonlyArray<string | null | undefined>): string | null {
+  let best: string | null = null;
+  let bestMs = Number.POSITIVE_INFINITY;
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const trimmed = candidate.trim();
+    if (trimmed.length === 0) continue;
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed)) {
+      if (parsed < bestMs) {
+        bestMs = parsed;
+        best = trimmed;
+      }
+    } else if (best === null || trimmed < best) {
+      best = trimmed;
+    }
+  }
+  return best;
 }
 
 function deduplicateMoments(moments: ReadonlyArray<Moment>): ReadonlyArray<Moment> {
@@ -157,10 +193,25 @@ function deduplicatePrompts(prompts: ReadonlyArray<Prompt>): ReadonlyArray<Promp
   return result.slice(0, 8);
 }
 
+function filterEntrySpansForFile(entry: Provenance, relativePath?: string): Provenance {
+  if (relativePath === undefined || relativePath.trim().length === 0) return entry;
+  const target = normalizeRepoRelativePath(relativePath);
+  const matching = entry.fileRanges.filter(
+    (span) => normalizeRepoRelativePath(span.path) === target,
+  );
+  if (matching.length === entry.fileRanges.length) return entry;
+  return { ...entry, fileRanges: matching };
+}
+
 function mergeLookupEntries(
   sqliteEntries: ReadonlyArray<Provenance>,
   noteEntries: ReadonlyArray<Provenance>,
   limit: number,
+  options?: {
+    readonly authoritativeCommitShas?: ReadonlySet<string> | undefined;
+    readonly preferUncommitted?: boolean | undefined;
+    readonly filterRelativePath?: string | undefined;
+  },
 ): {
   readonly entries: ReadonlyArray<Provenance>;
   readonly source: ProvenanceLookupResult["source"];
@@ -172,8 +223,8 @@ function mergeLookupEntries(
   }
 
   const byId = new Map<string, Provenance>();
-  // Prefer SQLite records when both exist (they always carry unredacted local links/prompts),
-  // then add any Git Note records that SQLite doesn't know about (e.g., moved/cloned repo).
+  // Prefer SQLite records when both exist (they carry full unredacted local links/prompts),
+  // then add any Git Note records that SQLite does not know about (e.g., moved/cloned repo).
   for (const entry of noteEntries) {
     byId.set(entry.id, entry);
   }
@@ -185,24 +236,42 @@ function mergeLookupEntries(
   const coveredCommitShas = new Set(
     all
       .filter((entry): entry is CommitProvenance => entry.kind === "commit")
-      .map((entry) => entry.commitSha),
+      .map((entry) => entry.commitSha.toLowerCase()),
   );
   const filtered = all.filter(
     (entry) =>
       entry.kind === "commit" ||
       entry.commitSha === null ||
-      !coveredCommitShas.has(entry.commitSha),
+      !coveredCommitShas.has(entry.commitSha.toLowerCase()),
   );
+
+  const authoritative = options?.authoritativeCommitShas;
+  const preferUncommitted = options?.preferUncommitted ?? true;
+
+  const rankOf = (entry: Provenance): number => {
+    if (
+      authoritative !== undefined &&
+      authoritative.size > 0 &&
+      entry.commitSha !== null &&
+      authoritative.has(entry.commitSha.toLowerCase())
+    ) {
+      return entry.kind === "commit" ? 0 : 1;
+    }
+    if (preferUncommitted && entry.kind === "turn" && entry.commitSha === null) {
+      return 2;
+    }
+    return 3;
+  };
 
   const sorted = filtered
     .toSorted((left, right) => {
-      // Uncommitted turns come first, then newest commits/turns descending.
-      const leftUncommitted = left.kind === "turn" && left.commitSha === null ? 0 : 1;
-      const rightUncommitted = right.kind === "turn" && right.commitSha === null ? 0 : 1;
-      if (leftUncommitted !== rightUncommitted) return leftUncommitted - rightUncommitted;
+      const leftRank = rankOf(left);
+      const rightRank = rankOf(right);
+      if (leftRank !== rightRank) return leftRank - rightRank;
       return right.recordedAt.localeCompare(left.recordedAt);
     })
-    .slice(0, limit);
+    .slice(0, limit)
+    .map((entry) => filterEntrySpansForFile(entry, options?.filterRelativePath));
 
   const source: ProvenanceLookupResult["source"] =
     hasSqlite && hasNotes ? "merged" : hasSqlite ? "sqlite" : "notes";
@@ -221,7 +290,13 @@ export class ProvenanceService extends Context.Service<
     readonly lookup: (
       input: ProvenanceLookupInput,
     ) => Effect.Effect<ProvenanceLookupResult, ProvenanceError>;
-    readonly installHook: (cwd: string) => Effect.Effect<PostCommitHookResult, ProvenanceError>;
+    readonly filesWithProvenance: (
+      input: ProvenanceFilesInput,
+    ) => Effect.Effect<ProvenanceFilesResult, ProvenanceError>;
+    readonly installHook: (
+      cwd: string,
+      options?: PostCommitHookInstallOptions,
+    ) => Effect.Effect<PostCommitHookResult, ProvenanceError>;
     readonly hookStatus: (cwd: string) => Effect.Effect<PostCommitHookResult, ProvenanceError>;
     readonly uninstallHook: (cwd: string) => Effect.Effect<PostCommitHookResult, ProvenanceError>;
   }
@@ -236,6 +311,7 @@ const make = Effect.gen(function* () {
   const environmentIdentity = yield* Effect.serviceOption(
     ServerEnvironment.ServerEnvironmentIdentity,
   );
+  const knownWorkspaces = yield* Effect.serviceOption(KnownWorkspaces.KnownWorkspaces);
 
   const provideEnv = <A, E>(
     effect: Effect.Effect<A, E, VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path>,
@@ -246,16 +322,36 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
+  const assertKnownWorkspace = Effect.fnUntraced(function* (operation: string, cwd: string) {
+    if (Option.isNone(knownWorkspaces)) return;
+    yield* knownWorkspaces.value.assertContains(cwd).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProvenanceError({
+            operation,
+            detail: cause.message,
+            cause,
+          }),
+      ),
+    );
+  });
+
   const readEnvironmentId = Effect.fnUntraced(function* () {
     if (Option.isNone(environmentIdentity)) return null;
     return yield* environmentIdentity.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null));
   });
 
-  // Walks thread -> parentThreadId -> rootThreadId in SQLite and resolves originating human prompts.
+  /**
+   * Walks thread -> parentThreadId -> rootThreadId in SQLite and resolves originating human prompts.
+   * Each ancestor's prompt lookup is anchored to the exact delegation/launch timestamp of its child
+   * (never child completion time and never future prompts sent after the turn started) and queries
+   * `createdBy = 'user'` directly in SQL so busy captains with hundreds of notifications still find
+   * Michael's human prompt.
+   */
   const resolveLineageAndPrompts = Effect.fn("ProvenanceService.resolveLineageAndPrompts")(
     function* (input: {
       readonly threadId: ThreadId;
-      readonly beforeIso: string;
+      readonly cutoffIso: string;
       readonly userMessageId?: MessageId | null | undefined;
     }): Effect.fn.Return<ResolvedLineage> {
       const environmentId = yield* readEnvironmentId();
@@ -266,9 +362,11 @@ const make = Effect.gen(function* () {
         readonly title: string;
         readonly createdBy: "user" | "agent" | "system";
         readonly captain: boolean;
+        readonly cutoffIso: string;
       }> = [];
       const visited = new Set<string>();
       let cursor: ThreadId | null = input.threadId;
+      let cursorCutoffIso = input.cutoffIso;
 
       for (let depth = 0; depth < MAX_ANCESTOR_DEPTH && cursor !== null; depth += 1) {
         if (visited.has(cursor)) break;
@@ -277,9 +375,10 @@ const make = Effect.gen(function* () {
         const threadRows = yield* sql<{
           readonly thread_id: string;
           readonly title: string;
+          readonly created_at: string;
           readonly payload_json: string;
         }>`
-          SELECT thread_id, title, payload_json
+          SELECT thread_id, title, created_at, payload_json
           FROM orchestration_v2_projection_threads
           WHERE thread_id = ${cursor}
           LIMIT 1
@@ -292,6 +391,7 @@ const make = Effect.gen(function* () {
             title: String(cursor),
             createdBy: depth === 0 ? "user" : "agent",
             captain: false,
+            cutoffIso: cursorCutoffIso,
           });
           break;
         }
@@ -300,27 +400,45 @@ const make = Effect.gen(function* () {
         const payload = decoded._tag === "Some" ? decoded.value : undefined;
         const title = payload?.title?.trim() || row.title.trim() || row.thread_id;
         const createdBy = payload?.createdBy ?? "user";
-        const captain = payload?.captain === true;
+        const captain = payload?.captain !== undefined && payload?.captain !== null;
         chainLeafToRoot.push({
           threadId: cursor,
           title,
           createdBy,
           captain,
+          cutoffIso: cursorCutoffIso,
         });
 
-        let parentId: string | null = payload?.lineage?.parentThreadId?.trim() || null;
-        if (parentId === null) {
-          const currentThreadId = cursor;
-          const subagentRows: ReadonlyArray<{ readonly thread_id: string }> = yield* sql<{
-            readonly thread_id: string;
-          }>`
-            SELECT thread_id
-            FROM orchestration_v2_projection_subagents
-            WHERE child_thread_id = ${currentThreadId}
-            ORDER BY updated_at DESC
-            LIMIT 1
-          `.pipe(Effect.orElseSucceed(() => []));
-          parentId = subagentRows[0]?.thread_id?.trim() || null;
+        const currentThreadId = cursor;
+        const subagentRows: ReadonlyArray<{
+          readonly thread_id: string;
+          readonly started_at: string | null;
+          readonly updated_at: string;
+        }> = yield* sql<{
+          readonly thread_id: string;
+          readonly started_at: string | null;
+          readonly updated_at: string;
+        }>`
+          SELECT thread_id, started_at, updated_at
+          FROM orchestration_v2_projection_subagents
+          WHERE child_thread_id = ${currentThreadId}
+          ORDER BY COALESCE(started_at, updated_at) ASC
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => []));
+        const subagentRow = subagentRows[0];
+
+        const parentId =
+          payload?.lineage?.parentThreadId?.trim() || subagentRow?.thread_id?.trim() || null;
+
+        // Anchor the parent's prompt cutoff to when THIS child was delegated/created so later
+        // messages on the parent captain/chief cannot contaminate this child's provenance.
+        const nextCutoff = minIsoTimestamp([
+          cursorCutoffIso,
+          row.created_at,
+          subagentRow?.started_at,
+        ]);
+        if (nextCutoff !== null) {
+          cursorCutoffIso = nextCutoff;
         }
 
         cursor = parentId !== null && parentId.length > 0 ? ThreadId.make(parentId) : null;
@@ -351,8 +469,8 @@ const make = Effect.gen(function* () {
       const humanPrompts: Prompt[] = [];
       let fallbackAgentPrompt: Prompt | null = null;
 
-      // If this run references a specific user message directly, check it first so we never miss
-      // the exact turn prompt when a thread has many turns.
+      // Check the direct run userMessageId first so direct human requests into the thread
+      // always rank ahead of unrelated earlier captain chatter.
       if (input.userMessageId !== undefined && input.userMessageId !== null) {
         const directRows = yield* sql<{
           readonly message_id: string;
@@ -387,9 +505,11 @@ const make = Effect.gen(function* () {
         }
       }
 
-      // Walk from leaf up to root so we find both the closest human prompt and any higher captain/root prompt.
+      // Walk leaf -> parent -> root querying `createdBy = 'user'` directly in SQL with each
+      // node's strict delegation/launch cutoff. Closer human requests rank FIRST ahead of older
+      // ancestor chatter.
       for (const node of chainLeafToRoot) {
-        const msgRows = yield* sql<{
+        const humanRows = yield* sql<{
           readonly message_id: string;
           readonly created_at: string;
           readonly payload_json: string;
@@ -398,53 +518,73 @@ const make = Effect.gen(function* () {
           FROM orchestration_v2_projection_messages
           WHERE thread_id = ${node.threadId}
             AND role = 'user'
+            AND json_valid(payload_json)
+            AND json_extract(payload_json, '$.createdBy') = 'user'
+            AND json_extract(payload_json, '$.scheduledTaskId') IS NULL
+            AND created_at <= ${node.cutoffIso}
           ORDER BY created_at DESC, message_id DESC
-          LIMIT 25
+          LIMIT 5
         `.pipe(Effect.orElseSucceed(() => []));
 
         let matchedHuman: Prompt | null = null;
-        let matchedAnyBefore: Prompt | null = null;
-        for (const msgRow of msgRows) {
+        for (const msgRow of humanRows) {
           const decoded = decodeMessagePayload(msgRow.payload_json);
           if (decoded._tag === "None") continue;
           const text = decoded.value.text?.trim() ?? "";
           if (text.length === 0) continue;
-          const createdAt = decoded.value.createdAt ?? msgRow.created_at;
-          const promptEntry: Prompt = {
+          matchedHuman = {
             messageId: MessageId.make(msgRow.message_id),
             threadId: node.threadId,
             threadLink: formatLink(node.threadId),
             text: truncatePrompt(text),
-            createdAt,
+            createdAt: decoded.value.createdAt ?? msgRow.created_at,
           };
-          const isBeforeOrAt = createdAt <= input.beforeIso;
-          if (decoded.value.createdBy === "user") {
-            if (isBeforeOrAt) {
-              matchedHuman = promptEntry;
-              break;
-            }
-            if (matchedHuman === null) {
-              matchedHuman = promptEntry;
-            }
-          } else if (isBeforeOrAt && matchedAnyBefore === null) {
-            matchedAnyBefore = promptEntry;
-          } else if (fallbackAgentPrompt === null) {
-            fallbackAgentPrompt = promptEntry;
-          }
+          break;
         }
 
         if (matchedHuman !== null) {
           humanPrompts.push(matchedHuman);
-        } else if (matchedAnyBefore !== null && fallbackAgentPrompt === null) {
-          fallbackAgentPrompt = matchedAnyBefore;
+        } else if (fallbackAgentPrompt === null) {
+          const agentRows = yield* sql<{
+            readonly message_id: string;
+            readonly created_at: string;
+            readonly payload_json: string;
+          }>`
+            SELECT message_id, created_at, payload_json
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${node.threadId}
+              AND role = 'user'
+              AND created_at <= ${node.cutoffIso}
+            ORDER BY created_at DESC, message_id DESC
+            LIMIT 3
+          `.pipe(Effect.orElseSucceed(() => []));
+          for (const msgRow of agentRows) {
+            const decoded = decodeMessagePayload(msgRow.payload_json);
+            if (decoded._tag === "None") continue;
+            const text = decoded.value.text?.trim() ?? "";
+            if (text.length === 0) continue;
+            fallbackAgentPrompt = {
+              messageId: MessageId.make(msgRow.message_id),
+              threadId: node.threadId,
+              threadLink: formatLink(node.threadId),
+              text: truncatePrompt(text),
+              createdAt: decoded.value.createdAt ?? msgRow.created_at,
+            };
+            break;
+          }
         }
       }
 
-      // Present originating root/captain human prompt first.
-      const orderedPrompts = deduplicatePrompts([...humanPrompts].toReversed());
+      // Closest human prompt (direct thread request -> captain -> chief) ranks FIRST.
+      const orderedHumanPrompts = deduplicatePrompts(humanPrompts);
+      const primaryHumanPrompt = orderedHumanPrompts[0] ?? null;
+      const parsedHumanAtMs =
+        primaryHumanPrompt === null ? Number.NaN : Date.parse(primaryHumanPrompt.createdAt);
+      const originatingHumanPromptAtMs = Number.isFinite(parsedHumanAtMs) ? parsedHumanAtMs : null;
+
       const prompts =
-        orderedPrompts.length > 0
-          ? orderedPrompts
+        orderedHumanPrompts.length > 0
+          ? orderedHumanPrompts
           : fallbackAgentPrompt !== null
             ? [fallbackAgentPrompt]
             : [];
@@ -457,9 +597,218 @@ const make = Effect.gen(function* () {
         ancestorChain,
         promptText,
         prompts,
+        originatingHumanPromptAtMs,
       };
     },
   );
+
+  const findPromptAnchoredTandemMoments = Effect.fnUntraced(function* (input: {
+    readonly originatingHumanPromptAtMs: number | null;
+    readonly maxEndMs?: number | undefined;
+    readonly recordingsDir?: string | undefined;
+  }): Effect.fn.Return<ReadonlyArray<Moment>> {
+    // Only attach Tandem speech moments when anchored to an actual originating human prompt.
+    if (input.originatingHumanPromptAtMs === null) return [];
+    const windowStartMs = input.originatingHumanPromptAtMs;
+    const rawWindowEndMs = input.originatingHumanPromptAtMs + PROMPT_TANDEM_AFTER_MS;
+    const windowEndMs =
+      input.maxEndMs !== undefined ? Math.min(rawWindowEndMs, input.maxEndMs) : rawWindowEndMs;
+    return yield* findTandemMoments({
+      windowStartMs,
+      windowEndMs: Math.max(windowStartMs, windowEndMs),
+      recordingsDir: input.recordingsDir,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+    );
+  });
+
+  const bindCommitInternal = Effect.fn("ProvenanceService.bindCommitInternal")(function* (
+    input: BindCommitProvenanceInput & {
+      readonly dirtyPathsToKeepPending?: ReadonlySet<string> | undefined;
+    },
+  ): Effect.fn.Return<BindCommitProvenanceResult, ProvenanceError> {
+    const repo = yield* provideEnv(resolveRepoContext(input.cwd));
+    if (repo === null) {
+      return {
+        bound: false,
+        commitSha: null,
+        boundTurnCount: 0,
+        noteWritten: false,
+        notesPrivacyMode: null,
+        entry: null,
+      };
+    }
+
+    const commitInfo = yield* provideEnv(
+      resolveCommitInfo({ cwd: repo.topLevel, ref: input.commitSha, includePatchId: true }),
+    );
+    if (commitInfo === null) {
+      return {
+        bound: false,
+        commitSha: null,
+        boundTurnCount: 0,
+        noteWritten: false,
+        notesPrivacyMode: null,
+        entry: null,
+      };
+    }
+
+    const commitPaths = Array.from(new Set(commitInfo.fileRanges.map((span) => span.path)));
+    // Empty-path commits (such as clean merge commits) never swallow unrelated pending turns.
+    if (commitPaths.length === 0) {
+      return {
+        bound: false,
+        commitSha: commitInfo.commitSha,
+        boundTurnCount: 0,
+        noteWritten: false,
+        notesPrivacyMode: null,
+        entry: null,
+      };
+    }
+
+    // Scope pending turn matching strictly by canonical checkout root (`repo.topLevel`) + paths.
+    const uncommittedTurns = yield* store.findUncommittedTurns({
+      repoDir: repo.repoDir,
+      cwd: repo.topLevel,
+      paths: commitPaths,
+      limit: 50,
+    });
+
+    const now = yield* DateTime.now;
+    const recordedAt = DateTime.formatIso(now);
+
+    let entry: CommitProvenance | null = null;
+    if (uncommittedTurns.length > 0) {
+      const latestTurn = uncommittedTurns[0]!;
+      const commitPathSet = new Set(commitPaths);
+      const turnSpansForCommit = uncommittedTurns.flatMap((turn) =>
+        turn.fileRanges.filter((span) => commitPathSet.has(normalizeRepoRelativePath(span.path))),
+      );
+      const fileRanges = ProvenanceStore.capSpansForPersistence(
+        mergeAndSortSpans(
+          commitInfo.fileRanges.length > 0 ? commitInfo.fileRanges : turnSpansForCommit,
+        ),
+      );
+      const prompts = deduplicatePrompts(uncommittedTurns.flatMap((turn) => turn.prompts));
+      const tandemMoments = deduplicateMoments(
+        uncommittedTurns.flatMap((turn) => turn.tandemMoments),
+      );
+
+      entry = {
+        id: `commit:${commitInfo.commitSha}`,
+        schemaVersion: PROVENANCE_SCHEMA_VERSION,
+        kind: "commit",
+        repoDir: repo.repoDir,
+        cwd: repo.topLevel,
+        branch: input.branch ?? repo.branch,
+        commitSha: commitInfo.commitSha,
+        commitSubject: input.subject ?? commitInfo.subject,
+        patchId: commitInfo.patchId,
+        sourceTurnIds: uncommittedTurns.map((turn) => turn.id),
+        threadId: latestTurn.threadId,
+        threadLink: latestTurn.threadLink,
+        rootThreadId: latestTurn.rootThreadId,
+        rootThreadLink: latestTurn.rootThreadLink,
+        ancestorChain: latestTurn.ancestorChain,
+        runId: latestTurn.runId,
+        checkpointRef: latestTurn.checkpointRef,
+        providerInstanceId: latestTurn.providerInstanceId,
+        model: latestTurn.model,
+        promptText: prompts[0]?.text ?? latestTurn.promptText,
+        prompts,
+        fileRanges,
+        tandemMoments,
+        recordedAt,
+      };
+    } else if (input.threadId !== undefined) {
+      const lineage = yield* resolveLineageAndPrompts({
+        threadId: input.threadId,
+        cutoffIso: recordedAt,
+      });
+      const tandemMoments = yield* findPromptAnchoredTandemMoments({
+        originatingHumanPromptAtMs: lineage.originatingHumanPromptAtMs,
+        maxEndMs: DateTime.toEpochMillis(now),
+        recordingsDir: input.recordingsDir,
+      });
+      entry = {
+        id: `commit:${commitInfo.commitSha}`,
+        schemaVersion: PROVENANCE_SCHEMA_VERSION,
+        kind: "commit",
+        repoDir: repo.repoDir,
+        cwd: repo.topLevel,
+        branch: input.branch ?? repo.branch,
+        commitSha: commitInfo.commitSha,
+        commitSubject: input.subject ?? commitInfo.subject,
+        patchId: commitInfo.patchId,
+        sourceTurnIds: [],
+        threadId: input.threadId,
+        threadLink: lineage.threadLink,
+        rootThreadId: lineage.rootThreadId,
+        rootThreadLink: lineage.rootThreadLink,
+        ancestorChain: lineage.ancestorChain,
+        runId: null,
+        checkpointRef: null,
+        providerInstanceId: null,
+        model: null,
+        promptText: lineage.promptText,
+        prompts: lineage.prompts,
+        fileRanges: ProvenanceStore.capSpansForPersistence(commitInfo.fileRanges),
+        tandemMoments,
+        recordedAt,
+      };
+    }
+
+    if (entry === null) {
+      return {
+        bound: false,
+        commitSha: commitInfo.commitSha,
+        boundTurnCount: 0,
+        noteWritten: false,
+        notesPrivacyMode: null,
+        entry: null,
+      };
+    }
+
+    yield* store.upsert(entry);
+    if (uncommittedTurns.length > 0) {
+      const pathsToMarkBound =
+        input.dirtyPathsToKeepPending === undefined || input.dirtyPathsToKeepPending.size === 0
+          ? commitPaths
+          : commitPaths.filter((filePath) => !input.dirtyPathsToKeepPending!.has(filePath));
+      if (pathsToMarkBound.length > 0) {
+        yield* store.markAttributionsBound({
+          turnIds: uncommittedTurns.map((turn) => turn.id),
+          paths: pathsToMarkBound,
+          commitSha: commitInfo.commitSha,
+        });
+      }
+    }
+
+    const noteResult = yield* provideEnv(
+      writeCommitNote({
+        cwd: repo.topLevel,
+        commitSha: commitInfo.commitSha,
+        entries: [entry],
+      }),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("ProvenanceService.bindCommit failed to attach git note", {
+          commitSha: commitInfo.commitSha,
+          cause,
+        }).pipe(Effect.as({ written: false, mode: null as NotesPrivacyMode | null })),
+      ),
+    );
+
+    return {
+      bound: true,
+      commitSha: commitInfo.commitSha,
+      boundTurnCount: uncommittedTurns.length,
+      noteWritten: noteResult.written,
+      notesPrivacyMode: noteResult.mode,
+      entry,
+    };
+  });
 
   const recordTurn: ProvenanceService["Service"]["recordTurn"] = Effect.fn(
     "ProvenanceService.recordTurn",
@@ -489,7 +838,7 @@ const make = Effect.gen(function* () {
     const fromRef = resolvedBaselineRef ?? "HEAD";
     const diffSpans = yield* provideEnv(
       diffRefsUnifiedZero({
-        cwd: input.cwd,
+        cwd: repo.topLevel,
         fromRef,
         toRef: input.checkpointRef,
       }),
@@ -500,31 +849,31 @@ const make = Effect.gen(function* () {
       .filter((value) => value.length > 0)
       .map((filePath) => ({ path: filePath, startLine: 0, endLine: 0 }));
 
-    const fileRanges = diffSpans.length > 0 ? diffSpans : mergeAndSortSpans(fallbackSpans);
+    const fileRanges = ProvenanceStore.capSpansForPersistence(
+      diffSpans.length > 0 ? diffSpans : mergeAndSortSpans(fallbackSpans),
+    );
     if (fileRanges.length === 0) return null;
 
+    const requestedIso = DateTime.formatIso(input.requestedAt);
     const completedIso = DateTime.formatIso(input.completedAt);
     const lineage = yield* resolveLineageAndPrompts({
       threadId: input.threadId,
-      beforeIso: completedIso,
+      cutoffIso: requestedIso,
       userMessageId: input.userMessageId,
     });
 
-    const tandemMoments = yield* findTandemMoments({
-      windowStartMs: DateTime.toEpochMillis(input.requestedAt),
-      windowEndMs: DateTime.toEpochMillis(input.completedAt),
+    const tandemMoments = yield* findPromptAnchoredTandemMoments({
+      originatingHumanPromptAtMs: lineage.originatingHumanPromptAtMs,
+      maxEndMs: DateTime.toEpochMillis(input.completedAt),
       recordingsDir: input.recordingsDir,
-    }).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-    );
+    });
 
     const entry: TurnProvenance = {
       id: `turn:${input.runId}:${input.scopeId}`,
       schemaVersion: PROVENANCE_SCHEMA_VERSION,
       kind: "turn",
       repoDir: repo.repoDir,
-      cwd: input.cwd,
+      cwd: repo.topLevel,
       branch: repo.branch,
       commitSha: null,
       threadId: input.threadId,
@@ -544,184 +893,135 @@ const make = Effect.gen(function* () {
     };
 
     yield* store.upsert(entry);
+
+    // If the agent committed files directly to HEAD during the turn, bind those commits right now
+    // so committed edits do not stay pending for a later unrelated commit to steal.
+    const midTurnCommits = yield* provideEnv(
+      listMidTurnCommits({
+        cwd: repo.topLevel,
+        baselineRef: resolvedBaselineRef,
+        requestedAtMs: DateTime.toEpochMillis(input.requestedAt),
+        completedAtMs: DateTime.toEpochMillis(input.completedAt),
+      }),
+    );
+    if (midTurnCommits.length > 0) {
+      const dirtyPaths = yield* provideEnv(listDirtyPathsRelativeToHead(repo.topLevel));
+      let lastBoundCommitSha: string | null = null;
+      const boundCleanPaths = new Set<string>();
+      for (const midSha of midTurnCommits) {
+        const bound = yield* bindCommitInternal({
+          cwd: repo.topLevel,
+          commitSha: midSha,
+          dirtyPathsToKeepPending: dirtyPaths,
+          recordingsDir: input.recordingsDir,
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (bound?.bound && bound.entry !== null) {
+          lastBoundCommitSha = bound.commitSha;
+          for (const span of bound.entry.fileRanges) {
+            const p = normalizeRepoRelativePath(span.path);
+            if (!dirtyPaths.has(p)) {
+              boundCleanPaths.add(p);
+            }
+          }
+        }
+      }
+      const turnPaths = Array.from(
+        new Set(entry.fileRanges.map((span) => normalizeRepoRelativePath(span.path))),
+      );
+      if (
+        lastBoundCommitSha !== null &&
+        turnPaths.length > 0 &&
+        turnPaths.every((p) => boundCleanPaths.has(p))
+      ) {
+        return { ...entry, commitSha: lastBoundCommitSha };
+      }
+    }
+
     return entry;
   });
 
   const bindCommit: ProvenanceService["Service"]["bindCommit"] = Effect.fn(
     "ProvenanceService.bindCommit",
-  )(function* (input) {
-    const repo = yield* provideEnv(resolveRepoContext(input.cwd));
-    if (repo === null) {
-      return {
-        bound: false,
-        commitSha: null,
-        boundTurnCount: 0,
-        noteWritten: false,
-        notesPrivacyMode: null,
-        entry: null,
-      };
-    }
+  )((input) => bindCommitInternal(input));
 
-    const commitInfo = yield* provideEnv(
-      resolveCommitInfo({ cwd: input.cwd, ref: input.commitSha }),
-    );
-    if (commitInfo === null) {
-      return {
-        bound: false,
-        commitSha: null,
-        boundTurnCount: 0,
-        noteWritten: false,
-        notesPrivacyMode: null,
-        entry: null,
-      };
-    }
+  const lookupCommitWithFallbacks = Effect.fn("ProvenanceService.lookupCommitWithFallbacks")(
+    function* (input: {
+      readonly repoDir: string;
+      readonly topLevel: string;
+      readonly commitSha: string;
+      readonly annotatedShas: ReadonlySet<string>;
+    }): Effect.fn.Return<{
+      readonly sqliteEntries: ReadonlyArray<Provenance>;
+      readonly noteEntries: ReadonlyArray<Provenance>;
+      readonly authoritativeShas: ReadonlySet<string>;
+    }> {
+      const shaLower = input.commitSha.toLowerCase();
+      const authoritativeShas = new Set<string>([shaLower]);
 
-    const commitPaths = Array.from(new Set(commitInfo.fileRanges.map((span) => span.path)));
-    const uncommittedTurns = yield* store.findUncommittedTurns({
-      repoDir: repo.repoDir,
-      paths: commitPaths,
-      threadId: input.threadId,
-      limit: 50,
-    });
+      const directSqlite = yield* store
+        .findByCommit({ repoDir: input.repoDir, commitSha: input.commitSha })
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
+      const directNotes = input.annotatedShas.has(shaLower)
+        ? yield* provideEnv(readCommitNote({ cwd: input.topLevel, commitSha: input.commitSha }))
+        : ([] as ReadonlyArray<Provenance>);
 
-    const now = yield* DateTime.now;
-    const recordedAt = DateTime.formatIso(now);
+      if (directSqlite.length > 0 || directNotes.length > 0) {
+        return { sqliteEntries: directSqlite, noteEntries: directNotes, authoritativeShas };
+      }
 
-    let entry: CommitProvenance | null = null;
-    if (uncommittedTurns.length > 0) {
-      const latestTurn = uncommittedTurns[0]!;
-      const commitPathSet = new Set(commitPaths);
-      const turnSpansForCommit = uncommittedTurns.flatMap((turn) =>
-        commitPathSet.size === 0
-          ? turn.fileRanges
-          : turn.fileRanges.filter((span) =>
-              commitPathSet.has(normalizeRepoRelativePath(span.path)),
-            ),
+      // Fallback 1: `(cherry picked from commit <sha>)` trailer in commit message.
+      const fallbackSqlite: Provenance[] = [];
+      const fallbackNotes: Provenance[] = [];
+      const message = yield* provideEnv(
+        readCommitMessage({ cwd: input.topLevel, commitSha: input.commitSha }),
       );
-      const fileRanges = mergeAndSortSpans(
-        commitInfo.fileRanges.length > 0 ? commitInfo.fileRanges : turnSpansForCommit,
+      const cherryPickSources = extractCherryPickSourceShas(message);
+      for (const sourceRef of cherryPickSources) {
+        const resolvedSource = yield* provideEnv(
+          resolveCommitShaRef({ cwd: input.topLevel, ref: sourceRef }),
+        ).pipe(Effect.orElseSucceed(() => null));
+        const lookupSha = resolvedSource ?? sourceRef;
+        authoritativeShas.add(lookupSha.toLowerCase());
+        const srcSqlite = yield* store
+          .findByCommit({ repoDir: input.repoDir, commitSha: lookupSha })
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
+        fallbackSqlite.push(...srcSqlite);
+        if (input.annotatedShas.has(lookupSha.toLowerCase())) {
+          const srcNotes = yield* provideEnv(
+            readCommitNote({ cwd: input.topLevel, commitSha: lookupSha }),
+          );
+          fallbackNotes.push(...srcNotes);
+        }
+      }
+      if (fallbackSqlite.length > 0 || fallbackNotes.length > 0) {
+        return { sqliteEntries: fallbackSqlite, noteEntries: fallbackNotes, authoritativeShas };
+      }
+
+      // Fallback 2: stable Git `patch-id` match (cherry-picks without `-x`, rebases, amends).
+      const patchId = yield* provideEnv(
+        computeCommitPatchId({ cwd: input.topLevel, commitSha: input.commitSha }),
       );
-      const prompts = deduplicatePrompts(
-        [...uncommittedTurns].toReversed().flatMap((turn) => turn.prompts),
-      );
-      const tandemMoments = deduplicateMoments(
-        [...uncommittedTurns].toReversed().flatMap((turn) => turn.tandemMoments),
-      );
+      if (patchId !== null) {
+        const byPatch = yield* store
+          .findByPatchId({ repoDir: input.repoDir, patchId })
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
+        for (const entry of byPatch) {
+          if (entry.commitSha !== null) {
+            authoritativeShas.add(entry.commitSha.toLowerCase());
+          }
+        }
+        return { sqliteEntries: byPatch, noteEntries: [], authoritativeShas };
+      }
 
-      entry = {
-        id: `commit:${commitInfo.commitSha}`,
-        schemaVersion: PROVENANCE_SCHEMA_VERSION,
-        kind: "commit",
-        repoDir: repo.repoDir,
-        cwd: input.cwd,
-        branch: input.branch ?? repo.branch,
-        commitSha: commitInfo.commitSha,
-        commitSubject: input.subject ?? commitInfo.subject,
-        sourceTurnIds: uncommittedTurns.map((turn) => turn.id),
-        threadId: latestTurn.threadId,
-        threadLink: latestTurn.threadLink,
-        rootThreadId: latestTurn.rootThreadId,
-        rootThreadLink: latestTurn.rootThreadLink,
-        ancestorChain: latestTurn.ancestorChain,
-        runId: latestTurn.runId,
-        checkpointRef: latestTurn.checkpointRef,
-        providerInstanceId: latestTurn.providerInstanceId,
-        model: latestTurn.model,
-        promptText: prompts[0]?.text ?? latestTurn.promptText,
-        prompts,
-        fileRanges,
-        tandemMoments,
-        recordedAt,
-      };
-    } else if (input.threadId !== undefined) {
-      const lineage = yield* resolveLineageAndPrompts({
-        threadId: input.threadId,
-        beforeIso: recordedAt,
-      });
-      const nowMs = DateTime.toEpochMillis(now);
-      const tandemMoments = yield* findTandemMoments({
-        windowStartMs: nowMs - 60_000,
-        windowEndMs: nowMs,
-        recordingsDir: input.recordingsDir,
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-      );
-      entry = {
-        id: `commit:${commitInfo.commitSha}`,
-        schemaVersion: PROVENANCE_SCHEMA_VERSION,
-        kind: "commit",
-        repoDir: repo.repoDir,
-        cwd: input.cwd,
-        branch: input.branch ?? repo.branch,
-        commitSha: commitInfo.commitSha,
-        commitSubject: input.subject ?? commitInfo.subject,
-        sourceTurnIds: [],
-        threadId: input.threadId,
-        threadLink: lineage.threadLink,
-        rootThreadId: lineage.rootThreadId,
-        rootThreadLink: lineage.rootThreadLink,
-        ancestorChain: lineage.ancestorChain,
-        runId: null,
-        checkpointRef: null,
-        providerInstanceId: null,
-        model: null,
-        promptText: lineage.promptText,
-        prompts: lineage.prompts,
-        fileRanges: commitInfo.fileRanges,
-        tandemMoments,
-        recordedAt,
-      };
-    }
-
-    if (entry === null) {
-      return {
-        bound: false,
-        commitSha: commitInfo.commitSha,
-        boundTurnCount: 0,
-        noteWritten: false,
-        notesPrivacyMode: null,
-        entry: null,
-      };
-    }
-
-    yield* store.upsert(entry);
-    if (uncommittedTurns.length > 0) {
-      yield* store.markTurnsBound({
-        turnIds: uncommittedTurns.map((turn) => turn.id),
-        commitSha: commitInfo.commitSha,
-      });
-    }
-
-    const noteResult = yield* provideEnv(
-      writeCommitNote({
-        cwd: input.cwd,
-        commitSha: commitInfo.commitSha,
-        entries: [entry],
-      }),
-    ).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("ProvenanceService.bindCommit failed to attach git note", {
-          commitSha: commitInfo.commitSha,
-          cause,
-        }).pipe(Effect.as({ written: false, mode: null as NotesPrivacyMode | null })),
-      ),
-    );
-
-    return {
-      bound: true,
-      commitSha: commitInfo.commitSha,
-      boundTurnCount: uncommittedTurns.length,
-      noteWritten: noteResult.written,
-      notesPrivacyMode: noteResult.mode,
-      entry,
-    };
-  });
+      return { sqliteEntries: [], noteEntries: [], authoritativeShas };
+    },
+  );
 
   const lookup: ProvenanceService["Service"]["lookup"] = Effect.fn("ProvenanceService.lookup")(
     function* (input) {
+      yield* assertKnownWorkspace("lookup", input.cwd);
       const limit = input.limit ?? DEFAULT_LOOKUP_LIMIT;
-      const repo = yield* provideEnv(resolveRepoContext(input.cwd));
+      const repo = yield* provideEnv(resolveRepoContext(input.cwd, { includeBranch: false }));
       if (repo === null) {
         return {
           schemaVersion: PROVENANCE_SCHEMA_VERSION,
@@ -731,20 +1031,27 @@ const make = Effect.gen(function* () {
       }
 
       if (input.commitSha !== undefined) {
-        const resolved = yield* provideEnv(
-          resolveCommitInfo({ cwd: input.cwd, ref: input.commitSha }),
+        const rawSha = input.commitSha.trim();
+        if (!COMMIT_SHA_PATTERN.test(rawSha)) {
+          return yield* new ProvenanceError({
+            operation: "lookup",
+            detail: "Invalid commit SHA format.",
+          });
+        }
+        const resolvedSha = yield* provideEnv(
+          resolveCommitShaRef({ cwd: repo.topLevel, ref: rawSha }),
         ).pipe(Effect.orElseSucceed(() => null));
-        const sha = resolved?.commitSha ?? input.commitSha;
-        const [sqliteEntries, noteEntries] = yield* Effect.all(
-          [
-            store
-              .findByCommit({ repoDir: repo.repoDir, commitSha: sha })
-              .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>)),
-            provideEnv(readCommitNote({ cwd: input.cwd, commitSha: sha })),
-          ],
-          { concurrency: 2 },
-        );
-        const merged = mergeLookupEntries(sqliteEntries, noteEntries, limit);
+        const sha = resolvedSha ?? rawSha;
+        const annotatedShas = yield* provideEnv(listProvenanceNoteCommitShas(repo.topLevel));
+        const found = yield* lookupCommitWithFallbacks({
+          repoDir: repo.repoDir,
+          topLevel: repo.topLevel,
+          commitSha: sha,
+          annotatedShas,
+        });
+        const merged = mergeLookupEntries(found.sqliteEntries, found.noteEntries, limit, {
+          authoritativeCommitShas: found.authoritativeShas,
+        });
         return {
           schemaVersion: PROVENANCE_SCHEMA_VERSION,
           entries: merged.entries,
@@ -771,26 +1078,30 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
 
+        const annotatedShas = yield* provideEnv(listProvenanceNoteCommitShas(repo.topLevel));
         const noteMatches: Provenance[] = [];
         const extraSqliteMatches: Provenance[] = [];
+        let authoritativeCommitShas: ReadonlySet<string> | undefined;
+        let preferUncommitted = true;
+
         if (input.line !== undefined) {
           const blame = yield* provideEnv(
             blameFileLine({ cwd: repo.topLevel, relativePath: repoRelPath, line: input.line }),
           );
           if (blame !== null) {
-            const [blamedSqlite, blamedNotes] = yield* Effect.all(
-              [
-                store
-                  .findByCommit({ repoDir: repo.repoDir, commitSha: blame.commitSha })
-                  .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>)),
-                provideEnv(readCommitNote({ cwd: repo.topLevel, commitSha: blame.commitSha })),
-              ],
-              { concurrency: 2 },
-            );
-            extraSqliteMatches.push(...blamedSqlite);
-            noteMatches.push(...blamedNotes);
+            preferUncommitted = false;
+            const blamed = yield* lookupCommitWithFallbacks({
+              repoDir: repo.repoDir,
+              topLevel: repo.topLevel,
+              commitSha: blame.commitSha,
+              annotatedShas,
+            });
+            authoritativeCommitShas = blamed.authoritativeShas;
+            extraSqliteMatches.push(...blamed.sqliteEntries);
+            noteMatches.push(...blamed.noteEntries);
           }
-        } else {
+        } else if (annotatedShas.size > 0) {
+          // Only query `git log` + `git notes show` when `refs/notes/t3-provenance` actually has notes.
           const commits = yield* provideEnv(
             recentCommitsForFile({
               cwd: repo.topLevel,
@@ -798,8 +1109,11 @@ const make = Effect.gen(function* () {
               limit: Math.min(limit, 15),
             }),
           );
+          const annotatedFileCommits = commits.filter((sha) =>
+            annotatedShas.has(sha.toLowerCase()),
+          );
           const perCommitNotes = yield* Effect.forEach(
-            commits,
+            annotatedFileCommits,
             (commitSha) => provideEnv(readCommitNote({ cwd: repo.topLevel, commitSha })),
             { concurrency: 4 },
           );
@@ -819,6 +1133,11 @@ const make = Effect.gen(function* () {
           [...sqliteMatches, ...extraSqliteMatches],
           noteMatches,
           limit,
+          {
+            authoritativeCommitShas,
+            preferUncommitted,
+            filterRelativePath: repoRelPath,
+          },
         );
         return {
           schemaVersion: PROVENANCE_SCHEMA_VERSION,
@@ -838,9 +1157,80 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const filesWithProvenance: ProvenanceService["Service"]["filesWithProvenance"] = Effect.fn(
+    "ProvenanceService.filesWithProvenance",
+  )(function* (input) {
+    yield* assertKnownWorkspace("filesWithProvenance", input.cwd);
+    if (input.relativePaths.length === 0) {
+      return { schemaVersion: PROVENANCE_SCHEMA_VERSION, paths: [] };
+    }
+    const repo = yield* provideEnv(resolveRepoContext(input.cwd, { includeBranch: false }));
+    if (repo === null) {
+      return { schemaVersion: PROVENANCE_SCHEMA_VERSION, paths: [] };
+    }
+
+    const inputToNormalized = new Map<string, string>();
+    const normalizedSet = new Set<string>();
+    for (const rawPath of input.relativePaths) {
+      const normalized = yield* toRepoRelativePath(input.cwd, repo.topLevel, rawPath).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+      if (normalized.length > 0) {
+        inputToNormalized.set(rawPath, normalized);
+        normalizedSet.add(normalized);
+      }
+    }
+    if (normalizedSet.size === 0) {
+      return { schemaVersion: PROVENANCE_SCHEMA_VERSION, paths: [] };
+    }
+
+    const sqliteMatched = yield* store
+      .findFilesWithProvenance({
+        repoDir: repo.repoDir,
+        paths: Array.from(normalizedSet),
+      })
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+    const foundNormalized = new Set(sqliteMatched);
+
+    if (foundNormalized.size < normalizedSet.size) {
+      const annotatedShas = yield* provideEnv(listProvenanceNoteCommitShas(repo.topLevel));
+      if (annotatedShas.size > 0) {
+        const shasToCheck = Array.from(annotatedShas).slice(0, MAX_NOTE_FILES_SCAN_COMMITS);
+        const notes = yield* Effect.forEach(
+          shasToCheck,
+          (commitSha) => provideEnv(readCommitNote({ cwd: repo.topLevel, commitSha })),
+          { concurrency: 4 },
+        );
+        for (const entries of notes) {
+          for (const entry of entries) {
+            for (const span of entry.fileRanges) {
+              const spanPath = normalizeRepoRelativePath(span.path);
+              if (normalizedSet.has(spanPath)) {
+                foundNormalized.add(spanPath);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const matchedInputPaths: string[] = [];
+    for (const [rawPath, normalized] of inputToNormalized.entries()) {
+      if (foundNormalized.has(normalized)) {
+        matchedInputPaths.push(rawPath);
+      }
+    }
+
+    return {
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      paths: matchedInputPaths,
+    };
+  });
+
   const installHook: ProvenanceService["Service"]["installHook"] = Effect.fn(
     "ProvenanceService.installHook",
-  )((cwd) => provideEnv(installPostCommitHook(cwd)));
+  )((cwd, options) => provideEnv(installPostCommitHook(cwd, options)));
 
   const hookStatus: ProvenanceService["Service"]["hookStatus"] = Effect.fn(
     "ProvenanceService.hookStatus",
@@ -854,6 +1244,7 @@ const make = Effect.gen(function* () {
     recordTurn,
     bindCommit,
     lookup,
+    filesWithProvenance,
     installHook,
     hookStatus,
     uninstallHook,
