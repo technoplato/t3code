@@ -1183,6 +1183,18 @@ describe("macOS launch marker", () => {
           yield* scope.stop(launch.unit);
           yield* TestClock.adjust("2 seconds");
           expect(signals).toEqual([[8102, "SIGTERM"]]);
+          // Drain the 2s SIGKILL grace window so the uninterruptible reap fiber completes cleanly.
+          setPsRows([
+            {
+              pid: 8103,
+              ppid: 1,
+              pgid: 8103,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+          ]);
+          yield* TestClock.adjust("2 seconds");
+          expect(signals).toEqual([[8102, "SIGTERM"]]);
         }).pipe(Effect.ensuring(Effect.sync(() => killSpy.mockRestore())));
       }),
   );
@@ -1266,24 +1278,24 @@ describe("macOS launch marker", () => {
           expect(yield* scope.hasJobs!(launch.unit)).toBe(true);
 
           // Separate-pgid job opted out with T3CODE_DETACHED_JOB=1 (and its child) does not pin.
-          setProcArgs(4030, "/opt/homebrew/bin/python3", [
+          setProcArgs(4040, "/opt/homebrew/bin/python3", [
             `T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`,
             AGENT_DETACHED_JOB_OPT_OUT,
           ]);
-          setProcArgs(4031, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setProcArgs(4041, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
           setPsRows([
             ...baseRows,
             {
-              pid: 4030,
+              pid: 4040,
               ppid: 4010,
-              pgid: 4030,
+              pgid: 4040,
               startedAt: jobStart,
               comm: "/opt/homebrew/bin/python3",
             },
             {
-              pid: 4031,
-              ppid: 4030,
-              pgid: 4030,
+              pid: 4041,
+              ppid: 4040,
+              pgid: 4040,
               startedAt: jobStart,
               comm: "/opt/homebrew/bin/node",
             },
@@ -1316,9 +1328,7 @@ describe("macOS launch marker", () => {
         let gated = true;
         setBeforePs(() =>
           gated
-            ? Deferred.succeed(psStarted, undefined).pipe(
-                Effect.andThen(Deferred.await(releasePs)),
-              )
+            ? Deferred.succeed(psStarted, undefined).pipe(Effect.andThen(Deferred.await(releasePs)))
             : Effect.void,
         );
 
