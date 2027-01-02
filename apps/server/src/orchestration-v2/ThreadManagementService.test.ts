@@ -184,6 +184,24 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+
+  // Human answers sent over WS must always be stamped createdBy: "user" so captain
+  // human-directed question cards stay answerable even if createdBy was omitted or forged.
+  const respondCommand: OrchestrationV2Command = {
+    type: "runtime-request.respond",
+    commandId: CommandId.make("command:thread-management:respond"),
+    threadId: ThreadId.make("thread:thread-management:create"),
+    requestId: RuntimeRequestId.make("runtime-request:captain:1"),
+    answers: { question: "Android" },
+    createdBy: "agent",
+    creationSource: "mcp",
+  };
+  expect(
+    ThreadManagementService.withCreationProvenance(respondCommand, {
+      createdBy: "user",
+      creationSource: "web",
+    }),
+  ).toMatchObject({ createdBy: "user", creationSource: "web" });
 });
 
 it.effect(

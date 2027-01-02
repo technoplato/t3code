@@ -10,7 +10,11 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts/baseSchemas";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { isNativeMaintenanceCommand } from "@t3tools/contracts/orchestrationV2";
+import {
+  CAPTAIN_QUESTION_REQUEST_ID_PREFIX,
+  isNativeMaintenanceCommand,
+  RuntimeRequestResponseCapabilityType,
+} from "@t3tools/contracts/orchestrationV2";
 import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
@@ -825,6 +829,48 @@ const runsAfter = Effect.fn("cli.thread.runsAfter")(function* (
   return { later, sent };
 });
 
+const PendingRequestSummary = Schema.Struct({
+  requestId: RuntimeRequestId,
+  responseCapability: Schema.optional(RuntimeRequestResponseCapabilityType),
+  blocking: Schema.optional(Schema.Boolean),
+  captainQuestion: Schema.optional(Schema.Boolean),
+});
+const PendingRequestList = Schema.Struct({
+  requestIds: Schema.Array(RuntimeRequestId),
+  requests: Schema.optional(Schema.Array(PendingRequestSummary)),
+  threadIsCaptain: Schema.optional(Schema.Boolean),
+});
+
+const isBlockingPendingRequestSummary = (request: typeof PendingRequestSummary.Type): boolean =>
+  request.blocking !== false &&
+  (request.responseCapability === undefined || request.responseCapability === "live") &&
+  request.captainQuestion !== true &&
+  !request.requestId.startsWith(CAPTAIN_QUESTION_REQUEST_ID_PREFIX);
+
+/**
+ * True when the thread has a pending request that actually blocks the run (an
+ * approval or a live blocking question), ignoring non-blocking questions and
+ * captain human-directed question cards.
+ */
+const hasBlockingPendingRequest = Effect.fn("cli.thread.hasBlockingPendingRequest")(function* (
+  tools: ThreadTools,
+  threadId: ThreadId,
+  thread: Pick<OrchestratorMcpThreadDetail, "pendingRequestCount" | "pendingQuestionRequestIds">,
+) {
+  if (thread.pendingRequestCount <= 0) return false;
+  if ((thread.pendingQuestionRequestIds?.length ?? 0) > 0) return true;
+  const listed = yield* tools.call(
+    "t3_pending_request",
+    { action: "list", threadId },
+    PendingRequestList,
+  );
+  const nonBlockingQuestions =
+    listed.requests !== undefined
+      ? listed.requests.filter((request) => !isBlockingPendingRequestSummary(request)).length
+      : listed.requestIds.filter((id) => id.startsWith(CAPTAIN_QUESTION_REQUEST_ID_PREFIX)).length;
+  return thread.pendingRequestCount > nonBlockingQuestions;
+});
+
 /**
  * Waits for this exact run, following a restart to its continuation, so a
  * message another client sends meanwhile cannot stand in for its result.
@@ -859,14 +905,15 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
     while (true) {
       const waited = yield* waitSlice(WAIT_SLICE_MS);
       if (!waited.timedOut) return ended(waited);
-      // A pending request on this run, or on an earlier run this one is queued
-      // behind, blocks it until someone answers.
+      // A blocking pending request on this run, or on an earlier run this one
+      // is queued behind, blocks it until someone answers. Non-blocking captain
+      // question cards stay open across runs and must not trigger needs_input.
       const { thread } = yield* tools.call(
         "t3_thread_read",
         { threadId, limit: 1, runLimit: 1 },
         OrchestratorMcpThreadReadResult,
       );
-      if (thread.pendingRequestCount > 0) {
+      if (yield* hasBlockingPendingRequest(tools, threadId, thread)) {
         // The count is thread-wide: if this run ended since the slice, the
         // request belongs to a later run.
         const recheck = yield* waitSlice(1);
@@ -918,8 +965,10 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
       { threadId, limit: 1, runLimit: 1 },
       OrchestratorMcpThreadReadResult,
     );
-    // Earlier runs have ended, so the request is on a run this one's work woke.
-    if (thread.pendingRequestCount > 0) return { type: "needs_input" } satisfies WaitOutcome;
+    // Earlier runs have ended, so a blocking request is on a run this one's work woke.
+    if (yield* hasBlockingPendingRequest(tools, threadId, thread)) {
+      return { type: "needs_input" } satisfies WaitOutcome;
+    }
   }
 });
 
@@ -1292,9 +1341,12 @@ const threadStartCommand = Command.make("start", {
   ),
 );
 
-const PendingRequestList = Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) });
 const PendingQuestions = Schema.Struct({
   requestId: RuntimeRequestId,
+  responseCapability: Schema.optional(RuntimeRequestResponseCapabilityType),
+  blocking: Schema.optional(Schema.Boolean),
+  captainQuestion: Schema.optional(Schema.Boolean),
+  threadIsCaptain: Schema.optional(Schema.Boolean),
   questions: Schema.Array(
     Schema.Struct({
       id: Schema.String,
@@ -1339,8 +1391,9 @@ function messageAnswer(
 }
 
 /**
- * A run waiting on a question never reaches a message queued behind it, so the
- * message answers the question instead, as the app's composer does.
+ * A non-captain run waiting on a blocking live question never reaches a message queued behind it,
+ * so the message answers that question instead, as the app's composer does. Non-blocking message
+ * questions and captain human-directed question cards are never auto-answered here.
  */
 const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(function* (
   tools: ThreadTools,
@@ -1348,12 +1401,18 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   message: string,
   fresh: boolean,
 ) {
-  const { requestIds } = yield* tools.call(
+  const listed = yield* tools.call(
     "t3_pending_request",
     { action: "list", threadId },
     PendingRequestList,
   );
-  const [requestId, ...others] = requestIds;
+  if (listed.threadIsCaptain === true) return null;
+  const blockingRequestIds =
+    listed.requests !== undefined
+      ? listed.requests.filter(isBlockingPendingRequestSummary).map((request) => request.requestId)
+      : // Older servers omit `requests`: still never auto-answer captain question ids.
+        listed.requestIds.filter((id) => !id.startsWith(CAPTAIN_QUESTION_REQUEST_ID_PREFIX));
+  const [requestId, ...others] = blockingRequestIds;
   if (requestId === undefined) return null;
   if (fresh) {
     return yield* new ThreadUsageError({
@@ -1362,14 +1421,23 @@ const answerPendingQuestion = Effect.fn("cli.thread.answerPendingQuestion")(func
   }
   if (others.length > 0) {
     return yield* new ThreadUsageError({
-      detail: `Thread ${threadId} is waiting on ${requestIds.length} questions. Answer them in T3 Code.`,
+      detail: `Thread ${threadId} is waiting on ${blockingRequestIds.length} questions. Answer them in T3 Code.`,
     });
   }
-  const { questions } = yield* tools.call(
+  const read = yield* tools.call(
     "t3_pending_request",
     { action: "read", threadId, requestId },
     PendingQuestions,
   );
+  if (
+    read.threadIsCaptain === true ||
+    read.captainQuestion === true ||
+    read.blocking === false ||
+    (read.responseCapability !== undefined && read.responseCapability !== "live")
+  ) {
+    return null;
+  }
+  const { questions } = read;
   if (questions.length > 1) {
     return yield* new ThreadUsageError({
       detail: `Thread ${threadId} is waiting on ${questions.length} questions. Answer them in T3 Code.`,
@@ -1399,13 +1467,20 @@ const threadSendCommand = Command.make("send", {
     ),
     Flag.withDefault(false),
   ),
+  noAnswerQuestion: Flag.Boolean("no-answer-question").pipe(
+    Flag.withDescription(
+      "Always send as a regular message instead of answering a pending blocking question.",
+    ),
+    Flag.withDefault(false),
+    Flag.withoutNegation,
+  ),
   outputSchema: outputSchemaFlag,
   silent: silentFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A thread waiting on a question gets it as the answer.",
+    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted. A non-captain thread waiting on a blocking question gets it as the answer unless --no-answer-question, --silent, or --output-schema is passed.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -1417,7 +1492,11 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
-          const requestId = yield* answerPendingQuestion(tools, threadId, message, flags.fresh);
+          const skipAnswerQuestion =
+            flags.noAnswerQuestion || flags.silent || Option.isSome(flags.outputSchema);
+          const requestId = skipAnswerQuestion
+            ? null
+            : yield* answerPendingQuestion(tools, threadId, message, flags.fresh);
           if (requestId !== null) {
             if (flags.wait) {
               const { thread } = yield* tools.call(

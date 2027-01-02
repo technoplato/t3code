@@ -6,9 +6,10 @@ import {
   type RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2ThreadProjection,
-  OrchestrationV2Command,
+import {
+  isCaptainHumanQuestionRequest,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2Command,
 } from "@t3tools/contracts/orchestrationV2";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import type { ProviderUserInputAnswers } from "@t3tools/contracts/providerPolicy";
@@ -356,15 +357,33 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           const { projection } = yield* readThread(input.threadId, ["runtimeRequests"], {
             runtimeRequestStatuses: ["pending"],
           });
+          const pending = projection.runtimeRequests.filter(
+            (request) => request.kind === "user_input" && request.status === "pending",
+          );
           return {
-            requestIds: projection.runtimeRequests
-              .filter((request) => request.kind === "user_input" && request.status === "pending")
-              .map((request) => request.id),
+            requestIds: pending.map((request) => request.id),
+            requests: pending.map((request) => ({
+              requestId: request.id,
+              responseCapability: request.responseCapability.type,
+              blocking: request.responseCapability.type === "live",
+              captainQuestion: isCaptainHumanQuestionRequest(request, projection.thread),
+            })),
+            threadIsCaptain: projection.thread.captain != null,
           };
         }
         const requestId = yield* required(input.requestId, "requestId");
-        const { item } = yield* readQuestion({ threadId: input.threadId, requestId });
-        return { requestId, questions: item.questions };
+        const { projection, request, item } = yield* readQuestion({
+          threadId: input.threadId,
+          requestId,
+        });
+        return {
+          requestId,
+          responseCapability: request.responseCapability.type,
+          blocking: request.responseCapability.type === "live",
+          captainQuestion: isCaptainHumanQuestionRequest(request, projection.thread),
+          threadIsCaptain: projection.thread.captain != null,
+          questions: item.questions,
+        };
       }),
     ),
     writesThread((input) =>
@@ -394,10 +413,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         }
         const answers = yield* required(input.answers, "answers");
         const answeredBy = McpInvocationContext.callerThread(scope);
-        const { threads, projection, item } = yield* readQuestion({
+        const { threads, projection, request, item } = yield* readQuestion({
           threadId: input.threadId,
           requestId,
         });
+        if (isCaptainHumanQuestionRequest(request, projection.thread)) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              'Only the user can answer a captain\'s question. Send a regular message with `t3_thread_send` instead, or let the asking captain dismiss it with `action: "withdraw"`.',
+          });
+        }
         const questionIds = new Set(item.questions.map((question) => question.id));
         const result = yield* threads
           .dispatch({

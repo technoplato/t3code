@@ -22,6 +22,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   type AuthAccessStreamEvent,
@@ -31,11 +32,13 @@ import {
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
+  CommandId,
   NodeId,
   EnvironmentId,
   EventId,
   MessageId,
   ProjectId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
   ProviderSessionId,
@@ -138,8 +141,10 @@ import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
+import * as DocumentText from "./provider/DocumentText.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
+import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
@@ -154,6 +159,7 @@ import * as ServerSettings from "./serverSettings.ts";
 
 import { CodexProviderCapabilities } from "./orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
+import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -163,7 +169,7 @@ import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
-import { makeMcpTestBaseLayer } from "../testkit/McpToolkitSupport.ts";
+import { makeMcpTestBaseLayer, makeScriptedProviderAdapter } from "../testkit/McpToolkitSupport.ts";
 import {
   makeMessage,
   makeProviderSession,
@@ -5050,4 +5056,172 @@ it.effect(
         assert.strictEqual(omittedVisibleCheckpointItem.filesOmitted, true);
       }
     }).pipe(Effect.provide(Layer.fresh(ReplayTestLayer)), Effect.scoped),
+);
+
+const orchestrationDispatchRpcs = pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.dispatchCommand]);
+
+it.effect(
+  "orchestration dispatch WS RPC stamps createdBy: user on runtime-request.respond so captain question cards resolve (#5147)",
+  () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const adapter = makeScriptedProviderAdapter({
+      instanceId,
+      driver: ProviderDriverKind.make("codex"),
+      model: "gpt-5",
+      cwd: process.cwd(),
+      capabilities: CodexProviderCapabilities,
+      turns: [],
+    });
+    const baseLayer = makeMcpTestBaseLayer({
+      prefix: "t3-ws-captain-respond-",
+      settings: { captainModeEnabled: true },
+      adapterRegistry: ProviderAdapterRegistry.layerSingle(adapter),
+    });
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      type DispatchedCommand = Parameters<
+        ThreadManagement.ThreadManagementService["Service"]["dispatch"]
+      >[0];
+      const dispatched: Array<DispatchedCommand> = [];
+      const layerSpyThreads = Layer.effect(
+        ThreadManagement.ThreadManagementService,
+        Effect.map(ThreadManagement.ThreadManagementService, (base) =>
+          ThreadManagement.ThreadManagementService.of({
+            ...base,
+            dispatch: (command) => {
+              dispatched.push(command);
+              return base.dispatch(command);
+            },
+          }),
+        ),
+      );
+      const dispatchServices = Layer.mergeAll(
+        layerSpyThreads,
+        layerTestAnalytics,
+        Layer.succeed(
+          DocumentText.DocumentText,
+          DocumentText.DocumentText.of({ ensure: () => Effect.undefined }),
+        ),
+        Layer.succeed(
+          ServerRuntimeStartup.ServerRuntimeStartup,
+          ServerRuntimeStartup.ServerRuntimeStartup.of({
+            awaitCommandReady: Effect.void,
+            markHttpListening: Effect.void,
+            enqueueCommand: (effect) => effect,
+          }),
+        ),
+      );
+      const client = yield* RpcTest.makeClient(orchestrationDispatchRpcs).pipe(
+        Effect.provide(
+          Ws.layerOrchestrationDispatchWsRpc({
+            currentSession: {
+              sessionId: AuthSessionId.make("ws-captain-respond"),
+              subject: "ws-captain-respond",
+              method: "browser-session-cookie",
+              scopes: [AuthOrchestrationOperateScope],
+            },
+            clientAnalyticsProps: {},
+          }).pipe(
+            Layer.provide(dispatchServices),
+            Layer.merge(RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+          ),
+        ),
+      );
+
+      const threadId = ThreadId.make("thread:ws-captain-respond");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("ws-captain-respond:create"),
+        threadId,
+        projectId: ProjectId.make("project:ws-captain-respond"),
+        title: "captain of captains",
+        modelSelection: { instanceId, model: "gpt-5" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        captain: true,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("ws-captain-respond:start"),
+        threadId,
+        messageId: MessageId.make("ws-captain-respond:msg-1"),
+        text: "Ship the release",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const runId = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!.id;
+
+      // 1. Omitted createdBy/creationSource (default Web UI) is stamped user/web.
+      const firstAsk = CommandId.make("ws-captain-respond:ask-1");
+      yield* orchestrator.dispatch({
+        type: "captain_question.record",
+        commandId: firstAsk,
+        threadId,
+        runId,
+        question: "Which store first?",
+        choices: ["iOS", "Android"],
+      });
+      const firstRequestId = RuntimeRequestId.make(`runtime-request:captain:${firstAsk}`);
+      yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("ws-captain-respond:answer-1"),
+        threadId,
+        requestId: firstRequestId,
+        answers: { question: "Android" },
+      });
+      assert.deepEqual(
+        dispatched.map((cmd) =>
+          cmd.type === "runtime-request.respond"
+            ? {
+                requestId: cmd.requestId,
+                createdBy: cmd.createdBy,
+                creationSource: cmd.creationSource,
+              }
+            : null,
+        ),
+        [{ requestId: firstRequestId, createdBy: "user", creationSource: "web" }],
+      );
+      const afterFirst = (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
+        (request) => request.id === firstRequestId,
+      );
+      assert.strictEqual(afterFirst?.status, "resolved");
+
+      // 2. Forged createdBy: "agent" over WS is stamped createdBy: "user", keeping "mobile".
+      const secondAsk = CommandId.make("ws-captain-respond:ask-2");
+      yield* orchestrator.dispatch({
+        type: "captain_question.record",
+        commandId: secondAsk,
+        threadId,
+        runId,
+        question: "Publish release notes?",
+        choices: ["Yes", "No"],
+      });
+      const secondRequestId = RuntimeRequestId.make(`runtime-request:captain:${secondAsk}`);
+      yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("ws-captain-respond:answer-2"),
+        threadId,
+        requestId: secondRequestId,
+        answers: { question: "Yes" },
+        createdBy: "agent",
+        creationSource: "mobile",
+      });
+      const secondStamped = dispatched.at(-1);
+      assert.strictEqual(secondStamped?.type, "runtime-request.respond");
+      if (secondStamped?.type === "runtime-request.respond") {
+        assert.strictEqual(secondStamped.createdBy, "user");
+        assert.strictEqual(secondStamped.creationSource, "mobile");
+      }
+      const afterSecond = (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
+        (request) => request.id === secondRequestId,
+      );
+      assert.strictEqual(afterSecond?.status, "resolved");
+    }).pipe(Effect.provide(Layer.fresh(baseLayer)), Effect.scoped);
+  },
 );
