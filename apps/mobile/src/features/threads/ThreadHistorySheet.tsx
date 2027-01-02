@@ -1,5 +1,9 @@
 import type { MenuAction } from "@react-native-menu/menu";
-import { useNavigation, useNavigationState, type StaticScreenProps } from "@react-navigation/native";
+import {
+  useNavigation,
+  useNavigationState,
+  type StaticScreenProps,
+} from "@react-navigation/native";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";

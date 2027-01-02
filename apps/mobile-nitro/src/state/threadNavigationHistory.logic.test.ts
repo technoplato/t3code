@@ -135,10 +135,7 @@ describe("mobile-nitro thread navigation history logic", () => {
       {
         environmentId: ENV_A,
         generation: 1,
-        visits: [
-          visit(ENV_B, "from-mac", "From Mac", 200),
-          visit(ENV_A, "local-1", "Local", 100),
-        ],
+        visits: [visit(ENV_B, "from-mac", "From Mac", 200), visit(ENV_A, "local-1", "Local", 100)],
       },
     ]);
 
