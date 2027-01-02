@@ -712,12 +712,21 @@ private constructor(
           }
         }
       } catch (error: Throwable) {
-        // Evict corrupted cached PDF so Retry downloads fresh bytes instead of failing on the same file.
+        // Evict corrupted cached PDF atomically under resourceLock so a newer generation is never touched.
         val corruptKey = synchronized(resourceLock) {
-          if (loadGeneration == gen) pinnedCacheKey else null
+          if (loadGeneration == gen) {
+            val key = pinnedCacheKey
+            if (key != null) {
+              pinnedCacheKey = null
+              cachedFile = null
+            }
+            key
+          } else {
+            null
+          }
         }
         if (corruptKey != null) {
-          releasePreviousDownload()
+          NitroPdfDiskCache.unpin(corruptKey)
           NitroPdfDiskCache.remove(corruptKey)
         }
         mainHandler.post {

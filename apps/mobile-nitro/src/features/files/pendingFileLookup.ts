@@ -1,9 +1,5 @@
 /**
- * Ephemeral in-memory handoff for relative file lookups started before pushing `ThreadFile`,
- * so PDFs open at 0 ms with filename/loading UI instead of stalling silently on the thread screen.
- *
- * Entries remain until consumed by `ThreadFileScreen` (or until a 30 s fallback TTL expires),
- * so fast LAN/cached lookups that resolve before `ThreadFileScreen` mounts are never lost.
+ * Pure render-readable lookup handoff for `ThreadFile` with effect cleanup and a 30 s fallback TTL.
  */
 interface PendingLookupEntry {
   readonly promise: Promise<string | null>;
@@ -24,10 +20,13 @@ export function registerPendingFileLookup(lookup: Promise<string | null>): strin
   return id;
 }
 
-export function consumePendingFileLookup(id: string): Promise<string | null> | null {
+export function getPendingFileLookup(id: string): Promise<string | null> | null {
+  return pendingLookups.get(id)?.promise ?? null;
+}
+
+export function clearPendingFileLookup(id: string): void {
   const entry = pendingLookups.get(id);
-  if (!entry) return null;
+  if (!entry) return;
   clearTimeout(entry.timer);
   pendingLookups.delete(id);
-  return entry.promise;
 }

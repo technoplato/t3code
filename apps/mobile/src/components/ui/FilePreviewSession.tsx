@@ -96,6 +96,23 @@ async function refreshAssetUrlForPreview(
   return url ? { url } : null;
 }
 
+function remoteActionsResource(item: FilePreviewItem): {
+  readonly environmentId: Extract<
+    MediaActionsSource,
+    { readonly resource: unknown }
+  >["environmentId"];
+  readonly resource: Extract<MediaActionsSource, { readonly resource: unknown }>["resource"];
+} | null {
+  const actions = item.actionsSource;
+  if (!actions || !("resource" in actions)) return null;
+  return { environmentId: actions.environmentId, resource: actions.resource };
+}
+
+function extractUrlFragment(uri: string): string {
+  const hashIndex = uri.indexOf("#");
+  return hashIndex === -1 ? "" : uri.slice(hashIndex);
+}
+
 async function resolvePreviewUri(
   rawItem: FilePreviewItem,
   signal: AbortSignal,
@@ -106,6 +123,37 @@ async function resolvePreviewUri(
   if (signal.aborted || item === null) return null;
 
   if ("uri" in item) {
+    // Files-tab "Open PDF" passes both an initial signed `uri` and `actionsSource.resource`;
+    // on forceRefresh (Retry), re-mint a fresh signed URL and revision from `actionsSource`.
+    const remote = options?.forceRefresh ? remoteActionsResource(item) : null;
+    if (remote) {
+      const refreshed = await refreshAssetUrlForPreview(
+        remote.environmentId,
+        remote.resource,
+        signal,
+      )
+        .then((value) => {
+          if (!value) throw translatableError(msg("Reconnect to this environment and try again."));
+          return value;
+        })
+        .catch((error: unknown) => {
+          throw new PreviewResolutionError({
+            cause: error,
+            fallbackMessage: remotePreviewFailureMessage(error, m),
+          });
+        });
+      const cacheKey =
+        pdfAssetCacheKey(
+          remote.environmentId,
+          remote.resource,
+          refreshed.fileRevision ?? item.fileRevision,
+        ) ?? item.cacheKey;
+      return {
+        uri: refreshed.url + extractUrlFragment(item.uri),
+        ...(cacheKey ? { cacheKey } : {}),
+        item,
+      };
+    }
     return {
       uri: item.uri,
       cacheKey: item.cacheKey ?? pdfExternalUrlCacheKey(item.uri),
@@ -362,7 +410,11 @@ function ResolvedFilePreview(
   const uri = uris[selectedIndex];
   const retryResolution = () => {
     const selectedItem = items[selectedIndex];
-    if (!selectedItem || "uri" in selectedItem) {
+    const canRefreshUriItem =
+      selectedItem !== undefined &&
+      "uri" in selectedItem &&
+      remoteActionsResource(selectedItem) !== null;
+    if (!selectedItem || ("uri" in selectedItem && !canRefreshUriItem)) {
       setResolutionError(null);
       return;
     }

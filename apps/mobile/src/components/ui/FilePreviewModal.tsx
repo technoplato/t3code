@@ -298,7 +298,10 @@ function NativePdfPreview(props: {
           onRequestClose();
           return;
         }
-        setDownloadError(nativeViewerErrorMessage(error, readMessages()));
+        setDownloadError(
+          nativeViewerErrorMessage(error, readMessages()) ||
+            readMessages()(msg("The PDF could not be loaded. Check the connection and try again.")),
+        );
       });
 
     return () => {
@@ -363,7 +366,6 @@ function NativePdfPreview(props: {
     releaseOwnedDownload();
     if (source.resolutionPhase === "error" || (remoteActions && source.onRetryResolution)) {
       source.onRetryResolution?.();
-      return;
     }
     setDownloadAttempt((value) => value + 1);
   };

@@ -56,7 +56,7 @@ vi.mock("../../lib/localAttachmentPreview", () => ({ loadLocalAttachmentPreview:
 vi.mock("../../lib/attachmentDownload", () => ({
   downloadAndShareAttachment: harness.share,
   downloadAttachmentForPreview: harness.download,
-  nativeViewerErrorMessage: () => "",
+  nativeViewerErrorMessage: () => "The file could not be opened.",
   shareLocalAttachment: vi.fn(),
 }));
 vi.mock("../../lib/previewPresentation", () => ({ usePreviewPresentation: () => {} }));
@@ -533,6 +533,74 @@ it("passes the exact active downloadId to cancelFileDownload when Cancel is tapp
     expect(harness.nativeControls.cancelFileDownload).toHaveBeenCalledWith(activeDownloadId);
     expect(onRequestClose).toHaveBeenCalledOnce();
   } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("re-mints fresh URL and downloads on Retry for Files-tab PDF items with both uri and actionsSource.resource", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  harness.refreshAssetUrlWithMetadata.mockReset();
+  harness.refreshAssetUrlWithMetadata.mockResolvedValueOnce({
+    url: "https://fresh.test/files-tab-manual.pdf?token=2",
+    fileRevision: "rev-fresh-files-2",
+  });
+  harness.nativeControls.downloadFile.mockReset();
+  harness.nativeControls.presentFile.mockReset().mockResolvedValue(undefined);
+  harness.nativeControls.isPdfCached.mockReturnValue(false);
+  harness.nativeControls.downloadFile
+    .mockRejectedValueOnce(new Error("Expired token"))
+    .mockResolvedValueOnce({
+      localUri: "file:///caches/t3-pdf-cache/abc/manual.pdf",
+      cacheDirUri: "file:///caches/t3-pdf-cache/",
+      cached: true,
+      cacheKey: 't3-pdf:file:["environment","","/repo/manual.pdf","rev-fresh-files-2"]',
+    });
+
+  const resource = {
+    _tag: "workspace-file",
+    threadId: ThreadId.make("thread"),
+    path: "/repo/manual.pdf",
+  } as const;
+  const pdf: FilePreviewItem = {
+    kind: "pdf",
+    name: "manual.pdf",
+    uri: "https://expired.test/manual.pdf?token=1#page=3",
+    cacheKey: 't3-pdf:file:["environment","","/repo/manual.pdf","rev-old-1"]',
+    actionsSource: {
+      name: "manual.pdf",
+      mimeType: "application/pdf",
+      environmentId,
+      resource,
+    },
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const onRequestClose = vi.fn();
+  try {
+    await act(async () => {
+      root.render(<IosFilePreviewModal source={pdf} onRequestClose={onRequestClose} />);
+    });
+
+    expect(harness.nativeControls.downloadFile).toHaveBeenCalledTimes(1);
+    expect(harness.nativeControls.downloadFile.mock.calls[0]?.[0]).toBe(
+      "https://expired.test/manual.pdf?token=1#page=3",
+    );
+
+    const retry = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Try again",
+    )!;
+    expect(retry).toBeDefined();
+    await act(async () => retry.click());
+
+    expect(harness.refreshAssetUrlWithMetadata).toHaveBeenCalledOnce();
+    expect(harness.nativeControls.downloadFile).toHaveBeenCalledTimes(2);
+    expect(harness.nativeControls.downloadFile.mock.calls[1]?.[0]).toBe(
+      "https://fresh.test/files-tab-manual.pdf?token=2#page=3",
+    );
+    expect(harness.nativeControls.downloadFile.mock.calls[1]?.[4]).toContain("rev-fresh-files-2");
+  } finally {
+    harness.refreshAssetUrlWithMetadata.mockReset();
     await act(async () => root.unmount());
   }
 });

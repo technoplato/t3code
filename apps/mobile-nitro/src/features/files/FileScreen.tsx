@@ -75,7 +75,7 @@ import { FittedImage, urlMenuItems } from "./FilePreviews.tsx";
 import { HtmlFilePreview } from "./HtmlFilePreview.tsx";
 import { ThreadFilesInspectorPane } from "./FilesScreen.tsx";
 import { PdfFilePreview } from "./PdfFilePreview.tsx";
-import { consumePendingFileLookup } from "./pendingFileLookup.ts";
+import { clearPendingFileLookup, getPendingFileLookup } from "./pendingFileLookup.ts";
 import {
   buildSourceCommentLines,
   sourceLineRowId,
@@ -157,22 +157,7 @@ export function ThreadFileScreen() {
     ? parent
     : [projectName, parent].filter(Boolean).join(" · ");
   const [resolvedLookupId, setResolvedLookupId] = useState<string | null>(null);
-  const [consumedLookup, setConsumedLookup] = useState<{
-    readonly id: string;
-    readonly promise: Promise<string | null>;
-  } | null>(() => {
-    if (!params.lookupId) return null;
-    const promise = consumePendingFileLookup(params.lookupId);
-    return promise ? { id: params.lookupId, promise } : null;
-  });
-  if (params.lookupId && consumedLookup?.id !== params.lookupId) {
-    const promise = consumePendingFileLookup(params.lookupId);
-    if (promise) {
-      setConsumedLookup({ id: params.lookupId, promise });
-    }
-  }
-  const pendingLookup =
-    params.lookupId && consumedLookup?.id === params.lookupId ? consumedLookup.promise : null;
+  const pendingLookup = params.lookupId ? getPendingFileLookup(params.lookupId) : null;
   const lookupPending =
     params.lookupId !== undefined && pendingLookup !== null && resolvedLookupId !== params.lookupId;
   useEffect(() => {
@@ -181,6 +166,7 @@ export function ThreadFileScreen() {
     let active = true;
     void pendingLookup.then((found) => {
       if (!active) return;
+      clearPendingFileLookup(id);
       setResolvedLookupId(id);
       if (found !== null) {
         const nextPath = projectPanelPath(found);
