@@ -4,10 +4,14 @@ import {
   countThreadHistoryFilterMatches,
   EMPTY_THREAD_HISTORY_FILTERS,
   filterThreadHistoryItems,
+  isExcludedFromThreadHistoryShell,
   matchesThreadHistoryFilter,
+  resolveThreadHistoryRows,
+  shellOpensToThreadVisits,
   toggleThreadHistoryFilter,
   type ThreadHistoryFilterSubject,
 } from "./threadNavigationHistory.ts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 
 interface SampleRow extends ThreadHistoryFilterSubject {
   readonly id: string;
@@ -130,5 +134,65 @@ describe("thread history multi-filter", () => {
       working: 0,
       snoozed: 1,
     });
+  });
+});
+
+describe("thread history shell exclusion", () => {
+  const env = EnvironmentId.make("env-1");
+  const proj = ProjectId.make("proj-1");
+  const makeShell = (
+    id: string,
+    lineage?: {
+      readonly relationshipToParent: "fork" | "subagent" | null;
+      readonly sideChat?: boolean;
+      readonly workflowStep?: boolean;
+    },
+  ) => ({
+    environmentId: env,
+    id: ThreadId.make(id),
+    projectId: proj,
+    title: id,
+    archivedAt: null,
+    deletedAt: null,
+    lineage,
+    opens: { openedAt: 1_000, score: 1, picks: [] },
+  });
+
+  it("excludes subagents, side chats, workflow steps, and unvisited threads from history", () => {
+    const listed = makeShell("thread-listed", { relationshipToParent: null });
+    const fork = makeShell("thread-fork", { relationshipToParent: "fork" });
+    const subagent = makeShell("thread-sub", { relationshipToParent: "subagent" });
+    const sideChat = makeShell("thread-side", { relationshipToParent: null, sideChat: true });
+    const workflow = makeShell("thread-wf", { relationshipToParent: null, workflowStep: true });
+    const delegatedById = makeShell("thread:delegated-task:123", { relationshipToParent: null });
+    const unvisited = { ...makeShell("thread-unvisited", { relationshipToParent: null }), opens: null };
+
+    expect(isExcludedFromThreadHistoryShell(listed)).toBe(false);
+    expect(isExcludedFromThreadHistoryShell(fork)).toBe(false);
+    expect(isExcludedFromThreadHistoryShell(subagent)).toBe(true);
+    expect(isExcludedFromThreadHistoryShell(sideChat)).toBe(true);
+    expect(isExcludedFromThreadHistoryShell(workflow)).toBe(true);
+    expect(isExcludedFromThreadHistoryShell(delegatedById)).toBe(true);
+
+    const allShells = [listed, fork, subagent, sideChat, workflow, delegatedById, unvisited];
+    expect(shellOpensToThreadVisits(allShells).map((entry) => entry.threadId)).toEqual([
+      "thread-listed",
+      "thread-fork",
+    ]);
+
+    const rows = resolveThreadHistoryRows({
+      history: [listed, fork, subagent, sideChat, workflow, delegatedById].map((shell, idx) => ({
+        environmentId: env,
+        threadId: shell.id,
+        projectId: proj,
+        title: shell.title,
+        visitedAt: 500 - idx,
+      })),
+      shells: allShells,
+      hiddenThreadKeys: new Set(),
+      hidingAnywhere: false,
+      currentThread: null,
+    });
+    expect(rows.map((row) => row.threadId)).toEqual(["thread-listed", "thread-fork"]);
   });
 });

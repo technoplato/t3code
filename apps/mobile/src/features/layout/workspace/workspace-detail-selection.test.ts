@@ -26,6 +26,7 @@ const options = {
   routeNames: [
     "Home",
     "Thread",
+    "ThreadHistory",
     "ThreadFiles",
     "PullRequest",
     "PullRequestReviewers",
@@ -41,6 +42,7 @@ type RouterAction = Parameters<typeof base.getStateForAction>[1];
 
 const threadA = { name: "Thread", params: { environmentId: "env", threadId: "a" } } as const;
 const threadB = { name: "Thread", params: { environmentId: "env", threadId: "b" } } as const;
+const threadC = { name: "Thread", params: { environmentId: "env", threadId: "c" } } as const;
 const pullRequest = {
   name: "PullRequest",
   params: { environmentId: "env", projectId: "p", repository: "o/r", number: 1, host: "h" },
@@ -78,6 +80,21 @@ describe("selectWorkspaceDetail", () => {
     expect(page(second)).toEqual({ names: ["Home", "Thread"], index: 1 });
     expect(second.routes[1]?.key).toBe(first.routes[1]?.key);
     expect(second.routes[1]?.params).toEqual(threadB.params);
+  });
+
+  it("keeps stack depth flat across repeated ThreadHistory modal hops without stacking Thread cards", () => {
+    const first = select(home(), threadA);
+    const historyFromA = push(first, "ThreadHistory");
+    const second = select(historyFromA, threadB);
+    expect(page(second)).toEqual({ names: ["Home", "Thread"], index: 1 });
+    expect(second.routes[1]?.key).toBe(first.routes[1]?.key);
+    expect(second.routes[1]?.params).toEqual(threadB.params);
+
+    const historyFromB = push(second, "ThreadHistory");
+    const third = select(historyFromB, threadC);
+    expect(page(third)).toEqual({ names: ["Home", "Thread"], index: 1 });
+    expect(third.routes[1]?.key).toBe(first.routes[1]?.key);
+    expect(third.routes[1]?.params).toEqual(threadC.params);
   });
 
   it.each([

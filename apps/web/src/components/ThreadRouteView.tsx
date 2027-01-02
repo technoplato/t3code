@@ -23,6 +23,7 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { isElectron } from "../env";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useThreadPopout } from "../threadPopoutStore";
+import { isExcludedFromThreadHistoryShell } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { removeThreadVisit, useRecordThreadVisit } from "../threadNavigationHistory";
 import { removeThreadScrollPosition } from "../threadScrollPositions";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
@@ -281,11 +282,12 @@ export function ThreadRouteView({
   }
 
   // The detail stands in for a thread the shell leaves out; both carry its title and project.
-  // Subagent threads are inspected in the context of their parent and should not enter History.
+  // Subagent, side-chat, and workflow-step threads are inspected in their parent's context and should not enter History.
   const visitedThread = serverThreadShell ?? unlistedThread;
-  const isSubagentThread = visitedThread?.lineage.relationshipToParent === "subagent";
+  const isExcludedFromHistory =
+    visitedThread !== null && isExcludedFromThreadHistoryShell(visitedThread);
   useRecordThreadVisit(
-    serverThreadRef !== null && visitedThread !== null && !isSubagentThread
+    serverThreadRef !== null && visitedThread !== null && !isExcludedFromHistory
       ? {
           environmentId: serverThreadRef.environmentId,
           threadId: serverThreadRef.threadId,

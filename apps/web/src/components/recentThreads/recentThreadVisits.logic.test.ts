@@ -1,30 +1,52 @@
 import { assert, describe, it } from "vite-plus/test";
 
-import { RECENT_THREAD_LIMIT, recentThreadList } from "./recentThreadVisits.logic";
-
-const candidates = (count: number) =>
-  Array.from({ length: count }, (_, index) => ({ key: `f${index}`, recentUse: index }));
+import { recentThreadList } from "./recentThreadVisits.logic";
 
 describe("recentThreadList", () => {
-  it("leaves out visited threads that are no longer visible", () => {
-    const list = recentThreadList(["c", "b", "a"], new Set(["a", "c", "f0", "f1"]), candidates(2));
-    assert.deepEqual(list.keys, ["c", "a", "f1", "f0"]);
+  it("never pads with unvisited threads and filters out non-openable keys", () => {
+    const list = recentThreadList({
+      windowVisits: [
+        { key: "c", visitedAt: 300 },
+        { key: "b", visitedAt: 200 },
+        { key: "a", visitedAt: 100 },
+      ],
+      syncedVisits: [],
+      openableKeys: new Set(["a", "c", "unvisited-1", "unvisited-2"]),
+      currentKey: "c",
+    });
+    assert.deepEqual(list.keys, ["c", "a"]);
     assert.strictEqual(list.ownCount, 2);
   });
 
-  it("fills to the limit by recentUse without duplicating visits", () => {
-    const fill = [{ key: "a", recentUse: 1000 }, ...candidates(12)];
-    const visible = new Set(["a", "b", ...fill.map((candidate) => candidate.key)]);
-    const list = recentThreadList(["b", "a"], visible, fill);
-    assert.strictEqual(list.keys.length, RECENT_THREAD_LIMIT);
-    assert.deepEqual(list.keys.slice(2), ["f11", "f10", "f9", "f8", "f7", "f6", "f5", "f4"]);
+  it("merges synced visits with window visits by recency while pinning the current thread first", () => {
+    const list = recentThreadList({
+      windowVisits: [
+        { key: "c", visitedAt: 150 },
+        { key: "a", visitedAt: 100 },
+      ],
+      syncedVisits: [
+        { key: "from-phone", visitedAt: 250 },
+        { key: "c", visitedAt: 140 },
+        { key: "subagent-excluded", visitedAt: 500 },
+      ],
+      openableKeys: new Set(["a", "c", "from-phone", "unvisited"]),
+      currentKey: "c",
+    });
+    assert.deepEqual(list.keys, ["c", "from-phone", "a"]);
+    assert.strictEqual(list.ownCount, 3);
   });
 
-  it("never cuts visits and adds no fill past the limit", () => {
-    const visits = Array.from({ length: 11 }, (_, index) => `v${index}`);
-    const visible = new Set([...visits, "f0"]);
-    const list = recentThreadList(visits, visible, candidates(1));
-    assert.deepEqual(list.keys, visits);
-    assert.strictEqual(list.ownCount, 11);
+  it("returns the most recently visited thread first when the current route is not an openable thread", () => {
+    const list = recentThreadList({
+      windowVisits: [{ key: "a", visitedAt: 100 }],
+      syncedVisits: [
+        { key: "b", visitedAt: 200 },
+        { key: "a", visitedAt: 90 },
+      ],
+      openableKeys: new Set(["a", "b"]),
+      currentKey: "subagent-not-openable",
+    });
+    assert.deepEqual(list.keys, ["b", "a"]);
+    assert.strictEqual(list.ownCount, 2);
   });
 });

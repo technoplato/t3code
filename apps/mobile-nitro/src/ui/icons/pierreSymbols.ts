@@ -257,6 +257,7 @@ export const pierreSymbolIcons: Record<string, ImageLoader> = {
   "circle.fill": pierre_circle_fill,
   "circle.inset.filled": pierre_issue,
   clock: pierre_circle_clock,
+  "clock.arrow.circlepath": pierre_circle_clock,
   cloud: pierre_cloud,
   command: pierre_keyboard,
   cpu: pierre_cpu,

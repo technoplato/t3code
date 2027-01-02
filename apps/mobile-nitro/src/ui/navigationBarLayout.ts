@@ -26,7 +26,12 @@ export interface NitroHeaderMenu {
   readonly items: ReadonlyArray<NitroHeaderMenuItem>;
 }
 
-const HIGH_PRIORITY_ACTION_IDS = new Set(["back-to-agents", "maximize", "host-pressure"]);
+const HIGH_PRIORITY_ACTION_IDS = new Set([
+  "history",
+  "back-to-agents",
+  "maximize",
+  "host-pressure",
+]);
 
 function toNativeMenuItem(item: NitroHeaderMenuItem, id = item.id): NavigationMenuItem {
   return {
@@ -98,6 +103,9 @@ export function planNitroNavigationBarTrailing(input: {
     minTitleWidth: metrics.minTitleWidth,
     minPinnedTitleWidth: metrics.minPinnedTitleWidth,
     trailingSlotWidth: metrics.trailingSlotWidth,
+    ...(input.os === "ios"
+      ? { pinnedTrailingSlotWidth: IOS_HEADER_SLOT_METRICS.pinnedTrailingSlotWidth }
+      : {}),
     reservedTrailingCount: input.reservedTrailingCount,
     hasTitle: input.hasTitle,
     forceOverflowAll: input.forceOverflowAll,

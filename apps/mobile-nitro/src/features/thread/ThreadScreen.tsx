@@ -85,6 +85,7 @@ import {
   type ThreadTraversalState,
 } from "@t3tools/client-runtime/state/thread-traversal";
 import { THREAD_SCROLL_SYNC_DEBOUNCE_MS } from "@t3tools/client-runtime/state/thread-scroll-position";
+import { isExcludedFromThreadHistoryShell } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
 import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
@@ -166,6 +167,7 @@ import {
   readMergedNitroThreadScrollPosition,
   recordNitroThreadScrollPosition,
 } from "../../state/threadScrollPositions.ts";
+import { useRecordNitroThreadVisit } from "../../state/threadNavigationHistory.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { vcsEnvironment } from "../../state/vcs.ts";
 import { notifyClipboardWriteStart, subscribeClipboardWriteStart } from "../../platform/native.ts";
@@ -719,6 +721,17 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
     visitedThreadRef.current = true;
     void visitThread(threadRef);
   }, [shellReadyForVisit, threadRef]);
+
+  const historyVisit =
+    shell !== null && !isExcludedFromThreadHistoryShell(shell)
+      ? {
+          environmentId: shell.environmentId,
+          threadId: shell.id,
+          projectId: shell.projectId,
+          title: shell.title,
+        }
+      : null;
+  useRecordNitroThreadVisit(historyVisit, isViewingThread && inspectorPreview === undefined);
 
   const sendsInFlight = useAtomValue(threadSendsInFlightAtom(scopedThreadKey(threadRef)));
   const [lastSendsInFlight, setLastSendsInFlight] = useState(sendsInFlight);
@@ -1661,6 +1674,15 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
 
   // apps/mobile shows these beside its floating working control; here they are header buttons.
   const headerActions = [
+    ...(inspectorPreview === undefined
+      ? [
+          {
+            id: "history",
+            title: m(msg({ context: "button that lists recently opened threads" })`History`),
+            systemImage: "clock.arrow.circlepath",
+          },
+        ]
+      : []),
     ...(inspectorPreview?.onBackToAgents === undefined
       ? []
       : [
@@ -2034,7 +2056,9 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
                 actions: {
                   items: headerActions,
                   onSelect: (id) => {
-                    if (id === "back-to-agents") {
+                    if (id === "history") {
+                      navigation.push("ThreadHistory", { environmentId, threadId });
+                    } else if (id === "back-to-agents") {
                       inspectorPreview?.onBackToAgents?.();
                     } else if (id === "maximize") {
                       inspectorPreview?.onMaximize();

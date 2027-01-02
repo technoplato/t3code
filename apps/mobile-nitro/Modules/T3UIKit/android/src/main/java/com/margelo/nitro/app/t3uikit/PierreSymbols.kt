@@ -75,6 +75,7 @@ internal val PIERRE_SYMBOLS: Map<String, String> = mapOf(
   "circle.fill" to "ic_pierre_circle_fill",
   "circle.inset.filled" to "ic_pierre_issue",
   "clock" to "ic_pierre_circle_clock",
+  "clock.arrow.circlepath" to "ic_pierre_circle_clock",
   "cloud" to "ic_pierre_cloud",
   "command" to "ic_pierre_keyboard",
   "cpu" to "ic_pierre_cpu",

@@ -420,6 +420,21 @@ export function openAppLink(link: AppLink): void {
     case "chats":
       container.navigate("Tabs", { screen: hasTab("Chats") ? "Chats" : "SettingsTab" });
       return;
+    case "history": {
+      const targetTab: keyof TabRoutes = hasTab("Chats") ? "Chats" : "SettingsTab";
+      const current = appAtomRegistry.get(activeNavigationRouteAtom);
+      pushInTab(
+        targetTab,
+        [
+          {
+            name: "ThreadHistory",
+            ...(current.threadRef === null ? {} : { params: current.threadRef }),
+          },
+        ],
+        (route) => route.name === "ThreadHistory",
+      );
+      return;
+    }
     case "wrapped":
       if (hasTab("UsageTab")) {
         openTabDetail("UsageTab", "Wrapped");

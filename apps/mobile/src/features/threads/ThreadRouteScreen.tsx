@@ -172,6 +172,7 @@ import {
 import { ThreadHeader } from "./ThreadHeader";
 import { useThreadHeaderTitleMenu } from "./useThreadHeaderTitleMenu";
 import { useThreadHistoryAction, useThreadHistoryMenu } from "./useThreadHistoryMenu";
+import { isExcludedFromThreadHistoryShell } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { useRecordMobileThreadVisit } from "../../state/thread-navigation-history";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
 import {
@@ -1688,9 +1689,10 @@ function ThreadRouteContent(
     />
   ) : null;
   const isFocused = useIsFocused();
-  const isSubagentThread = selectedThread?.lineage.relationshipToParent === "subagent";
+  const isExcludedFromHistory =
+    selectedThread !== null && isExcludedFromThreadHistoryShell(selectedThread);
   useRecordMobileThreadVisit(
-    selectedThread === null || isSubagentThread
+    selectedThread === null || isExcludedFromHistory
       ? null
       : {
           environmentId: selectedThread.environmentId,

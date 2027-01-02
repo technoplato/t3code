@@ -10,6 +10,7 @@ import type { ServerSettingsPage, SettingsRoutes } from "../routes.ts";
  */
 export type AppLink =
   | { readonly kind: "chats" }
+  | { readonly kind: "history" }
   | { readonly kind: "usage" }
   | { readonly kind: "wrapped" }
   | { readonly kind: "workflows" }
@@ -278,7 +279,7 @@ export function parseAppLink(href: string): AppLink | null {
       return { kind: "chats" };
     case "history":
     case "recents":
-      return segments.length === 1 ? { kind: "chats" } : null;
+      return segments.length === 1 ? { kind: "history" } : null;
     case "new": {
       if (segments.length !== 1 && !(segments.length === 2 && segments[1] === "project")) {
         return null;

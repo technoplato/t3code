@@ -821,6 +821,7 @@ private constructor(
     "plus" -> "ic_t3_plus"
     "checkmark" -> "ic_t3_check"
     "arrow.clockwise" -> "ic_t3_refresh"
+    "clock.arrow.circlepath" -> "ic_pierre_circle_clock"
     "folder" -> "ic_t3_folder"
     "person.2" -> "ic_t3_users"
     "globe" -> "ic_t3_globe"

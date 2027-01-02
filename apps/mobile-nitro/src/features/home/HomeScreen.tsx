@@ -1885,6 +1885,22 @@ function ChatsContent() {
           onActiveChange: setSearchOpen,
           field: searchField,
         }}
+        {...(selectionMode
+          ? {}
+          : {
+              actions: {
+                items: [
+                  {
+                    id: "history",
+                    title: m(msg({ context: "button that lists recently opened threads" })`History`),
+                    systemImage: "clock.arrow.circlepath",
+                  },
+                ],
+                onSelect: (id) => {
+                  if (id === "history") stackNavigation.push("ThreadHistory");
+                },
+              },
+            })}
         {...(headerFilterGroups.length > 0 ? { filters: filterMenu(headerFilterGroups) } : {})}
         {...(Platform.OS === "android" && hasVisibleThreads && !selectionMode
           ? {

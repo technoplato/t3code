@@ -1,6 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import {
-  StackActions,
   useNavigation,
   useNavigationState,
   type StaticScreenProps,
@@ -11,6 +10,7 @@ import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
   countThreadHistoryFilterMatches,
   filterThreadHistoryItems,
+  isExcludedFromThreadHistoryShell,
   type ThreadHistoryFilterKey,
   type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
@@ -21,7 +21,6 @@ import * as Haptics from "expo-haptics";
 import { msg, part, plural, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import {
-  Platform,
   Pressable,
   ScrollView,
   TextInput,
@@ -45,10 +44,7 @@ import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { workspaceRoutesOf } from "../layout/workspace-overlay-routes";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
-import {
-  startOpeningDetail,
-  useSelectWorkspaceDetail,
-} from "../layout/workspace/useSelectWorkspaceDetail";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { recordMobileThreadVisit } from "../../state/thread-navigation-history";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import {
@@ -1208,7 +1204,7 @@ export function ThreadHistorySheet({
     }
     const key = threadKey(ref);
     const selectedShell = shellsByKey.get(key);
-    if (selectedShell && selectedShell.lineage.relationshipToParent !== "subagent") {
+    if (selectedShell && !isExcludedFromThreadHistoryShell(selectedShell)) {
       recordMobileThreadVisit(
         {
           environmentId: selectedShell.environmentId,
@@ -1232,19 +1228,12 @@ export function ThreadHistorySheet({
         );
       }
     }
-    const targetParams = {
-      environmentId: String(ref.environmentId),
-      threadId: String(ref.threadId),
-    };
-    // Stack directly over the active thread on iOS so Back / swipe-back returns to the first chat.
-    if (currentThread !== null && Platform.OS === "ios") {
-      startOpeningDetail({ name: "Thread", params: targetParams });
-      navigation.dispatch(StackActions.replace("Thread", targetParams));
-      return;
-    }
     selectDetail({
       name: "Thread",
-      params: targetParams,
+      params: {
+        environmentId: String(ref.environmentId),
+        threadId: String(ref.threadId),
+      },
     });
   };
 

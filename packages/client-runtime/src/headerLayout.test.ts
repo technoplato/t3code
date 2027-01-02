@@ -213,6 +213,7 @@ describe("resolveHeaderTrailingSlots / partitionHeaderTrailingItems", () => {
         minTitleWidth: IOS_HEADER_SLOT_METRICS.minTitleWidth,
         minPinnedTitleWidth: IOS_HEADER_SLOT_METRICS.minPinnedTitleWidth,
         trailingSlotWidth: IOS_HEADER_SLOT_METRICS.trailingSlotWidth,
+        pinnedTrailingSlotWidth: IOS_HEADER_SLOT_METRICS.pinnedTrailingSlotWidth,
         reservedTrailingCount: 0,
         hasTitle: true,
         forceOverflowAll: false,
@@ -220,6 +221,28 @@ describe("resolveHeaderTrailingSlots / partitionHeaderTrailingItems", () => {
 
       expect(partitioned.visibleActions.map((item) => item.id)).toEqual(["history"]);
       expect(partitioned.visibleMenus).toEqual([]);
+      expect(partitioned.showOverflowButton).toBe(true);
+    }
+  });
+
+  it("keeps pinned History directly visible with 2 leading buttons (threadBelow / split) at 390–440pt", () => {
+    for (const barWidth of [390, 402, 410, 440]) {
+      const partitioned = partitionHeaderTrailingItems({
+        actions: sampleActions,
+        menus: sampleMenus,
+        barWidth,
+        chromeOverheadWidth: IOS_HEADER_SLOT_METRICS.chromeOverheadWidth,
+        leadingWidth: 2 * IOS_HEADER_SLOT_METRICS.leadingSlotWidth,
+        minTitleWidth: IOS_HEADER_SLOT_METRICS.minTitleWidth,
+        minPinnedTitleWidth: IOS_HEADER_SLOT_METRICS.minPinnedTitleWidth,
+        trailingSlotWidth: IOS_HEADER_SLOT_METRICS.trailingSlotWidth,
+        pinnedTrailingSlotWidth: IOS_HEADER_SLOT_METRICS.pinnedTrailingSlotWidth,
+        reservedTrailingCount: 0,
+        hasTitle: true,
+        forceOverflowAll: false,
+      });
+
+      expect(partitioned.visibleActions.map((item) => item.id)).toEqual(["history"]);
       expect(partitioned.showOverflowButton).toBe(true);
     }
   });

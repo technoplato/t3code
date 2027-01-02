@@ -29,12 +29,17 @@ import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { environmentSummaries } from "~/state/presentation";
 import { environmentProjects } from "~/state/projects";
-import { primaryServerKeybindingsAtom } from "~/state/server";
+import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "~/state/server";
 import { environmentThreadShells } from "~/state/threads";
 import { act, fakeTimers, render } from "../../../test/render";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
 import { RecentThreadSwitcher } from "./RecentThreadSwitcher";
-import { readThreadVisits } from "./recentThreadVisitsStore";
+import { readThreadVisits, resetThreadVisitsForTests } from "./recentThreadVisitsStore";
+import {
+  THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
+  ThreadNavigationHistory,
+} from "../../threadNavigationHistory";
+import { removeLocalStorageItem, setLocalStorageItem } from "../../hooks/useLocalStorage";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 const PROJECT_ID = ProjectId.make("project-render");
@@ -63,7 +68,18 @@ const PROJECT = scopeProject(ENVIRONMENT_ID, {
   updatedAt: "2026-03-17T19:12:28.000Z",
 });
 
-function threadShell(name: string) {
+function threadShell(
+  name: string,
+  overrides?: {
+    readonly relationshipToParent?: "fork" | "subagent" | null;
+    readonly sideChat?: boolean;
+    readonly opens?: {
+      readonly openedAt: number;
+      readonly score: number;
+      readonly picks: ReadonlyArray<number>;
+    } | null;
+  },
+) {
   const id = ThreadId.make(name);
   return scopeThreadShell(ENVIRONMENT_ID, {
     id,
@@ -76,7 +92,12 @@ function threadShell(name: string) {
     branch: "main",
     worktreePath: null,
     activeProviderThreadId: null,
-    lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+    lineage: {
+      rootThreadId: id,
+      parentThreadId: overrides?.relationshipToParent === "subagent" ? ThreadId.make("thread-a") : null,
+      relationshipToParent: overrides?.relationshipToParent ?? null,
+      ...(overrides?.sideChat === true ? { sideChat: true } : {}),
+    },
     forkedFrom: null,
     createdBy: "user",
     creationSource: "web",
@@ -96,13 +117,16 @@ function threadShell(name: string) {
     settledAt: null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(overrides?.opens !== undefined ? { opens: overrides.opens } : {}),
   });
 }
 
 const threadA = threadShell("thread-a");
 const threadB = threadShell("thread-b");
 const threadC = threadShell("thread-c");
-const ALL_THREADS = [threadA, threadB, threadC] as const;
+const threadUnvisited = threadShell("thread-unvisited");
+const threadSubagent = threadShell("thread-subagent", { relationshipToParent: "subagent" });
+const ALL_THREADS = [threadA, threadB, threadC, threadUnvisited, threadSubagent] as const;
 
 const pathOf = (thread: { readonly id: string }) => `/${ENVIRONMENT_ID}/${thread.id}`;
 const threadKeyOf = (thread: { readonly id: ThreadId }) =>
@@ -176,7 +200,7 @@ function createTestRouter(onStash: () => void) {
   });
 }
 
-function createTestRegistry() {
+function createTestRegistry(threads: ReadonlyArray<ReturnType<typeof threadShell>> = ALL_THREADS) {
   const atoms: Array<Atom.Atom<unknown>> = [];
   const seed = <A,>(atom: Atom.Atom<A>, value: A) => {
     atoms.push(atom);
@@ -185,9 +209,12 @@ function createTestRegistry() {
   const registry = AtomRegistry.make({
     initialValues: [
       seed(primaryServerKeybindingsAtom, TEST_KEYBINDINGS),
-      seed(environmentThreadShells.visibleThreadShellsAtom, ALL_THREADS),
-      seed(environmentThreadShells.liveNavigationThreadShellsAtom, ALL_THREADS),
-      ...ALL_THREADS.map((thread) =>
+      seed(environmentServerConfigsAtom, new Map()),
+      seed(environmentThreadShells.visibleThreadShellsAtom, threads),
+      seed(environmentThreadShells.liveNavigationThreadShellsAtom, threads),
+      seed(environmentThreadShells.hiddenThreadKeysAtom, new Set<string>()),
+      seed(environmentThreadShells.anyEnvironmentHidingAtom, false),
+      ...threads.map((thread) =>
         seed(
           environmentThreadShells.quietThreadShellAtom(
             scopeThreadRef(thread.environmentId, thread.id),
@@ -212,6 +239,8 @@ function createTestRegistry() {
 
 /** Visits A, B and C in turn, then focuses C's composer. */
 async function renderAfterVisitingThreeThreads() {
+  resetThreadVisitsForTests();
+  removeLocalStorageItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY);
   const onStash = vi.fn();
   const registry = createTestRegistry();
   const router = createTestRouter(onStash);
@@ -401,4 +430,78 @@ it("taps back to an unsent draft with text", async () => {
   act(() => drafts.setPrompt(draftId, ""));
   await userEvent.keyboard("{Control>}{Tab}{/Control}");
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(pathOf(threadC)));
+});
+
+it("excludes unvisited and subagent threads and includes synced cross-device history", async () => {
+  resetThreadVisitsForTests();
+  removeLocalStorageItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY);
+  // Seed a synced visit from another device (threadB) while threadUnvisited and threadSubagent exist.
+  setLocalStorageItem(
+    THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
+    [
+      {
+        environmentId: ENVIRONMENT_ID,
+        threadId: threadB.id,
+        projectId: PROJECT_ID,
+        title: threadB.title,
+        visitedAt: Date.parse("2026-03-17T19:10:00.000Z"),
+      },
+      {
+        environmentId: ENVIRONMENT_ID,
+        threadId: threadSubagent.id,
+        projectId: PROJECT_ID,
+        title: threadSubagent.title,
+        visitedAt: Date.parse("2026-03-17T19:12:00.000Z"),
+      },
+    ],
+    ThreadNavigationHistory,
+  );
+
+  const onStash = vi.fn();
+  const registry = createTestRegistry();
+  const router = createTestRouter(onStash);
+  await router.load();
+  await using _cleanup = {
+    async [Symbol.asyncDispose]() {
+      removeLocalStorageItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY);
+      resetThreadVisitsForTests();
+      registry.dispose();
+    },
+  };
+  await using _screen = await render(
+    <RegistryContext value={registry}>
+      <RouterProvider router={router} />
+    </RegistryContext>,
+    {
+      // Test provides its own router with thread and /settings redirect routes.
+      router: false,
+    },
+  );
+  await expect.element(page.getByText(`Answer 0 for ${threadA.id}.`)).toBeVisible();
+
+  // Visiting a subagent in main view must not add it to recent switcher history.
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: threadSubagent.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${threadSubagent.id}.`)).toBeVisible();
+
+  // Return to threadA and open the switcher list: only threadA and synced threadB appear.
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: threadA.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${threadA.id}.`)).toBeVisible();
+
+  await userEvent.keyboard("{Control>}{Tab}{Tab}");
+  await expect.element(recentThreads()).toBeVisible();
+  const options = recentThreads().getByRole("option");
+  await expect.element(options).toHaveLength(2);
+  await expect.element(options.nth(0)).toHaveAccessibleName(/Thread thread-a/);
+  await expect.element(options.nth(1)).toHaveAccessibleName(/Thread thread-b/);
+  await userEvent.keyboard("{Escape}{/Control}");
 });

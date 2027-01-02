@@ -155,8 +155,8 @@ describe("parseAppLink", () => {
       kind: "settings",
       screen: { name: "ScheduledTaskNew", environmentId: "env-2" },
     });
-    expect(parseAppLink("/history")).toEqual({ kind: "chats" });
-    expect(parseAppLink("/recents")).toEqual({ kind: "chats" });
+    expect(parseAppLink("/history")).toEqual({ kind: "history" });
+    expect(parseAppLink("/recents")).toEqual({ kind: "history" });
     expect(parseAppLink("/settings/usage?tab=limits")).toEqual({ kind: "usage" });
     expect(parseAppLink("/settings/unread-notifications")).toEqual({
       kind: "settings",

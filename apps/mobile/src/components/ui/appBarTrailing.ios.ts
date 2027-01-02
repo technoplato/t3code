@@ -68,6 +68,7 @@ export function resolveIosAppBarTrailing(input: {
     minTitleWidth: IOS_HEADER_SLOT_METRICS.minTitleWidth,
     minPinnedTitleWidth: IOS_HEADER_SLOT_METRICS.minPinnedTitleWidth,
     trailingSlotWidth: IOS_HEADER_SLOT_METRICS.trailingSlotWidth,
+    pinnedTrailingSlotWidth: IOS_HEADER_SLOT_METRICS.pinnedTrailingSlotWidth,
     reservedTrailingCount: input.reservedTrailingCount,
     hasTitle: input.hasTitle,
     forceOverflowAll: input.forceOverflowAll,

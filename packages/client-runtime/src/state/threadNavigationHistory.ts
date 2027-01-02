@@ -24,16 +24,26 @@ function isSameThread(left: ScopedThreadRef, right: ScopedThreadRef): boolean {
   return left.environmentId === right.environmentId && left.threadId === right.threadId;
 }
 
-function isSubagentThreadId(threadId: string): boolean {
+export function isSubagentThreadId(threadId: string): boolean {
   return threadId.startsWith("thread:subagent:") || threadId.startsWith("thread:delegated-task:");
 }
 
-function isSubagentThreadShell(
+export function isExcludedFromThreadHistoryShell(
   shell: Pick<EnvironmentThreadShell, "id"> & {
-    readonly lineage?: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> | undefined;
+    readonly lineage?:
+      | (Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> & {
+          readonly sideChat?: boolean | undefined;
+          readonly workflowStep?: boolean | undefined;
+        })
+      | undefined;
   },
 ): boolean {
-  return shell.lineage?.relationshipToParent === "subagent" || isSubagentThreadId(shell.id);
+  return (
+    shell.lineage?.relationshipToParent === "subagent" ||
+    shell.lineage?.sideChat === true ||
+    shell.lineage?.workflowStep === true ||
+    isSubagentThreadId(shell.id)
+  );
 }
 
 /** Moves the thread to the top, most recent first. */
@@ -101,7 +111,10 @@ export function shellOpensToThreadVisits(
       "environmentId" | "id" | "projectId" | "title" | "archivedAt" | "deletedAt" | "opens"
     > & {
       readonly lineage?:
-        | Pick<EnvironmentThreadShell["lineage"], "relationshipToParent">
+        | (Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> & {
+            readonly sideChat?: boolean | undefined;
+            readonly workflowStep?: boolean | undefined;
+          })
         | undefined;
     }
   >,
@@ -109,7 +122,7 @@ export function shellOpensToThreadVisits(
   const visits: ThreadVisit[] = [];
   for (const shell of shells) {
     if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
-    if (isSubagentThreadShell(shell)) continue;
+    if (isExcludedFromThreadHistoryShell(shell)) continue;
     const openedAt = shell.opens?.openedAt;
     if (typeof openedAt !== "number" || !Number.isFinite(openedAt) || openedAt <= 0) continue;
     visits.push({
@@ -138,7 +151,12 @@ export type ThreadHistoryRowShell = Pick<
       "opens" | "createdAt" | "latestUserAuthoredMessageAt" | "latestUserMessageAt"
     >
   > & {
-    readonly lineage?: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> | undefined;
+    readonly lineage?:
+      | (Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> & {
+          readonly sideChat?: boolean | undefined;
+          readonly workflowStep?: boolean | undefined;
+        })
+      | undefined;
   };
 
 export type ThreadHistoryRow<TShell extends ThreadHistoryRowShell = ThreadHistoryRowShell> =
@@ -198,7 +216,7 @@ export function resolveThreadHistoryRows<
       continue;
     }
     if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
-    if (isSubagentThreadShell(shell)) continue;
+    if (isExcludedFromThreadHistoryShell(shell)) continue;
     rows.push({
       ...entry,
       projectId: shell.projectId,
@@ -217,7 +235,7 @@ export function resolveThreadHistoryRows<
         shell !== undefined &&
         shell.deletedAt === null &&
         shell.archivedAt === null &&
-        !isSubagentThreadShell(shell)
+        !isExcludedFromThreadHistoryShell(shell)
       ) {
         rows.push({
           environmentId: shell.environmentId,

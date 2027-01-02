@@ -18,6 +18,8 @@ import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import {
   LimitAccountsView,
   SidebarProjectGroupingMode,
+  ThreadNavigationHistory,
+  ThreadNavigationHistoryEntry,
   ThreadScrollPositionEntry,
   ThreadScrollPositions,
   ToolCallVisibility,
@@ -330,6 +332,8 @@ const Preferences = Schema.Struct({
   usageLimitAccountsUpdatedAt: Schema.Number,
   /** Cross-device remembered scroll positions per thread (LWW by `updatedAt`). */
   threadScrollPositions: ThreadScrollPositions,
+  /** Cross-device recently visited threads, most recent first. */
+  threadNavigationHistory: ThreadNavigationHistory,
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -397,6 +401,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   usageLimitAccounts: null,
   usageLimitAccountsUpdatedAt: 0,
   threadScrollPositions: [],
+  threadNavigationHistory: [],
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -694,6 +699,10 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Array.isArray(record.threadScrollPositions) && record.threadScrollPositions.length > 0
         ? record.threadScrollPositions.filter(cachedSchemaIs(ThreadScrollPositionEntry))
         : DEFAULT_PREFERENCES.threadScrollPositions,
+    threadNavigationHistory:
+      Array.isArray(record.threadNavigationHistory) && record.threadNavigationHistory.length > 0
+        ? record.threadNavigationHistory.filter(cachedSchemaIs(ThreadNavigationHistoryEntry))
+        : DEFAULT_PREFERENCES.threadNavigationHistory,
   };
 }
 
