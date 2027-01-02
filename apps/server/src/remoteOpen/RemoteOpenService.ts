@@ -823,7 +823,7 @@ const make = Effect.gen(function* () {
 
   // Snapshot and write are one step, so a slower older snapshot never lands on a newer file.
   const syncDictationExport = Effect.fn("RemoteOpenService.syncDictationExport")(function* (
-    forceWrite = false,
+    forceWrite: boolean = false,
   ) {
     const snapshot = yield* computeDictationSnapshot();
     const fingerprint = activeDictationContentFingerprint(snapshot);

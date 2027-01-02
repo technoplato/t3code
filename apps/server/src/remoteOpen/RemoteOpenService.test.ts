@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Uses temp directories to test installed-devices manifest loading.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch-in-effect -- Uses temp directories and calls a real server as a local script does.
 import * as NodeFS from "node:fs";
 import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
@@ -19,6 +19,7 @@ import {
 import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts/environment";
 import type { InstalledDeviceRecord } from "@t3tools/contracts/remoteOpen";
 import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterEach, describe, expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -30,7 +31,6 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
-import * as Schedule from "effect/Schedule";
 import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -648,6 +648,16 @@ const freePort = Effect.callback<number>((resume) => {
   });
 });
 
+const fileCreated = (directory: string, fileName: string) =>
+  Effect.callback<void>((resume) => {
+    const watcher = NodeFS.watch(directory, (_event, changed) => {
+      if (changed !== fileName) return;
+      watcher.close();
+      resume(Effect.void);
+    });
+    return Effect.sync(() => watcher.close());
+  });
+
 describe("dictation status through a real server", () => {
   it.live("a voice report over /ws reaches the HTTP status and active-dictation.json", () =>
     Effect.gen(function* () {
@@ -655,11 +665,12 @@ describe("dictation status through a real server", () => {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-dictation-e2e-" });
       const stateDir = NodePath.join(baseDir, "userdata");
+      yield* fs.makeDirectory(stateDir);
       const port = yield* freePort;
       const origin = `http://127.0.0.1:${port}`;
       const options = {
         env: {
-          PATH: process.env.PATH,
+          PATH: (yield* HostProcess.Environment).PATH,
           HOME: baseDir,
           OTEL_SDK_DISABLED: "true",
           T3CODE_DEV_SEED: "0",
@@ -668,6 +679,9 @@ describe("dictation status through a real server", () => {
         stdin: "ignore",
       } as const;
       const bin = NodePath.join(import.meta.dirname, "../bin.ts");
+      const ready = yield* fileCreated(stateDir, "server-runtime.json").pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      );
       const server = yield* spawner.spawn(
         ChildProcess.make(
           process.execPath,
@@ -686,9 +700,7 @@ describe("dictation status through a real server", () => {
         ),
       );
       // The server records its runtime state once it answers requests.
-      yield* fs.exists(NodePath.join(stateDir, "server-runtime.json")).pipe(
-        Effect.filterOrFail((recorded) => recorded),
-        Effect.retry({ schedule: Schedule.spaced("100 millis"), times: 900 }),
+      yield* Fiber.join(ready).pipe(
         Effect.raceFirst(
           Effect.flatMap(server.exitCode, (code) =>
             Effect.die(new Error(`server exited with ${code} before it was ready`)),

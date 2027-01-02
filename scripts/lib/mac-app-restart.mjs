@@ -1770,13 +1770,10 @@ function shellQuote(value) {
 }
 
 /**
- * Build a POSIX shell script run via `ssh <host> sh -s` that receives a `ditto -c -k --keepParent`
- * archive of `<productName>.app` on stdin, stages + strips quarantine + verifies code signature +
- * atomically swaps `/Applications/<productName>.app`, and gracefully restarts it if running.
- *
- * `phase` splits that at the last moment the running app is untouched, for a caller that has to
- * look again once the transfer is over: `stage` reads the archive, `swap` installs what it left
- * under `stageToken`, and `discard` deletes it.
+ * Build a POSIX shell script that installs a `ditto -c -k --keepParent` archive of
+ * `<productName>.app` from stdin and gracefully restarts the app if it runs. A caller that must
+ * look again after the transfer runs it in phases: `stage` reads and verifies the archive without
+ * touching the installed app, then `swap` installs it or `discard` deletes it.
  */
 export function buildRemoteMacInstallAndRestartScript({
   productName,
