@@ -88,7 +88,7 @@ const MessageRowPayloadSchema = Schema.Struct({
   notification: Schema.optional(Schema.Unknown),
 });
 
-function isWakeOnlyMessage(payload: Schema.Schema.Type<typeof MessageRowPayloadSchema>): boolean {
+function isWakeOnlyMessage(payload: typeof MessageRowPayloadSchema.Type): boolean {
   return (
     (payload.delegatedCompletion !== undefined && payload.delegatedCompletion !== null) ||
     (payload.notification !== undefined && payload.notification !== null)
