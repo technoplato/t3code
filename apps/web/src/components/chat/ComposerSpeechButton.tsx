@@ -267,9 +267,9 @@ export function ComposerDictationLevel(props: {
   live: boolean;
   /**
    * `row` fills an empty draft; `pill` is the capsule's meter that floats above the editor.
-   * `compact` shares the controls row.
+   * `compact` shares the controls row; `dock` fills the morphed primary dictation waveform bar.
    */
-  size?: "row" | "pill" | "compact";
+  size?: "row" | "pill" | "compact" | "dock";
 }) {
   const { session } = useRetainedVoiceInputSession(useVoiceTranscriptionDestination());
   const { target } = useVoiceInputSessionSnapshot(session);
@@ -286,8 +286,10 @@ export function ComposerDictationLevel(props: {
           ? cn(VOICE_LEVEL_PILL_METER, "mx-0.5 w-48")
           : props.size === "compact"
             ? "h-5 min-w-6 flex-1"
-            : "h-8 w-full",
-        !props.live && "opacity-50",
+            : props.size === "dock"
+              ? "h-7 w-full sm:h-10"
+              : "h-8 w-full",
+        !props.live && "opacity-45",
       )}
     />
   );

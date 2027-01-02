@@ -220,8 +220,15 @@ export function ComposerSurface(props: {
   readonly style: ViewStyle;
   readonly animateLayout?: boolean;
   readonly tone?: "warning";
+  /**
+   * Hides the pill visually while keeping its children mounted (e.g. under a morphed dictation
+   * waveform). Never fades an ancestor of Expo `GlassView` to `opacity: 0`, which can permanently
+   * disable iOS Liquid Glass; instead toggles `glassEffectStyle` to `"none"` and fades inner content.
+   */
+  readonly hidden?: boolean;
 }) {
   const colors = useUniwindTheme();
+  const isHidden = props.hidden === true;
   const targetBorderRadius =
     typeof props.style.borderRadius === "number" ? props.style.borderRadius : 0;
   const shouldAnimate = props.animateLayout !== false && Platform.OS !== "android";
@@ -233,10 +240,19 @@ export function ComposerSurface(props: {
         })
       : targetBorderRadius,
   );
+  const contentOpacity = useDerivedValue(() =>
+    withTiming(isHidden ? 0 : 1, {
+      duration: 160,
+      reduceMotion: ReduceMotion.System,
+    }),
+  );
   const borderCurve = props.style.borderCurve;
   const animatedShapeStyle = useAnimatedStyle(() => ({
     borderRadius: animatedBorderRadius.value,
     ...(borderCurve ? { borderCurve } : {}),
+  }));
+  const animatedContentStyle = useAnimatedStyle(() => ({
+    opacity: contentOpacity.value,
   }));
   const layoutTransition = shouldAnimate ? COMPOSER_LAYOUT_TRANSITION : undefined;
 
@@ -244,7 +260,9 @@ export function ComposerSurface(props: {
   return (
     <Animated.View
       className={
-        Platform.OS === "android" ? undefined : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
+        Platform.OS === "android" || isHidden
+          ? undefined
+          : "shadow-[0_6px_28px] shadow-adaptive-black-a15-a35"
       }
       layout={layoutTransition}
       style={[
@@ -256,9 +274,9 @@ export function ComposerSurface(props: {
     >
       <AnimatedGlassSurface
         chrome="none"
-        fallbackColor={colors["--color-composer-surface"]}
-        fallbackClassName="border border-composer-border"
-        glassEffectStyle="regular"
+        fallbackColor={isHidden ? "transparent" : colors["--color-composer-surface"]}
+        fallbackClassName={isHidden ? undefined : "border border-composer-border"}
+        glassEffectStyle={isHidden ? "none" : "regular"}
         pointerEvents="none"
         tintColor="transparent"
         layout={layoutTransition}
@@ -270,7 +288,7 @@ export function ComposerSurface(props: {
         collapsable={false}
         className={props.tone === "warning" ? "bg-warning" : undefined}
         layout={layoutTransition}
-        style={[props.style, animatedShapeStyle]}
+        style={[props.style, animatedShapeStyle, animatedContentStyle]}
       >
         {props.children}
       </Animated.View>

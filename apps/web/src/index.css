@@ -3154,11 +3154,17 @@ code {
   --composer-orb-size: max(2.25rem, calc(2.75rem * var(--composer-scale)));
 }
 
-[data-chat-composer-mobile-orb="true"] button {
+[data-chat-composer-mobile-orb="true"] button:not([data-chat-dictation-orb-trigger="true"]) {
   width: var(--composer-orb-size);
   height: var(--composer-orb-size);
 }
 
-[data-chat-composer-mobile-orb="true"] button svg {
+[data-chat-composer-mobile-orb="true"] button:not([data-chat-dictation-orb-trigger="true"]) svg {
   scale: max(0.82, var(--composer-scale));
+}
+
+/* Keep the oversized companion dictation button generous even under compact viewport scaling. */
+[data-composer-scaled="true"] [data-chat-dictation-dock-trigger="true"] {
+  min-width: 60px;
+  min-height: 60px;
 }

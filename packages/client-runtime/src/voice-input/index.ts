@@ -1,4 +1,18 @@
 export {
+  formatDictationElapsed,
+  resolveDictationDockMode,
+  resolveMobileDictationDockMetrics,
+  type DictationDockActivePhase,
+  type DictationDockInput,
+  type DictationDockMode,
+  type DictationDockPhase,
+  type DictationDockTriggerEmphasis,
+  type DictationDockWaveformPlacement,
+  type MobileDictationDockMetrics,
+  type MobileDictationDockMetricsInput,
+  type MobileDictationDockPosture,
+} from "./dictationMorph.ts";
+export {
   VoiceInputController,
   resolveVoiceInputState,
   MICROPHONE_PERMISSION_ERROR,

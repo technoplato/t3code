@@ -41,7 +41,11 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Keyboard, Platform, Pressable, useWindowDimensions, View } from "react-native";
+import { Keyboard, Linking, Platform, Pressable, useWindowDimensions, View } from "react-native";
+import {
+  resolveDictationDockMode,
+  resolveMobileDictationDockMetrics,
+} from "@t3tools/client-runtime/voice-input";
 import {
   resolveMobileFullscreenComposerHeight,
   shouldHideMobileComposerUntilNeeded,
@@ -159,11 +163,9 @@ import { watchShownPage } from "./threadForkNavigation";
 import { useComposerCommandMenu } from "./use-composer-command-menu";
 import type { ComposerEnvironmentCandidate } from "@t3tools/client-runtime/composerThreadItems";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
-import {
-  ComposerDictationButton,
-  ComposerDictationError,
-  ComposerDictationLevelPill,
-} from "../voice-input/ComposerDictationControl";
+import { ComposerDictationError } from "../voice-input/ComposerDictationControl";
+import { DictationMorphDock, DictationOrbTrigger } from "../voice-input/DictationMorphDock";
+import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { rawAudioChoiceAtom } from "../voice-input/VoiceInputProvider";
 import { useVoiceInputController } from "../voice-input/useVoiceInputController";
@@ -177,7 +179,7 @@ import {
   type NavigationWithFinishTransitioning,
 } from "./use-thread-settings-sheet-presentation";
 
-export const COMPOSER_COLLAPSED_CHROME = 60;
+export const COMPOSER_COLLAPSED_CHROME = 68;
 export const THREAD_COMPOSER_BOTTOM_GUTTER = COMPOSER_BOTTOM_GUTTER;
 
 const NO_MACHINES: ReadonlyArray<ComposerEnvironmentCandidate> = [];
@@ -328,13 +330,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const { themeVariables: materialTheme } = useAppearancePreferences();
   const composerPanel = materialTheme["--color-composer-panel"];
   const navigation = useNavigation();
-  const foregroundColor = useUniwindTheme()["--color-foreground"];
-  const { height: windowHeight } = useWindowDimensions();
+  const uniwindTheme = useUniwindTheme();
+  const foregroundColor = uniwindTheme["--color-foreground"];
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const composerMetrics = useComposerTextMetrics();
   const bodyText = { fontSize: composerMetrics.fontSize, lineHeight: composerMetrics.lineHeight };
   const fallbackInputRef = useRef<ComposerEditorHandle>(null);
   const inputRef = props.editorRef ?? fallbackInputRef;
-  const pendingOrbActionRef = useRef<"focus" | "dictate" | null>(null);
+  const pendingOrbFocusRef = useRef(false);
   const { rowRef, rowHeight } = props;
   const acceptedSuggestionRef = useRef<string | null>(null);
   const [isFocused, setIsFocused] = useState(false);
@@ -735,6 +738,63 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const toolbarBottomReserve = hasEditingAttachments
     ? attachmentStripHeight + COMPACT_COMPOSER_ATTACHMENT_BOTTOM
     : COMPACT_COMPOSER_EXPANDED_BOTTOM;
+  const hasDraftForDictation =
+    hasContent ||
+    hasEditingAttachments ||
+    queuedEdit !== null ||
+    (voiceInput.isBusy && voiceInput.draftHadText);
+  const dictationPosture = IS_RUNNING_ON_VISION ? "vision" : usesLargeControls ? "pad" : "phone";
+  const contextImports = useAtomValue(composerContextImportsAtom);
+  const sendBlockedReason =
+    (queuedEdit?.saving === true ? gt`Saving…` : null) ??
+    props.sendBlockedReason ??
+    (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
+    attachmentBlockReason;
+  // Dictation adds the content and lifts its own lock before the queued send runs.
+  const canSendAfterDictation =
+    (props.canOperateThread || props.connectionState !== "connected") &&
+    !contextImports[composerDraftKey] &&
+    props.interactionLocked !== true &&
+    queuedEdit?.saving !== true &&
+    sendBlockedReason === null &&
+    !modelUnavailable;
+  const canSend = canSendAfterDictation && hasContent && !isSubmissionLocked;
+  const canTapSend = isRecordingDictation
+    ? canSendAfterDictation && pendingNativeImageCount === 0 && !voiceInput.sendPending
+    : canSend;
+  const dictationDockMode = resolveDictationDockMode({
+    phase: voiceInput.state.phase,
+    errorCode: voiceInput.state.errorCode,
+    errorAction: voiceInput.state.errorAction,
+    isAvailable: voiceInput.isDestinationAvailable,
+    busyElsewhere: voiceInput.busyElsewhere,
+    disabled: composerLocked,
+    hasDraftText: hasDraftForDictation,
+    isFullscreen,
+    rawAudio: acceptsAudio && rawAudioEnabled === true,
+    sendPending: voiceInput.sendPending,
+    canSendAfterDictation: canSendAfterDictation && pendingNativeImageCount === 0,
+    supportsSkipPostProcessing: true,
+  });
+  const dictationMetrics = resolveMobileDictationDockMetrics({
+    posture: dictationPosture,
+    emphasis:
+      dictationDockMode.kind === "trigger"
+        ? dictationDockMode.emphasis
+        : hasDraftForDictation
+          ? "compact-beside-draft"
+          : "oversized-primary",
+    usesLargeControls,
+  });
+  const isMorphedWaveform = dictationDockMode.kind === "morphed-waveform";
+  const isReplacingComposer =
+    isMorphedWaveform && dictationDockMode.placement === "replace-composer";
+  const isDockedBelowDraft =
+    isMorphedWaveform && dictationDockMode.placement === "dock-with-visible-draft";
+  const fullscreenDictationReserve =
+    isFullscreen && dictationDockMode.kind !== "hidden"
+      ? (isMorphedWaveform ? dictationMetrics.morphedHeight : dictationMetrics.triggerHeight) + 8
+      : 0;
   const fullscreenEditorHeight = isFullscreen
     ? Math.max(
         1,
@@ -746,6 +806,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           chromeHeight:
             toolbarBottomReserve +
             surfacePaddingVertical * 2 +
+            fullscreenDictationReserve +
             (attachmentBlockReason !== null ? 28 : 0) +
             (modelUnavailable ? 44 : 0),
           minHeight: 96,
@@ -780,24 +841,25 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     () => compactEditor.rowHeight.get(),
     (height) => rowHeight?.set(height),
   );
-  const contextImports = useAtomValue(composerContextImportsAtom);
-  const sendBlockedReason =
-    (queuedEdit?.saving === true ? gt`Saving…` : null) ??
-    props.sendBlockedReason ??
-    (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
-    attachmentBlockReason;
-  // Dictation adds the content and lifts its own lock before the queued send runs.
-  const canSendAfterDictation =
-    (props.canOperateThread || props.connectionState !== "connected") &&
-    !contextImports[composerDraftKey] &&
-    props.interactionLocked !== true &&
-    queuedEdit?.saving !== true &&
-    sendBlockedReason === null &&
-    !modelUnavailable;
-  const canSend = canSendAfterDictation && hasContent && !isSubmissionLocked;
-  const canTapSend = isRecordingDictation
-    ? canSendAfterDictation && pendingNativeImageCount === 0 && !voiceInput.sendPending
-    : canSend;
+  const [dockRowWidth, setDockRowWidth] = useState(0);
+  const composerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? dictationMetrics.triggerWidth + dictationMetrics.gap
+      : 0;
+  const effectiveRowWidth = dockRowWidth > 0 ? dockRowWidth : Math.max(0, windowWidth - 24);
+  const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
+  const isTightInlineComposer =
+    !isFullscreen && availableComposerWidth > 0 && availableComposerWidth < 310;
+  const openVoiceSettings = () => {
+    if (voiceInput.state.errorAction === "settings") {
+      voiceInput.cancel();
+      void Linking.openSettings();
+      return;
+    }
+    const openVoice = () => navigation.navigate("SettingsVoice");
+    if (closeInspectorSheet) closeInspectorSheet(openVoice);
+    else openVoice();
+  };
 
   // A pending sheet presentation or focus restore has no composer left to act on.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disposes the pending settings sheet presentation and focus restore on unmount
@@ -1098,66 +1160,53 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     isFullscreen,
   });
 
-  const runPendingOrbAction = useEffectEvent(() => {
-    const action = pendingOrbActionRef.current;
-    if (action === null) return;
-    pendingOrbActionRef.current = null;
-    if (action === "focus") {
-      requestAnimationFrame(() => inputRef.current?.focus());
-    } else {
-      void startVoiceInput();
-    }
+  const runPendingOrbFocus = useEffectEvent(() => {
+    if (!pendingOrbFocusRef.current) return;
+    pendingOrbFocusRef.current = false;
+    requestAnimationFrame(() => inputRef.current?.focus());
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the newly mounted editor or begins dictation immediately after summoning from the large-text orb
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the newly mounted editor immediately after summoning from the large-text orb
   useEffect(() => {
-    if (!isHiddenAsOrb) runPendingOrbAction();
+    if (!isHiddenAsOrb) runPendingOrbFocus();
   }, [isHiddenAsOrb]);
 
-  const summonComposerFromOrb = (action: "focus" | "dictate") => {
-    pendingOrbActionRef.current = action;
+  const summonComposerFromOrb = () => {
+    pendingOrbFocusRef.current = true;
     props.onSummonedChange?.(true);
   };
-  const summonComposerForFocus = useEffectEvent(() => summonComposerFromOrb("focus"));
+  const summonComposerForFocus = useEffectEvent(() => summonComposerFromOrb());
   const dismissSummonedComposer = useEffectEvent(() => {
     void KeyboardController.dismiss({ animated: true });
     props.onSummonedChange?.(false);
   });
 
-  const orbSwipeUpGesture = useMemo(
-    () =>
-      // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
-      Gesture.Pan()
-        .enabled(isHiddenAsOrb && !isEditorLocked)
-        .activeOffsetY(-14)
-        .failOffsetY(10)
-        .failOffsetX([-16, 16])
-        .runOnJS(true)
-        .onStart(() => {
-          summonComposerForFocus();
-        }),
-    [isHiddenAsOrb, isEditorLocked],
-  );
+  // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
+  const orbSwipeUpGesture = Gesture.Pan()
+    .enabled(isHiddenAsOrb && !isEditorLocked)
+    .activeOffsetY(-14)
+    .failOffsetY(10)
+    .failOffsetX([-16, 16])
+    .runOnJS(true)
+    .onStart(() => {
+      summonComposerForFocus();
+    });
 
   const composerSwipeDownEnabled =
     !isFullscreen &&
     (isFocused || (composerMetrics.isLargeTextScale && props.summoned === true)) &&
     !showDictationLevel &&
     (Platform.OS === "ios" ? !compactEditor.editorProps.scrollEnabled : !compactEditor.isExpanded);
-  const composerDismissGesture = useMemo(
-    () =>
-      // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
-      Gesture.Pan()
-        .enabled(composerSwipeDownEnabled)
-        .activeOffsetY(20)
-        .failOffsetY(-10)
-        .failOffsetX([-16, 16])
-        .runOnJS(true)
-        .onStart(() => {
-          dismissSummonedComposer();
-        }),
-    [composerSwipeDownEnabled],
-  );
+  // oxlint-disable-next-line react/capitalized-calls -- Gesture.Pan is a gesture factory, not a React component.
+  const composerDismissGesture = Gesture.Pan()
+    .enabled(composerSwipeDownEnabled)
+    .activeOffsetY(20)
+    .failOffsetY(-10)
+    .failOffsetX([-16, 16])
+    .runOnJS(true)
+    .onStart(() => {
+      dismissSummonedComposer();
+    });
 
   const toggleFullscreenFromButton = () => {
     if (!props.onFullscreenChange) return;
@@ -1168,7 +1217,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     }
     props.onFullscreenChange(next);
     if (next && isHiddenAsOrb) {
-      pendingOrbActionRef.current = "focus";
+      pendingOrbFocusRef.current = true;
     } else {
       requestAnimationFrame(() => inputRef.current?.focus());
     }
@@ -1206,8 +1255,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       >
         <View
           pointerEvents="box-none"
-          className="w-full self-center items-end"
-          style={{ maxWidth: props.contentMaxWidth }}
+          className="w-full self-center flex-row items-center justify-end"
+          style={{ maxWidth: props.contentMaxWidth, gap: dictationMetrics.gap }}
         >
           <GestureDetector gesture={orbSwipeUpGesture}>
             <View collapsable={false}>
@@ -1239,18 +1288,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                       disabled={!props.canOperateThread || resumingQueue}
                       onPress={() => void handleResumeQueue()}
                     />
-                  ) : voiceInput.isAvailable ? (
-                    <ComposerDictationButton
-                      size="regular"
-                      state={voiceInput.state}
-                      statusLabel={voicePresentation.statusLabel}
-                      rawAudio={acceptsAudio && rawAudioEnabled === true}
-                      isAvailable={voiceInput.isAvailable}
-                      disabled={isSubmissionLocked}
-                      onStart={() => summonComposerFromOrb("dictate")}
-                      onStop={voiceInput.stop}
-                      onCancel={voiceInput.cancel}
-                    />
                   ) : null}
                   <ComposerActionButton
                     size="regular"
@@ -1258,12 +1295,21 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                     icon="square.and.pencil"
                     variant="primary"
                     disabled={isEditorLocked}
-                    onPress={() => summonComposerFromOrb("focus")}
+                    onPress={summonComposerFromOrb}
                   />
                 </View>
               </ComposerSurface>
             </View>
           </GestureDetector>
+          {dictationDockMode.kind === "trigger" ? (
+            <DictationOrbTrigger
+              mode={dictationDockMode}
+              metrics={dictationMetrics}
+              fallbackSurfaceColor={uniwindTheme["--color-composer-surface"]}
+              rawAudio={acceptsAudio && rawAudioEnabled === true}
+              onStart={startVoiceInput}
+            />
+          ) : null}
         </View>
       </Animated.View>
     );
@@ -1324,16 +1370,10 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
         style={{ maxWidth: props.contentMaxWidth }}
       >
         {isFullscreen ? null : props.draftControls}
-        {!isFullscreen && (showsCommandMenu || showDictationLevel) ? (
-          <ComposerPopoverAnchor passthrough={!showsCommandMenu}>
-            <Animated.View
-              className="gap-2"
-              style={showsCommandMenu ? props.commandMenuStyle : undefined}
-            >
+        {!isFullscreen && showsCommandMenu ? (
+          <ComposerPopoverAnchor passthrough={false}>
+            <Animated.View className="gap-2" style={props.commandMenuStyle}>
               {commandPopoverNode}
-              {showDictationLevel ? (
-                <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
-              ) : null}
             </Animated.View>
           </ComposerPopoverAnchor>
         ) : null}
@@ -1373,376 +1413,430 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
           />
         ) : null}
 
-        <GestureDetector gesture={composerDismissGesture}>
-          <View collapsable={false}>
-            <ComposerSurface
-              animateLayout={false}
-              style={{
-                borderRadius: usesLargeControls ? 31 : 27,
-                borderCurve: "circular",
-                overflow: "hidden",
-                paddingVertical: surfacePaddingVertical,
-              }}
-            >
-              {showsCommandMenu ? dictationError : null}
-              {attachmentBlockReason !== null ? (
-                <View className="flex-row items-center gap-1.5 px-4 py-1.5">
-                  <SymbolView
-                    name="exclamationmark.triangle"
-                    size={13}
-                    tintColorClassName="accent-warning-foreground"
-                    type="monochrome"
-                  />
-                  <Text
-                    accessibilityRole="alert"
-                    className="min-w-0 flex-1 text-xs text-warning-foreground"
-                  >
-                    {attachmentBlockReason}
-                  </Text>
-                </View>
-              ) : null}
-              <View onLayout={compactEditor.onRowLayout}>
-                {showFullscreenToggle && (compactEditor.isExpanded || isFullscreen) ? (
-                  <View
-                    pointerEvents="box-none"
-                    style={{ position: "absolute", top: 2, right: 2, zIndex: 25 }}
-                  >
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        isFullscreen
-                          ? gt`Exit full-screen composer`
-                          : gt`Expand composer to full screen`
-                      }
-                      accessibilityState={{ selected: isFullscreen }}
-                      onPress={toggleFullscreenFromButton}
-                      className="size-[44px] items-center justify-center rounded-full active:opacity-70"
-                    >
-                      <HoverEffect shape="circle" effect="highlight" />
+        <View
+          className="relative"
+          onLayout={(event) => {
+            const nextWidth = event.nativeEvent.layout.width;
+            if (nextWidth > 0 && Math.abs(nextWidth - dockRowWidth) >= 0.5) {
+              setDockRowWidth(nextWidth);
+            }
+          }}
+          style={{
+            minHeight:
+              dictationDockMode.kind === "trigger"
+                ? dictationMetrics.triggerHeight
+                : isReplacingComposer
+                  ? dictationMetrics.morphedHeight
+                  : undefined,
+            justifyContent: "flex-end",
+          }}
+        >
+          <View
+            pointerEvents={isReplacingComposer ? "none" : "auto"}
+            accessibilityElementsHidden={isReplacingComposer}
+            importantForAccessibility={isReplacingComposer ? "no-hide-descendants" : "auto"}
+            style={{
+              marginRight: composerReserveRight,
+              marginBottom: isDockedBelowDraft
+                ? dictationMetrics.morphedHeight + 8
+                : fullscreenDictationReserve,
+            }}
+          >
+            <GestureDetector gesture={composerDismissGesture}>
+              <View collapsable={false}>
+                <ComposerSurface
+                  animateLayout={false}
+                  hidden={isReplacingComposer}
+                  style={{
+                    borderRadius: usesLargeControls ? 31 : 27,
+                    borderCurve: "circular",
+                    overflow: "hidden",
+                    paddingVertical: surfacePaddingVertical,
+                  }}
+                >
+                  {showsCommandMenu ? dictationError : null}
+                  {attachmentBlockReason !== null ? (
+                    <View className="flex-row items-center gap-1.5 px-4 py-1.5">
                       <SymbolView
-                        name={
-                          isFullscreen
-                            ? "arrow.down.right.and.arrow.up.left"
-                            : "arrow.up.left.and.arrow.down.right"
-                        }
-                        size={15}
-                        tintColorClassName="accent-icon-muted"
+                        name="exclamationmark.triangle"
+                        size={13}
+                        tintColorClassName="accent-warning-foreground"
                         type="monochrome"
                       />
-                    </Pressable>
-                  </View>
-                ) : null}
-                {isFullscreen &&
-                ((commandPopoverNode && fullscreenPopoverMaxHeight >= 40) || showDictationLevel) ? (
-                  <View
-                    pointerEvents="box-none"
-                    style={{
-                      position: "absolute",
-                      left: 10,
-                      right: 10,
-                      bottom: toolbarBottomReserve + 6,
-                      maxHeight: fullscreenPopoverMaxHeight,
-                      zIndex: 15,
-                    }}
-                    className="gap-2"
-                  >
-                    {fullscreenPopoverMaxHeight >= 40 ? commandPopoverNode : null}
-                    {showDictationLevel ? (
-                      <ComposerDictationLevelPill audioLevels={voiceInput.audioLevels} />
-                    ) : null}
-                  </View>
-                ) : null}
-                <View className="flex-row items-end">
-                  <ComposerAttachmentButton
-                    size={usesLargeControls ? "large" : "regular"}
-                    disabled={isEditorLocked}
-                    supportsFiles={
-                      props.serverConfig?.environment.capabilities.fileAttachments !== undefined
-                    }
-                    maxVideoBytes={uploadLimit.maxFileAttachmentBytes ?? undefined}
-                    indirectUploadRoute={uploadLimit.indirectRoute}
-                    onPickMedia={props.onPickDraftMedia}
-                    onPickFiles={props.onPickDraftFiles}
-                    {...(canAddSecret
-                      ? {
-                          onAddSecret: () =>
-                            openAddSecret(captureComposerDraftInsertion(composerDraftKey)),
-                        }
-                      : {})}
-                  />
-                  {addingSecret ? (
-                    <ComposerAddSecretSheet
-                      environmentId={props.environmentId}
-                      threadId={props.selectedThread.id}
-                      takenNames={addingSecret.takenNames}
-                      onAdded={insertSecretReference}
-                      onClose={() => setAddingSecret(null)}
-                    />
-                  ) : null}
-                  <Animated.View
-                    ref={rowRef}
-                    className="min-w-0 flex-1"
-                    onLayout={compactEditor.onEditorLayout}
-                    style={[
-                      {
-                        minWidth:
-                          compactEditor.isExpanded ||
-                          stripAttachments.length > 0 ||
-                          compactControl !== null
-                            ? 0
-                            : INLINE_EDITOR_MIN_WIDTH,
-                      },
-                      compactEditor.containerStyle,
-                      compactEditor.isExpanded ? { flex: 0, width: 0 } : undefined,
-                    ]}
-                  ></Animated.View>
-                  {/* TalkBack orders siblings by position; outside this row the editor reads after Send. */}
-                  <Animated.View style={compactEditor.editorStyle}>
-                    <ComposerEditor
-                      hidden={props.hidden}
-                      draftKey={composerDraftKey}
-                      environmentId={props.environmentId}
-                      onOpenMention={(path) => {
-                        Keyboard.dismiss();
-                        if (props.isDraft) {
-                          navigation.navigate("NewTaskFile", {
-                            environmentId: String(props.environmentId),
-                            cwd: props.projectCwd ?? undefined,
-                            path: fileRoutePathSegments(path),
-                          });
-                        } else {
-                          navigation.navigate("ThreadFile", {
-                            environmentId: String(props.environmentId),
-                            threadId: String(props.selectedThread.id),
-                            path: fileRoutePathSegments(path),
-                          });
-                        }
-                      }}
-                      onOpenAttachment={openDraftDocument}
-                      chipsInert={!isExpanded}
-                      onInertChipPress={() => inputRef.current?.focus()}
-                      ref={inputRef}
-                      multiline
-                      value={draftMessage}
-                      // The save uses a draft snapshot; further typing would be discarded on success.
-                      readOnly={isEditorLocked}
-                      onContextPasteStart={nativePasteSubmit.beginContextPaste}
-                      acceptPendingContextPaste={voiceInput.sendPending && !composerLocked}
-                      skills={composerMenu.skills}
-                      selection={composerMenu.selection}
-                      dictationEdit={voiceInput.dictationEdit}
-                      onChangeText={(text) => {
-                        perfProbe?.key();
-                        // Native readOnly blocks new input. Events already accepted before a queued send still belong to this draft.
-                        if (composerLocked || !ownsActiveDraft()) return;
-                        // Mobile has no Tab key; a leading space has no other use in an empty draft.
-                        if (
-                          offeredPromptSuggestion !== null &&
-                          (text === " " || text === "\u3000")
-                        ) {
-                          const end = offeredPromptSuggestion.length;
-                          props.onChangeDraftMessage(offeredPromptSuggestion);
-                          // The typed space's caret is reported next and would be paired with the suggestion.
-                          acceptedSuggestionRef.current = offeredPromptSuggestion;
-                          // UIKit places its caret after the typed space once this edit returns.
-                          requestAnimationFrame(() =>
-                            inputRef.current?.setSelection({ start: end, end }),
-                          );
-                          return;
-                        }
-                        const previous = getComposerDraftSnapshot(composerDraftKey).text;
-                        props.onChangeDraftMessage(text);
-                        offerToSecurePastedKeys(previous, text);
-                      }}
-                      onSelectionChange={(selection) => {
-                        const accepted = acceptedSuggestionRef.current;
-                        acceptedSuggestionRef.current = null;
-                        if (accepted === null) {
-                          composerMenu.onSelectionChange(selection);
-                          return;
-                        }
-                        const caret = { start: accepted.length, end: accepted.length };
-                        rememberComposerDraftSelection(composerDraftKey, accepted, caret);
-                        composerMenu.onSelectionChange(caret);
-                      }}
-                      onPasteImages={(uris) => {
-                        if (isEditorLocked) return;
-                        void nativePasteSubmit.pasteImages(uris);
-                      }}
-                      onPasteImagesPending={nativePasteSubmit.imagesPending}
-                      onPasteText={(paste) => {
-                        if (composerLocked || !ownsActiveDraft()) return;
-                        const insertPaste = () => {
-                          const insertion = replaceTextSelection({
-                            value: paste.value,
-                            selection: paste.selection,
-                            text: paste.text,
-                          });
-                          const selection = { start: insertion.cursor, end: insertion.cursor };
-                          props.onChangeDraftMessage(insertion.value);
-                          composerMenu.onSelectionChange(selection);
-                        };
-                        const maxBytes = uploadLimit.maxFileAttachmentBytes;
-                        const wouldExceedInputLimit =
-                          paste.value.length -
-                            Math.max(0, paste.selection.end - paste.selection.start) +
-                            paste.text.length >
-                          PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
-                        const retained = getComposerDraftAfterSelection(composerDraftKey, {
-                          text: paste.value,
-                          ...paste.selection,
-                        });
-                        const keptCount =
-                          queuedEdit === null
-                            ? 0
-                            : keptQueuedEditAttachments(queuedEdit.edit, retained.context).length;
-                        const canAttach =
-                          maxBytes !== null &&
-                          retained.attachments.length + keptCount <
-                            PROVIDER_SEND_TURN_MAX_ATTACHMENTS &&
-                          new TextEncoder().encode(paste.text).byteLength <= maxBytes;
-                        if (
-                          pastedTextDisposition({
-                            text: paste.text,
-                            wouldExceedInputLimit,
-                            canAttach: true,
-                          }) === "attachment"
-                        ) {
-                          if (!canAttach && !wouldExceedInputLimit) {
-                            insertPaste();
-                            return;
-                          }
-                          const finish = nativePasteSubmit.beginTextPaste();
-                          if (canAttach) {
-                            void props.onNativePasteText(paste).then(finish, () => finish(false));
-                          } else {
-                            finish(false);
-                            Dialog.alert(
-                              gt`Pasted text is too large for this message`,
-                              gt`Remove some text or an attachment, then paste again.`,
-                            );
-                          }
-                          return;
-                        }
-                        insertPaste();
-                      }}
-                      placeholder={editorPlaceholder}
-                      placeholderHint={editorPlaceholderHint}
-                      onFocus={handleFocus}
-                      onBlur={handleBlur}
-                      onSubmit={(alternate) =>
-                        void submitDraft(
-                          alternate && sendPresentation.alternate !== null
-                            ? sendPresentation.alternate
-                            : undefined,
-                        )
-                      }
-                      submitTitle={sendPresentation.label}
-                      alternateSubmitTitle={
-                        sendPresentation.alternate === null
-                          ? sendPresentation.label
-                          : messages(FOLLOW_UP_ACTION_LABEL[sendPresentation.alternate])
-                      }
-                      {...compactEditor.editorProps}
-                      textStyle={{
-                        ...bodyText,
-                        color: foregroundColor,
-                      }}
-                    />
-                  </Animated.View>
-                  {hasEditingAttachments ? (
-                    <View
-                      pointerEvents="box-none"
-                      style={{
-                        position: "absolute",
-                        left: 0,
-                        right: 0,
-                        top: compactEditor.editorHeight,
-                      }}
-                      onLayout={(event) => {
-                        const nextHeight = Math.ceil(event.nativeEvent.layout.height);
-                        if (nextHeight > 0 && nextHeight !== attachmentStripHeight) {
-                          setAttachmentStripHeight(nextHeight);
-                        }
-                      }}
-                    >
-                      {editingAttachments}
+                      <Text
+                        accessibilityRole="alert"
+                        className="min-w-0 flex-1 text-xs text-warning-foreground"
+                      >
+                        {attachmentBlockReason}
+                      </Text>
                     </View>
                   ) : null}
-                  <View
-                    className="min-w-0 shrink flex-row items-center"
-                    style={
-                      compactEditor.isExpanded ? { flex: 1, justifyContent: "flex-end" } : undefined
-                    }
-                  >
-                    <Animated.View
-                      key={compactEditor.isExpanded ? "expanded" : "compact"}
-                      className="min-w-0 shrink flex-row items-center"
-                      entering={compactEditor.toolbarControlsEntering}
-                    >
-                      {compactControl}
-                      {modelControl}
-                    </Animated.View>
-                    {showFullscreenToggle && !compactEditor.isExpanded && !isFullscreen ? (
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={gt`Expand composer to full screen`}
-                        hitSlop={{ top: 0, bottom: 0, left: 4, right: 4 }}
-                        onPress={toggleFullscreenFromButton}
-                        className="h-[44px] w-[36px] shrink-0 items-center justify-center rounded-full active:opacity-70"
+                  <View onLayout={compactEditor.onRowLayout}>
+                    {showFullscreenToggle && (compactEditor.isExpanded || isFullscreen) ? (
+                      <View
+                        pointerEvents="box-none"
+                        style={{ position: "absolute", top: 2, right: 2, zIndex: 25 }}
                       >
-                        <HoverEffect shape="circle" effect="highlight" />
-                        <SymbolView
-                          name="arrow.up.left.and.arrow.down.right"
-                          size={15}
-                          tintColorClassName="accent-icon-muted"
-                          type="monochrome"
-                        />
-                      </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            isFullscreen
+                              ? gt`Exit full-screen composer`
+                              : gt`Expand composer to full screen`
+                          }
+                          accessibilityState={{ selected: isFullscreen }}
+                          onPress={toggleFullscreenFromButton}
+                          className="size-[44px] items-center justify-center rounded-full active:opacity-70"
+                        >
+                          <HoverEffect shape="circle" effect="highlight" />
+                          <SymbolView
+                            name={
+                              isFullscreen
+                                ? "arrow.down.right.and.arrow.up.left"
+                                : "arrow.up.left.and.arrow.down.right"
+                            }
+                            size={15}
+                            tintColorClassName="accent-icon-muted"
+                            type="monochrome"
+                          />
+                        </Pressable>
+                      </View>
                     ) : null}
-                    <ComposerDictationButton
-                      size={usesLargeControls ? "large" : "regular"}
-                      state={voiceInput.state}
-                      statusLabel={voicePresentation.statusLabel}
-                      rawAudio={acceptsAudio && rawAudioEnabled === true}
-                      isAvailable={voiceInput.isAvailable}
-                      disabled={isSubmissionLocked}
-                      onStart={startVoiceInput}
-                      onStop={voiceInput.stop}
-                      onCancel={voiceInput.cancel}
-                    />
-                    {showStopAction && !dictationOwnsSend ? (
-                      <ComposerActionButton
+                    {isFullscreen && commandPopoverNode && fullscreenPopoverMaxHeight >= 40 ? (
+                      <View
+                        pointerEvents="box-none"
+                        style={{
+                          position: "absolute",
+                          left: 10,
+                          right: 10,
+                          bottom: toolbarBottomReserve + 6,
+                          maxHeight: fullscreenPopoverMaxHeight,
+                          zIndex: 15,
+                        }}
+                        className="gap-2"
+                      >
+                        {commandPopoverNode}
+                      </View>
+                    ) : null}
+                    <View className="flex-row items-end">
+                      <ComposerAttachmentButton
                         size={usesLargeControls ? "large" : "regular"}
-                        accessibilityLabel={gt`Stop agent`}
-                        icon="stop.fill"
-                        variant="danger"
-                        disabled={!props.canOperateThread}
-                        onPress={props.onStopThread}
+                        disabled={isEditorLocked}
+                        supportsFiles={
+                          props.serverConfig?.environment.capabilities.fileAttachments !== undefined
+                        }
+                        maxVideoBytes={uploadLimit.maxFileAttachmentBytes ?? undefined}
+                        indirectUploadRoute={uploadLimit.indirectRoute}
+                        onPickMedia={props.onPickDraftMedia}
+                        onPickFiles={props.onPickDraftFiles}
+                        {...(canAddSecret
+                          ? {
+                              onAddSecret: () =>
+                                openAddSecret(captureComposerDraftInsertion(composerDraftKey)),
+                            }
+                          : {})}
                       />
-                    ) : showResumeAction && !dictationOwnsSend ? (
-                      <ComposerActionButton
-                        size={usesLargeControls ? "large" : "regular"}
-                        accessibilityLabel={gt`Resume thread`}
-                        icon="play"
-                        disabled={!props.canOperateThread || resumingQueue}
-                        onPress={() => void handleResumeQueue()}
-                      />
-                    ) : (
-                      <SendActionButton
-                        size={usesLargeControls ? "large" : "regular"}
-                        accessibilityLabel={sendBlockedReason ?? sendLabel}
-                        presentation={sendPresentation}
-                        disabled={!canTapSend}
-                        onSend={submitDraft}
-                      />
-                    )}
+                      {addingSecret ? (
+                        <ComposerAddSecretSheet
+                          environmentId={props.environmentId}
+                          threadId={props.selectedThread.id}
+                          takenNames={addingSecret.takenNames}
+                          onAdded={insertSecretReference}
+                          onClose={() => setAddingSecret(null)}
+                        />
+                      ) : null}
+                      <Animated.View
+                        ref={rowRef}
+                        className="min-w-0 flex-1"
+                        onLayout={compactEditor.onEditorLayout}
+                        style={[
+                          {
+                            minWidth:
+                              compactEditor.isExpanded ||
+                              stripAttachments.length > 0 ||
+                              compactControl !== null
+                                ? 0
+                                : isTightInlineComposer
+                                  ? availableComposerWidth < 240
+                                    ? 60
+                                    : 76
+                                  : INLINE_EDITOR_MIN_WIDTH,
+                          },
+                          compactEditor.containerStyle,
+                          compactEditor.isExpanded ? { flex: 0, width: 0 } : undefined,
+                        ]}
+                      ></Animated.View>
+                      {/* TalkBack orders siblings by position; outside this row the editor reads after Send. */}
+                      <Animated.View style={compactEditor.editorStyle}>
+                        <ComposerEditor
+                          hidden={props.hidden}
+                          draftKey={composerDraftKey}
+                          environmentId={props.environmentId}
+                          onOpenMention={(path) => {
+                            Keyboard.dismiss();
+                            if (props.isDraft) {
+                              navigation.navigate("NewTaskFile", {
+                                environmentId: String(props.environmentId),
+                                cwd: props.projectCwd ?? undefined,
+                                path: fileRoutePathSegments(path),
+                              });
+                            } else {
+                              navigation.navigate("ThreadFile", {
+                                environmentId: String(props.environmentId),
+                                threadId: String(props.selectedThread.id),
+                                path: fileRoutePathSegments(path),
+                              });
+                            }
+                          }}
+                          onOpenAttachment={openDraftDocument}
+                          chipsInert={!isExpanded}
+                          onInertChipPress={() => inputRef.current?.focus()}
+                          ref={inputRef}
+                          multiline
+                          value={draftMessage}
+                          // The save uses a draft snapshot; further typing would be discarded on success.
+                          readOnly={isEditorLocked}
+                          onContextPasteStart={nativePasteSubmit.beginContextPaste}
+                          acceptPendingContextPaste={voiceInput.sendPending && !composerLocked}
+                          skills={composerMenu.skills}
+                          selection={composerMenu.selection}
+                          dictationEdit={voiceInput.dictationEdit}
+                          onChangeText={(text) => {
+                            perfProbe?.key();
+                            // Native readOnly blocks new input. Events already accepted before a queued send still belong to this draft.
+                            if (composerLocked || !ownsActiveDraft()) return;
+                            // Mobile has no Tab key; a leading space has no other use in an empty draft.
+                            if (
+                              offeredPromptSuggestion !== null &&
+                              (text === " " || text === "\u3000")
+                            ) {
+                              const end = offeredPromptSuggestion.length;
+                              props.onChangeDraftMessage(offeredPromptSuggestion);
+                              // The typed space's caret is reported next and would be paired with the suggestion.
+                              acceptedSuggestionRef.current = offeredPromptSuggestion;
+                              // UIKit places its caret after the typed space once this edit returns.
+                              requestAnimationFrame(() =>
+                                inputRef.current?.setSelection({ start: end, end }),
+                              );
+                              return;
+                            }
+                            const previous = getComposerDraftSnapshot(composerDraftKey).text;
+                            props.onChangeDraftMessage(text);
+                            offerToSecurePastedKeys(previous, text);
+                          }}
+                          onSelectionChange={(selection) => {
+                            const accepted = acceptedSuggestionRef.current;
+                            acceptedSuggestionRef.current = null;
+                            if (accepted === null) {
+                              composerMenu.onSelectionChange(selection);
+                              return;
+                            }
+                            const caret = { start: accepted.length, end: accepted.length };
+                            rememberComposerDraftSelection(composerDraftKey, accepted, caret);
+                            composerMenu.onSelectionChange(caret);
+                          }}
+                          onPasteImages={(uris) => {
+                            if (isEditorLocked) return;
+                            void nativePasteSubmit.pasteImages(uris);
+                          }}
+                          onPasteImagesPending={nativePasteSubmit.imagesPending}
+                          onPasteText={(paste) => {
+                            if (composerLocked || !ownsActiveDraft()) return;
+                            const insertPaste = () => {
+                              const insertion = replaceTextSelection({
+                                value: paste.value,
+                                selection: paste.selection,
+                                text: paste.text,
+                              });
+                              const selection = { start: insertion.cursor, end: insertion.cursor };
+                              props.onChangeDraftMessage(insertion.value);
+                              composerMenu.onSelectionChange(selection);
+                            };
+                            const maxBytes = uploadLimit.maxFileAttachmentBytes;
+                            const wouldExceedInputLimit =
+                              paste.value.length -
+                                Math.max(0, paste.selection.end - paste.selection.start) +
+                                paste.text.length >
+                              PROVIDER_SEND_TURN_MAX_INPUT_CHARS;
+                            const retained = getComposerDraftAfterSelection(composerDraftKey, {
+                              text: paste.value,
+                              ...paste.selection,
+                            });
+                            const keptCount =
+                              queuedEdit === null
+                                ? 0
+                                : keptQueuedEditAttachments(queuedEdit.edit, retained.context)
+                                    .length;
+                            const canAttach =
+                              maxBytes !== null &&
+                              retained.attachments.length + keptCount <
+                                PROVIDER_SEND_TURN_MAX_ATTACHMENTS &&
+                              new TextEncoder().encode(paste.text).byteLength <= maxBytes;
+                            if (
+                              pastedTextDisposition({
+                                text: paste.text,
+                                wouldExceedInputLimit,
+                                canAttach: true,
+                              }) === "attachment"
+                            ) {
+                              if (!canAttach && !wouldExceedInputLimit) {
+                                insertPaste();
+                                return;
+                              }
+                              const finish = nativePasteSubmit.beginTextPaste();
+                              if (canAttach) {
+                                void props
+                                  .onNativePasteText(paste)
+                                  .then(finish, () => finish(false));
+                              } else {
+                                finish(false);
+                                Dialog.alert(
+                                  gt`Pasted text is too large for this message`,
+                                  gt`Remove some text or an attachment, then paste again.`,
+                                );
+                              }
+                              return;
+                            }
+                            insertPaste();
+                          }}
+                          placeholder={editorPlaceholder}
+                          placeholderHint={editorPlaceholderHint}
+                          onFocus={handleFocus}
+                          onBlur={handleBlur}
+                          onSubmit={(alternate) =>
+                            void submitDraft(
+                              alternate && sendPresentation.alternate !== null
+                                ? sendPresentation.alternate
+                                : undefined,
+                            )
+                          }
+                          submitTitle={sendPresentation.label}
+                          alternateSubmitTitle={
+                            sendPresentation.alternate === null
+                              ? sendPresentation.label
+                              : messages(FOLLOW_UP_ACTION_LABEL[sendPresentation.alternate])
+                          }
+                          {...compactEditor.editorProps}
+                          textStyle={{
+                            ...bodyText,
+                            color: foregroundColor,
+                          }}
+                        />
+                      </Animated.View>
+                      {hasEditingAttachments ? (
+                        <View
+                          pointerEvents="box-none"
+                          style={{
+                            position: "absolute",
+                            left: 0,
+                            right: 0,
+                            top: compactEditor.editorHeight,
+                          }}
+                          onLayout={(event) => {
+                            const nextHeight = Math.ceil(event.nativeEvent.layout.height);
+                            if (nextHeight > 0 && nextHeight !== attachmentStripHeight) {
+                              setAttachmentStripHeight(nextHeight);
+                            }
+                          }}
+                        >
+                          {editingAttachments}
+                        </View>
+                      ) : null}
+                      <View
+                        className="min-w-0 shrink flex-row items-center"
+                        style={
+                          compactEditor.isExpanded
+                            ? { flex: 1, justifyContent: "flex-end" }
+                            : undefined
+                        }
+                      >
+                        <Animated.View
+                          key={compactEditor.isExpanded ? "expanded" : "compact"}
+                          className="min-w-0 shrink flex-row items-center"
+                          entering={compactEditor.toolbarControlsEntering}
+                        >
+                          {compactControl}
+                          {modelControl}
+                        </Animated.View>
+                        {showFullscreenToggle &&
+                        !compactEditor.isExpanded &&
+                        !isFullscreen &&
+                        !isTightInlineComposer ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={gt`Expand composer to full screen`}
+                            hitSlop={{ top: 0, bottom: 0, left: 4, right: 4 }}
+                            onPress={toggleFullscreenFromButton}
+                            className="h-[44px] w-[36px] shrink-0 items-center justify-center rounded-full active:opacity-70"
+                          >
+                            <HoverEffect shape="circle" effect="highlight" />
+                            <SymbolView
+                              name="arrow.up.left.and.arrow.down.right"
+                              size={15}
+                              tintColorClassName="accent-icon-muted"
+                              type="monochrome"
+                            />
+                          </Pressable>
+                        ) : null}
+                        {showStopAction && !dictationOwnsSend ? (
+                          <ComposerActionButton
+                            size={usesLargeControls ? "large" : "regular"}
+                            accessibilityLabel={gt`Stop agent`}
+                            icon="stop.fill"
+                            variant="danger"
+                            disabled={!props.canOperateThread}
+                            onPress={props.onStopThread}
+                          />
+                        ) : showResumeAction && !dictationOwnsSend ? (
+                          <ComposerActionButton
+                            size={usesLargeControls ? "large" : "regular"}
+                            accessibilityLabel={gt`Resume thread`}
+                            icon="play"
+                            disabled={!props.canOperateThread || resumingQueue}
+                            onPress={() => void handleResumeQueue()}
+                          />
+                        ) : (
+                          <SendActionButton
+                            size={usesLargeControls ? "large" : "regular"}
+                            accessibilityLabel={sendBlockedReason ?? sendLabel}
+                            presentation={sendPresentation}
+                            disabled={!canTapSend}
+                            onSend={submitDraft}
+                          />
+                        )}
+                      </View>
+                    </View>
                   </View>
-                </View>
+                </ComposerSurface>
               </View>
-            </ComposerSurface>
+            </GestureDetector>
           </View>
-        </GestureDetector>
+          {dictationDockMode.kind !== "hidden" ? (
+            <View
+              pointerEvents="box-none"
+              style={{ position: "absolute", right: 0, bottom: 0, zIndex: 30 }}
+            >
+              <DictationMorphDock
+                mode={dictationDockMode}
+                metrics={dictationMetrics}
+                fallbackSurfaceColor={uniwindTheme["--color-composer-surface"]}
+                rowWidth={dockRowWidth}
+                audioLevels={voiceInput.audioLevels}
+                elapsedSeconds={voiceInput.elapsedSeconds}
+                statusLabel={voicePresentation.statusLabel}
+                rawAudio={acceptsAudio && rawAudioEnabled === true}
+                sendAccessibilityLabel={sendBlockedReason ?? sendLabel}
+                sendPresentation={sendPresentation}
+                onStart={startVoiceInput}
+                onStop={voiceInput.stop}
+                onCancel={voiceInput.cancel}
+                onSend={handleDictationSend}
+                onSkipPostProcessing={voiceInput.skipPostProcessing}
+                onOpenSettings={openVoiceSettings}
+              />
+            </View>
+          ) : null}
+        </View>
 
         {props.connectionState === "connected" && operateDenied ? (
           <Text className="pt-2 text-xs text-foreground-muted">

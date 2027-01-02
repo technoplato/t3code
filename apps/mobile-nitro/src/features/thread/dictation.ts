@@ -20,11 +20,18 @@ const EMPTY_LEVELS: ReadonlyArray<number> = [];
 export type Dictation = {
   readonly state: VoiceInputState;
   readonly isAvailable: boolean;
+  readonly isDestinationAvailable: boolean;
+  readonly busyElsewhere: boolean;
   readonly rawAudio: boolean;
+  readonly elapsedSeconds: number;
+  readonly draftHadText: boolean;
   readonly levels: ReadonlyArray<number>;
+  readonly getLevels: () => ReadonlyArray<number>;
+  readonly subscribeLevels: (listener: (levels: ReadonlyArray<number>) => void) => () => void;
   readonly start: () => void;
   readonly stop: () => void;
   readonly cancel: () => void;
+  readonly skipPostProcessing: () => void;
   /** A send tapped while dictating waits for the transcript. */
   readonly sendQueued: boolean;
   /** The queued send's transcript is in the draft; claim it with `takeQueuedSend`. */
@@ -55,7 +62,10 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
 
   const isOwner = global.ownerKey === draft.ownerKey;
   const state = isOwner ? global.state : IDLE_STATE;
-  const isAvailable = global.isBusy ? isOwner : global.isAvailable || !!draft.recordingHandler;
+  const isBusy = voiceInputBlocksSubmission(state);
+  const busyElsewhere = !isOwner && global.isBusy;
+  const isDestinationAvailable = isBusy || global.isAvailable || !!draft.recordingHandler;
+  const isAvailable = global.isBusy ? isOwner : isDestinationAvailable;
   const micVisible = global.isAvailable && isFocused && !draft.recordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
   useEffect(() => {
@@ -66,8 +76,14 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
   return {
     state,
     isAvailable,
+    isDestinationAvailable,
+    busyElsewhere,
     rawAudio: isOwner && global.rawAudio,
+    elapsedSeconds: isOwner ? global.elapsedSeconds : 0,
+    draftHadText: isOwner && global.draftHadText,
     levels: isOwner ? global.levels : EMPTY_LEVELS,
+    getLevels: isOwner ? globalVoiceSession.getLevels : () => EMPTY_LEVELS,
+    subscribeLevels: globalVoiceSession.subscribeLevels,
     start: () => {
       const captured = draftRef.current;
       const snapshot = globalVoiceSession.getSnapshot();
@@ -82,6 +98,7 @@ export function useDictation(draft: VoiceInputTarget & { readonly disabled: bool
     },
     stop: () => globalVoiceSession.stop(),
     cancel: () => globalVoiceSession.cancel(draft.ownerKey),
+    skipPostProcessing: () => globalVoiceSession.skipPostProcessing(),
     sendQueued: pendingSend !== null,
     sendReady:
       pendingSend !== null &&

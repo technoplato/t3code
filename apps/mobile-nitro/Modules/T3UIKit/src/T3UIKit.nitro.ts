@@ -423,6 +423,9 @@ export declare class T3UIKit extends HybridObject {
    */
   chromePosture(): string;
 
+  /** True when running as an iPad/iOS app on Apple Vision Pro (`ProcessInfo.isiOSAppOnVision`). */
+  isRunningOnVision(): boolean;
+
   /** Subscribes to iOS chrome posture changes (folding/unfolding or rotating an iPhone Duo). */
   setOnChromePostureChanged(listener: ((posture: string) => void) | undefined): void;
 

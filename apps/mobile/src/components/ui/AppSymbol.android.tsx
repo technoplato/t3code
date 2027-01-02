@@ -280,6 +280,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   macstudio: IconDeviceDesktop,
   magnifyingglass: IconSearch,
   mic: IconMicrophone,
+  "mic.fill": IconMicrophone,
   paintbrush: IconPalette,
   pencil: IconPencil,
   "pencil.circle": IconPencil,

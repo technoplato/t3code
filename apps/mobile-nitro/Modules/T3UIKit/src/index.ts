@@ -40,4 +40,6 @@ export { PdfView } from "./PdfView.nitro";
 export { VideoPlayerView } from "./VideoPlayerView.nitro";
 export { AudioPlayer, type AudioPlayerStatus } from "./AudioPlayer.nitro";
 export { ImageGalleryView } from "./ImageGalleryView.nitro";
+export { LevelBarsView } from "./LevelBarsView.nitro";
+export { SpringMorphView } from "./SpringMorphView.nitro";
 export { UsageChartView } from "./UsageChartView.nitro";
