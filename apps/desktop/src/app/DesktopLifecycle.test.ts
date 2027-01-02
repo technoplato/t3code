@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -13,11 +14,13 @@ import type * as Electron from "electron";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as DesktopDictationFlush from "./DesktopDictationFlush.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopLifecycle from "./DesktopLifecycle.ts";
 import * as DesktopShutdown from "./DesktopShutdown.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
+import { FLUSH_ACTIVE_DICTATION_CHANNEL } from "../ipc/channels.ts";
 
 function layerElectronApp(
   appListeners: Map<string, (...args: readonly unknown[]) => void>,
@@ -65,11 +68,14 @@ const layerElectronTheme = Layer.succeed(ElectronTheme.ElectronTheme, {
   onUpdated: () => Effect.void,
 });
 
-function layerElectronWindow(destroyAll: Effect.Effect<void> = Effect.void) {
+function layerElectronWindow(
+  destroyAll: Effect.Effect<void> = Effect.void,
+  appWindows: readonly Electron.BrowserWindow[] = [],
+) {
   return Layer.succeed(ElectronWindow.ElectronWindow, {
     create: () => Effect.die("unexpected window creation"),
     main: Effect.die("unexpected main window read"),
-    appWindows: Effect.succeed([]),
+    appWindows: Effect.succeed(appWindows),
     currentMainOrFirst: Effect.die("unexpected current window read"),
     focusedMainOrFirst: Effect.die("unexpected focused window read"),
     focusedAppWindowOrMain: Effect.die("unexpected focused app window read"),
@@ -131,6 +137,7 @@ describe("DesktopLifecycle", () => {
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
 
       const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(DesktopDictationFlush.layerNoop),
         Layer.provideMerge(layerElectronApp(appListeners)),
         Layer.provideMerge(layerElectronTheme),
         Layer.provideMerge(
@@ -210,7 +217,17 @@ describe("DesktopLifecycle", () => {
         appImagePath: Option.none(),
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
 
+      const flushDictation = Effect.sync(() => {
+        events.push("flush-dictation");
+      });
+      const layerDictationFlush = Layer.succeed(DesktopDictationFlush.DesktopDictationFlush, {
+        setRendererReady: () => Effect.void,
+        complete: () => Effect.void,
+        flushActiveDictation: flushDictation,
+      });
+
       const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(layerDictationFlush),
         Layer.provideMerge(layerElectronApp(appListeners, quit)),
         Layer.provideMerge(layerElectronTheme),
         Layer.provideMerge(layerElectronWindow(destroyAll)),
@@ -238,7 +255,14 @@ describe("DesktopLifecycle", () => {
           yield* Deferred.succeed(allowShutdown, undefined);
           yield* Deferred.await(quitRequested);
 
-          assert.deepEqual(beforeCleanup, ["prevent", "prevent", "flush", "destroy", "request"]);
+          assert.deepEqual(beforeCleanup, [
+            "prevent",
+            "prevent",
+            "flush-dictation",
+            "flush",
+            "destroy",
+            "request",
+          ]);
           assert.isTrue(yield* Ref.get((yield* DesktopState.DesktopState).quitClosedWindows));
           assert.deepEqual(events, [...beforeCleanup, "quit"]);
         }),
@@ -254,6 +278,7 @@ describe("DesktopLifecycle", () => {
         isDevelopment: false,
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
       const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(DesktopDictationFlush.layerNoop),
         Layer.provideMerge(
           layerElectronApp(
             new Map(),
@@ -303,6 +328,7 @@ describe("DesktopLifecycle", () => {
         isDevelopment: false,
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
       const layer = DesktopLifecycle.layer.pipe(
+        Layer.provideMerge(DesktopDictationFlush.layerNoop),
         Layer.provideMerge(layerElectronApp(appListeners, Effect.void, exit)),
         Layer.provideMerge(layerElectronTheme),
         Layer.provideMerge(layerElectronWindow()),
@@ -341,6 +367,60 @@ describe("DesktopLifecycle", () => {
           assert.equal(prevented, 4);
         }),
       ).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("flushes active dictation over IPC before quit and bounds unresponsive renderers", () =>
+    Effect.gen(function* () {
+      const sent: Array<{ channel: string; requestId: string }> = [];
+      let storageFlushed = 0;
+      const fakeWindow = {
+        isDestroyed: () => false,
+        once: () => fakeWindow,
+        removeListener: () => fakeWindow,
+        webContents: {
+          id: 77,
+          isDestroyed: () => false,
+          once: () => {},
+          removeListener: () => {},
+          send: (channel: string, requestId: string) => {
+            sent.push({ channel, requestId });
+          },
+          session: {
+            flushStorageData: () => {
+              storageFlushed += 1;
+            },
+          },
+        },
+      } as unknown as Electron.BrowserWindow;
+
+      const layer = DesktopDictationFlush.layer.pipe(
+        Layer.provideMerge(layerElectronWindow(Effect.void, [fakeWindow])),
+      );
+
+      yield* Effect.gen(function* () {
+        const dictationFlush = yield* DesktopDictationFlush.DesktopDictationFlush;
+        yield* dictationFlush.setRendererReady(true, 77);
+
+        // Case 1: renderer completes flush promptly.
+        const firstFlush = yield* Effect.forkChild(dictationFlush.flushActiveDictation, {
+          startImmediately: true,
+        });
+        assert.equal(sent.length, 1);
+        assert.equal(sent[0]?.channel, FLUSH_ACTIVE_DICTATION_CHANNEL);
+        yield* dictationFlush.complete(sent[0]!.requestId);
+        yield* Fiber.await(firstFlush);
+        assert.equal(storageFlushed, 1);
+
+        // Case 2: hung renderer is bounded cleanly by the 6-second grace timeout.
+        const secondFlush = yield* Effect.forkChild(dictationFlush.flushActiveDictation, {
+          startImmediately: true,
+        });
+        assert.equal(sent.length, 2);
+        yield* TestClock.adjust("6 seconds");
+        yield* Fiber.await(secondFlush);
+        assert.equal(storageFlushed, 2);
+      }).pipe(Effect.provide(layer));
     }),
   );
 });

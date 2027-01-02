@@ -34,6 +34,7 @@ import { installAgentThreadRowLayout } from "./features/home/agentThreadRowLayou
 import { installAppShortcuts } from "./features/shortcuts/appShortcutsRuntime.ts";
 import { installAppIntents } from "./features/intents/intentsRuntime.ts";
 import { GlobalVoiceInputControl } from "./features/voice/GlobalVoiceInputControl.tsx";
+import { installPendingDictationRecovery } from "./features/voice/pendingDictations.ts";
 import { UsageAccountScreen } from "./features/usage/UsageAccountScreen.tsx";
 import { UsageScreen } from "./features/usage/UsageScreen.tsx";
 import { WrappedScreen } from "./features/wrapped/WrappedScreen.tsx";
@@ -187,7 +188,9 @@ export function App() {
     const stopMovedThreadDrafts = installMovedThreadDrafts();
     const stopIdleThreadPages = installIdleThreadPages();
     const stopStoreUpdateChecks = installStoreUpdateChecks();
+    const stopDictationRecovery = installPendingDictationRecovery();
     return () => {
+      stopDictationRecovery();
       stopMovedThreadDrafts();
       stopIdleThreadPages();
       stopStoreUpdateChecks();

@@ -36,6 +36,10 @@ import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
+import {
+  createWebDictationDurability,
+  type WebDictationDurabilityHandle,
+} from "./pendingDictations";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
   bindAudioGrant,
@@ -133,6 +137,7 @@ function cleanupContext({ text, selection }: DraftInput): DraftInput {
 export class VoiceInputSession {
   readonly key: SessionKey;
   private readonly controller: VoiceInputController;
+  private readonly durability: WebDictationDurabilityHandle;
   private target: VoiceInputTarget | null = null;
   private pendingSubmission: {
     readonly ownerKey: string;
@@ -158,6 +163,9 @@ export class VoiceInputSession {
   constructor(key: SessionKey) {
     this.key = key;
     const hasAudioConsent = key.grantId ? bindAudioGrant(key.grantId) : () => false;
+    this.durability = createWebDictationDurability({
+      isPersistentTarget: () => Boolean(this.target?.persistent && !this.target.attachRecording),
+    });
     let recordingPreferences:
       | {
           readonly cleanup: SpeechPostProcessingOptions | null;
@@ -206,6 +214,9 @@ export class VoiceInputSession {
         };
       },
       getMicrophoneId: chooseRecordingMicrophone,
+      onAudioChunk: (chunk: Float32Array<ArrayBuffer>) => {
+        if (!this.disposed) this.durability.onAudioChunk(chunk);
+      },
       onLevel: (level: number) => {
         this.levelHistory.copyWithin(0, 1);
         this.levelHistory[VOICE_LEVEL_HISTORY - 1] = level;
@@ -223,7 +234,12 @@ export class VoiceInputSession {
           cloudProvider: key.cloudProvider,
           cloudModel: key.cloudModel,
           onText: (preview) => {
-            if (!this.disposed) this.publishActivity({ ...this.activity, preview });
+            if (this.disposed) return;
+            this.publishActivity({ ...this.activity, preview });
+            const combined = [preview.committed.trim(), preview.tentative.trim()]
+              .filter(Boolean)
+              .join(" ");
+            if (combined) this.controller.reportPartialTranscript(combined);
           },
         })
       : createAppleSpeechVoiceInputPlatform(platformInput);
@@ -256,6 +272,7 @@ export class VoiceInputSession {
     };
     this.controller = new VoiceInputController({
       retryFailedRecording: true,
+      persistence: this.durability.persistence,
       recorder: platform.recorder,
       canStart: () => !this.target?.attachRecording || readRawAudioChoice() === true,
       getRecordingHandler: () => {
@@ -428,6 +445,32 @@ export class VoiceInputSession {
     return this.controller.stop();
   }
 
+  /** Stops active recording or awaits in-flight transcription so text persists before app quit. */
+  async flushForTermination(): Promise<void> {
+    if (this.disposed || this.target?.attachRecording) return;
+    const phase = this.controller.currentState.phase;
+    if (phase !== "recording" && phase !== "transcribing" && phase !== "post-processing") {
+      return;
+    }
+    this.durability.checkpointForUnloadSync();
+    await this.durability.flushNow();
+    if (this.controller.currentState.phase === "recording") {
+      await this.controller.stop().catch(() => undefined);
+    } else {
+      await this.controller.waitForFinish().catch(() => undefined);
+    }
+    await this.durability.flushNow();
+  }
+
+  /** Synchronously checkpoints active dictation metadata during `pagehide` / `beforeunload`. */
+  checkpointSync(): void {
+    if (this.disposed || this.target?.attachRecording) return;
+    const phase = this.controller.currentState.phase;
+    if (phase === "recording" || phase === "transcribing" || phase === "post-processing") {
+      this.durability.checkpointForUnloadSync();
+    }
+  }
+
   cancel(): void {
     this.pendingSubmission = null;
     this.controller.cancel();
@@ -449,6 +492,7 @@ export class VoiceInputSession {
     this.disposed = true;
     this.pendingSubmission = null;
     this.controller.dispose();
+    this.durability.dispose();
     this.listeners.clear();
     this.activityListeners.clear();
   }
@@ -659,4 +703,20 @@ export function hasPresentedActiveVoiceInput(): boolean {
     }
   }
   return false;
+}
+
+/** Flushes and auto-transcribes any active dictation sessions before Desktop quit/SIGTERM. */
+export async function flushActiveVoiceInputSessionsForQuit(): Promise<void> {
+  const active = [...sessions.keys()].filter((session) =>
+    voiceInputBlocksSubmission(session.state),
+  );
+  if (active.length === 0) return;
+  await Promise.allSettled(active.map((session) => session.flushForTermination()));
+}
+
+/** Synchronously checkpoints any active dictation sessions during Web `pagehide`/`beforeunload`. */
+export function checkpointActiveVoiceInputSessionsSync(): void {
+  for (const session of sessions.keys()) {
+    session.checkpointSync();
+  }
 }

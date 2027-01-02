@@ -1,7 +1,10 @@
 package expo.modules.t3voicetranscription
 
+import android.app.Activity
+import android.app.Application
 import android.content.res.Resources
 import android.os.Build
+import android.os.Bundle
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -25,6 +28,41 @@ class T3VoiceTranscriptionModule : Module() {
   private val lock = Any()
   private var operation: Pair<Int, Job>? = null
   private val recorders = ConcurrentHashMap<String, LiveVoiceRecorder>()
+  private var lifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
+
+  private fun ensureLifecycleCallbacksRegistered() {
+    if (lifecycleCallbacks != null) return
+    val app = appContext.reactContext?.applicationContext as? Application ?: return
+    val callbacks = object : Application.ActivityLifecycleCallbacks {
+      override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+      override fun onActivityStarted(activity: Activity) = Unit
+      override fun onActivityResumed(activity: Activity) = Unit
+      override fun onActivityPaused(activity: Activity) = Unit
+      override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+      override fun onActivityStopped(activity: Activity) {
+        if (activity.isTaskRoot && activity.isFinishing && !activity.isChangingConfigurations) {
+          flushActiveRecordersForTermination()
+        }
+      }
+
+      override fun onActivityDestroyed(activity: Activity) {
+        if (activity.isTaskRoot && !activity.isChangingConfigurations) {
+          flushActiveRecordersForTermination()
+        }
+      }
+    }
+    synchronized(lock) {
+      if (lifecycleCallbacks != null) return
+      lifecycleCallbacks = callbacks
+      app.registerActivityLifecycleCallbacks(callbacks)
+    }
+  }
+
+  private fun flushActiveRecordersForTermination() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    recorders.values.toList().forEach { it.flushForTermination() }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("T3VoiceTranscription")
@@ -101,6 +139,16 @@ class T3VoiceTranscriptionModule : Module() {
     }
 
     OnDestroy {
+      flushActiveRecordersForTermination()
+      val callbacks = synchronized(lock) {
+        val current = lifecycleCallbacks
+        lifecycleCallbacks = null
+        current
+      }
+      if (callbacks != null) {
+        (appContext.reactContext?.applicationContext as? Application)
+          ?.unregisterActivityLifecycleCallbacks(callbacks)
+      }
       recorders.values.toList().forEach { it.sharedObjectDidRelease() }
       scope.cancel()
     }
@@ -120,11 +168,15 @@ class T3VoiceTranscriptionModule : Module() {
     Class(LiveVoiceRecorder::class) {
       Constructor {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+        ensureLifecycleCallbacksRegistered()
         LiveVoiceRecorder(requireNotNull(appContext.reactContext), appContext, scope) {
           recorders.remove(it)
         }.also { recorders[it.id] = it }
       }
       Property("uri") { recorder -> recorder.uri }
+      Function("setUseLivePipe") { recorder: LiveVoiceRecorder, enabled: Boolean ->
+        recorder.setUseLivePipe(enabled)
+      }
       AsyncFunction("prepareToRecordAsync") Coroutine { recorder: LiveVoiceRecorder ->
         withContext(Dispatchers.IO) { recorder.prepare() }
       }

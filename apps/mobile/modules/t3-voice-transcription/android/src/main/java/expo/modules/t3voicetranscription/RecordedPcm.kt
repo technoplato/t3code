@@ -20,10 +20,40 @@ internal suspend fun <T> withRecordedPcm(
   uri: String,
   transcribe: suspend (File) -> T
 ): T {
+  val parsed = Uri.parse(uri)
+  val rawFile = if (parsed.scheme == "file") parsed.path?.let(::File) else null
+  if (rawFile != null && rawFile.name.endsWith(".pcm", ignoreCase = true) && rawFile.isFile) {
+    val length = rawFile.length()
+    if (length >= 2L && length % 2L == 0L) {
+      return transcribe(rawFile)
+    }
+    if (length > 2L && length % 2L == 1L) {
+      val aligned = File.createTempFile("dictation-aligned-", ".pcm", context.cacheDir)
+      try {
+        val alignedLength = length - 1L
+        rawFile.inputStream().use { input ->
+          aligned.outputStream().use { output ->
+            val buffer = ByteArray(8192)
+            var remaining = alignedLength
+            while (remaining > 0L) {
+              val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+              if (read <= 0) break
+              output.write(buffer, 0, read)
+              remaining -= read.toLong()
+            }
+          }
+        }
+        return transcribe(aligned)
+      } finally {
+        aligned.delete()
+      }
+    }
+  }
+
   val pcm = File.createTempFile("dictation-", ".pcm", context.cacheDir)
   try {
     try {
-      decodeRecording(context, Uri.parse(uri), pcm)
+      decodeRecording(context, parsed, pcm)
     } catch (_: TimeoutCancellationException) {
       throw VoiceTranscriptionException(
         "incomplete-audio",
