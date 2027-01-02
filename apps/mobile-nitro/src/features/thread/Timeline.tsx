@@ -1,4 +1,8 @@
-import type { CaptainStatus } from "@t3tools/client-runtime/state/captain";
+import {
+  CAPTAIN_UNREAD_DIVIDER_LABEL,
+  type CaptainMessageSeparatorKind,
+  type CaptainStatus,
+} from "@t3tools/client-runtime/state/captain";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -190,6 +194,8 @@ export interface TimelineRow {
   readonly showAssistantMeta: boolean;
   /** A steer straight after another steer; only the first of them is labelled. */
   readonly continuesSteer?: boolean;
+  /** Visual demarcation rendered above a consecutive or unread captain message. */
+  readonly captainSeparator?: CaptainMessageSeparatorKind;
   readonly compactionActive: boolean;
   readonly foldLoadFailed?: boolean;
   readonly worktreeSetupFold?: WorktreeSetupCardProps | null;
@@ -424,10 +430,26 @@ const SENT_MESSAGE_OUTER = {
   paddingBottom: 4,
   gap: 8,
 } as const;
+const CAPTAIN_CONSECUTIVE_DIVIDER = {
+  height: 1,
+  marginTop: 6,
+  marginBottom: 4,
+} as const;
+const CAPTAIN_UNREAD_DIVIDER_ROW = {
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 10,
+  marginTop: 6,
+  marginBottom: 4,
+} as const;
+const CAPTAIN_DIVIDER_LINE = { flex: 1, height: 1 } as const;
+const CAPTAIN_UNREAD_LABEL = { flexShrink: 1 } as const;
 
 interface TimelineThemeStyles {
   readonly userBubble: { readonly background: string; readonly cornerRadius: 20 };
   readonly divider: { readonly background: string };
+  readonly captainDivider: { readonly background: string };
+  readonly captainUnreadDivider: { readonly background: string };
   readonly skeletonIcon: { readonly background: string; readonly cornerRadius: 4 };
   readonly skeletonBar: { readonly background: string; readonly cornerRadius: 5 };
 }
@@ -438,6 +460,8 @@ function getTimelineThemeStyles(theme: Theme): TimelineThemeStyles {
     cached = {
       userBubble: { background: theme.userBubble, cornerRadius: 20 },
       divider: { background: theme.borderSubtle },
+      captainDivider: { background: theme.separator },
+      captainUnreadDivider: { background: colorWithAlpha(theme.primaryText, 0.35) },
       skeletonIcon: { background: theme.subtleStrong, cornerRadius: 4 },
       skeletonBar: { background: theme.subtleStrong, cornerRadius: 5 },
     };
@@ -2168,7 +2192,14 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
     case "activity-group":
       return <ActivityGroup row={props.row} entry={entry} />;
     case "sent-message":
-      return <SentMessageEntry itemId={entry.itemId} text={entry.text} />;
+      return (
+        <SentMessageEntry
+          itemId={entry.itemId}
+          text={entry.text}
+          createdAt={entry.createdAt}
+          separator={props.row.captainSeparator}
+        />
+      );
     case "viewed-images":
       return <ViewedImagesEntry images={entry.images} />;
     case "html-render":
@@ -2180,14 +2211,38 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
   }
 }
 
-function SentMessageEntry(props: { readonly itemId: string; readonly text: string }) {
+function SentMessageEntry(props: {
+  readonly itemId: string;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly separator?: CaptainMessageSeparatorKind | undefined;
+}) {
   const theme = useTheme();
+  const styles = getTimelineThemeStyles(theme);
   const { threadRef, workspaceRoot, windowsDrivePaths, canQuote, onQuote } = useActions();
   const m = useMessages();
   const onCite = useCiteSelection(MessageId.make(props.itemId));
   const hasText = props.text.trim().length > 0;
+  const unreadLabel = props.separator === "unread" ? m(CAPTAIN_UNREAD_DIVIDER_LABEL) : null;
   return (
     <View layout={SENT_MESSAGE_OUTER}>
+      {props.separator === "unread" && unreadLabel !== null ? (
+        <View layout={CAPTAIN_UNREAD_DIVIDER_ROW}>
+          <View layout={CAPTAIN_DIVIDER_LINE} style={styles.captainUnreadDivider} />
+          <Text
+            fontSize={12}
+            fontWeight="medium"
+            color={theme.primaryText}
+            numberOfLines={1}
+            layout={CAPTAIN_UNREAD_LABEL}
+          >
+            {unreadLabel}
+          </Text>
+          <View layout={CAPTAIN_DIVIDER_LINE} style={styles.captainUnreadDivider} />
+        </View>
+      ) : props.separator === "consecutive" ? (
+        <View layout={CAPTAIN_CONSECUTIVE_DIVIDER} style={styles.captainDivider} />
+      ) : null}
       <AssistantMarkdown
         threadRef={threadRef}
         workspaceRoot={workspaceRoot}
@@ -2219,6 +2274,9 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
               <Icon name="text.bubble" size={13} color={theme.iconSubtle} />
             </Pressable>
           ) : null}
+          <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
+            {formatMessageTime(props.createdAt)}
+          </Text>
         </View>
       ) : null}
     </View>

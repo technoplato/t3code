@@ -8860,6 +8860,7 @@
   "4f1819c14a3f6d80": "Precisa de você",
   "665b9889b01ecdbf": "Remover do capitão",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " thread em andamento"], "other": [["count"], " threads em andamento"] }]],
+  "0b2b81e326421d46": "Novas",
   "1918e6dc3446e269": "O capitão parou sem responder.",
   "c74b8abf3a7328a7": "Escrevendo uma resposta",
   "5a6e1a112b0c3b9d": "Aguarda algo que você precisa fazer fora do T3 Code. Abra a thread para ver os detalhes.",

@@ -1,4 +1,9 @@
 import {
+  CAPTAIN_UNREAD_DIVIDER_LABEL,
+  deriveCaptainMessageSeparators,
+  type CaptainMessageSeparatorKind,
+} from "@t3tools/client-runtime/state/captain";
+import {
   buildFileDragAssetResource,
   inferFileDragMimeType,
   sanitizeFileDragName,
@@ -603,6 +608,8 @@ export interface ThreadFeedProps {
   /** Null while the thread's creation is queued: reading detail then caches a not-found as deleted. */
   readonly detailRef: ScopedThreadRef | null;
   readonly threadTitle: string;
+  readonly isCaptain?: boolean;
+  readonly unreadWatermarkMs?: number | null;
   readonly workspaceRoot?: string | null;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly pendingHandoff?: HandoffEndpoints | null;
@@ -2801,6 +2808,7 @@ function renderFeedEntry(
     readonly contentWidth: number;
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
+    readonly captainMessageSeparators: ReadonlyMap<string, CaptainMessageSeparatorKind>;
     readonly m: ReturnType<typeof useMessages>;
   },
 ) {
@@ -2944,8 +2952,23 @@ function renderFeedEntry(
 
   if (entry.type === "sent-message") {
     const readAloudId = `${props.environmentId}:${props.threadId}:${entry.itemId}`;
+    const captainSeparator = props.captainMessageSeparators.get(entry.id);
+    const unreadLabel = captainSeparator === "unread" ? m(CAPTAIN_UNREAD_DIVIDER_LABEL) : null;
     return (
       <View className="mb-1 px-1">
+        {captainSeparator === "unread" && unreadLabel !== null ? (
+          <View
+            accessible
+            accessibilityLabel={unreadLabel}
+            className="mb-3 mt-2 flex-row items-center gap-2.5"
+          >
+            <View className="flex-1 bg-primary/35" style={{ height: StyleSheet.hairlineWidth }} />
+            <Text className="shrink font-t3-medium text-xs text-primary-text">{unreadLabel}</Text>
+            <View className="flex-1 bg-primary/35" style={{ height: StyleSheet.hairlineWidth }} />
+          </View>
+        ) : captainSeparator === "consecutive" ? (
+          <View className="mb-3 mt-2 bg-separator" style={{ height: StyleSheet.hairlineWidth }} />
+        ) : null}
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
             markdown={entry.text}
@@ -2978,6 +3001,9 @@ function renderFeedEntry(
               iconSize={props.replyActionSize.icon}
               windowsDrivePaths={props.markdownLinkHandlers.windowsDrivePaths}
             />
+            <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+              {props.formatMessageTime(entry.createdAt)}
+            </Text>
           </View>
         ) : null}
       </View>
@@ -5654,6 +5680,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [props.historyControls?.gaps, groupedFeed],
   );
   const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
+  const captainMessageSeparators = useMemo(
+    () =>
+      deriveCaptainMessageSeparators({
+        isCaptain: props.isCaptain === true,
+        rows: groupedFeed,
+        unreadWatermarkMs: props.unreadWatermarkMs,
+      }),
+    [props.isCaptain, groupedFeed, props.unreadWatermarkMs],
+  );
+  const captainSeparatorsKey =
+    captainMessageSeparators.size === 0 ? "" : JSON.stringify([...captainMessageSeparators]);
   const historyLoading = props.historyControls?.loading ?? false;
   const listExtraData = {
     appearance: listAppearanceData,
@@ -5661,6 +5698,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupAnchorId: presentedFeed[setupAnchorIndex]?.id,
     setupFoldRowId,
     gapRowsKey,
+    captainSeparatorsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
   };
   const onLoadGap = props.historyControls?.onLoadGap;
@@ -6633,6 +6671,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             skills: props.skills,
             workspaceRoot: props.workspaceRoot,
             workflowOpening,
+            captainMessageSeparators,
           })}
           {props.worktreeSetup && info.index === setupAnchorIndex ? (
             <WorktreeSetupCard

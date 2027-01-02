@@ -14021,6 +14021,7 @@
   "12b67c94ee91927f": "Sieht nach einem Thread",
   "1e62ea68cb8cf5e3": "Stoppt einen Thread",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " Thread in Arbeit"], "other": [["count"], " Threads in Arbeit"] }]],
+  "0b2b81e326421d46": "Neu",
   "1918e6dc3446e269": "Der Captain hat angehalten, ohne zu antworten.",
   "588c9d0044da704d": ["Neuer Captain in ", ["project"]],
   "fb6daf899ea820dc": ["Neuer Captain in ", { "t": "bdi", "i": 1, "c": { "i": 2, "v": "v" } }],

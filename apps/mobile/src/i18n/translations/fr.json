@@ -8916,6 +8916,7 @@
   "4f1819c14a3f6d80": "A besoin de vous",
   "665b9889b01ecdbf": "Retirer au capitaine",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " fil en cours"], "other": [["count"], " fils en cours"] }]],
+  "0b2b81e326421d46": "Nouveaux",
   "1918e6dc3446e269": "Le capitaine s’est arrêté sans répondre.",
   "c74b8abf3a7328a7": "Rédaction d’une réponse",
   "5a6e1a112b0c3b9d": "Il attend une action de votre part en dehors de T3 Code. Ouvrez le fil pour en savoir plus.",

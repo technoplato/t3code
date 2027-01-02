@@ -5,6 +5,7 @@ import {
   composerQuestions,
   captainStatus,
   captainStatusText,
+  deriveCaptainMessageSeparators,
   selectCaptainConversation,
 } from "@t3tools/client-runtime/state/captain";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -395,6 +396,7 @@ const sameEntryRow = (
   left.data.entry === right.data.entry &&
   left.data.showAssistantMeta === right.data.showAssistantMeta &&
   left.data.continuesSteer === right.data.continuesSteer &&
+  left.data.captainSeparator === right.data.captainSeparator &&
   left.data.compactionActive === right.data.compactionActive &&
   left.data.foldLoadFailed === right.data.foldLoadFailed &&
   left.data.worktreeSetupFold?.snapshot === right.data.worktreeSetupFold?.snapshot &&
@@ -2196,6 +2198,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           workingThreads={counts.working}
           threadsNeedingYou={counts.needsYou}
           captainAsks={counts.asks}
+          unreadWatermarkMs={traversalState.unreadWatermarkMs}
           hasSubagents={hasSubagents}
           cwd={cwd}
           canQuoteBase={hasComposer && canOperate}
@@ -2294,6 +2297,7 @@ interface ThreadTimelinePaneProps {
   /** Threads this captain runs that wait for the user. */
   readonly threadsNeedingYou: number;
   readonly captainAsks: boolean;
+  readonly unreadWatermarkMs: number | null;
   readonly hasSubagents: boolean;
   readonly cwd: string | null;
   readonly canQuoteBase: boolean;
@@ -2325,6 +2329,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     workingThreads,
     threadsNeedingYou,
     captainAsks,
+    unreadWatermarkMs,
     hasSubagents,
     cwd,
     canQuoteBase,
@@ -2586,6 +2591,11 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     const unsettledRunId = threadFeedRunIsUnsettled(latestRun) ? latestRun.runId : null;
     const failedRunIds = failedFeedRunIds(feed, latestRun, feedCache);
     const terminalAnswers = terminalAnswerIds(feed);
+    const captainMessageSeparators = deriveCaptainMessageSeparators({
+      isCaptain: captain !== null,
+      rows: presented,
+      unreadWatermarkMs,
+    });
     const showSetupFoldChip =
       worktreeSetupProps !== null &&
       worktreeSetupHandedOff(worktreeSetupProps) &&
@@ -2622,6 +2632,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         unsettledRunId !== null &&
         entry.runId === unsettledRunId &&
         entry.activities[0]?.projectedItem.item.status === "running";
+      const captainSeparator = captainMessageSeparators.get(entry.id);
       return {
         type: entryCellType(entry),
         key: entry.id,
@@ -2630,6 +2641,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           expandedRowIds: expandedIdsForEntry(entry, expandedRows),
           showAssistantMeta,
           ...(continuesSteer ? { continuesSteer } : {}),
+          ...(captainSeparator !== undefined ? { captainSeparator } : {}),
           compactionActive,
           foldLoadFailed: isRunFoldLoadFailed(entry, failedAnchorsByRun),
           dimmed: syncingMessages,
@@ -2968,6 +2980,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     workingThreads,
     threadsNeedingYou,
     captainAsks,
+    unreadWatermarkMs,
     embedWidth,
     environmentId,
     expandedGroups,

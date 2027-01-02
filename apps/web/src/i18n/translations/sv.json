@@ -13507,6 +13507,7 @@
   "12b67c94ee91927f": "Kollar en tråd",
   "1e62ea68cb8cf5e3": "Stoppar en tråd",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " tråd arbetar"], "other": [["count"], " trådar arbetar"] }]],
+  "0b2b81e326421d46": "Nya",
   "1918e6dc3446e269": "Kaptenen stannade utan att svara.",
   "588c9d0044da704d": ["Ny kapten i ", ["project"]],
   "fb6daf899ea820dc": ["Ny kapten i ", { "t": "bdi", "i": 1, "c": { "i": 2, "v": "v" } }],

@@ -1,3 +1,4 @@
+import { CAPTAIN_UNREAD_DIVIDER_LABEL } from "@t3tools/client-runtime/state/captain";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
@@ -179,11 +180,32 @@ export function SentMessageTimelineRow({
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
+  const m = useMessages();
   const isReply = use(CaptainTimelineContext);
+  const separator = ctx.captainMessageSeparators?.get(row.id);
+  const unreadLabel = separator === "unread" ? m(CAPTAIN_UNREAD_DIVIDER_LABEL) : null;
   const readAloudId = `${ctx.routeThreadKey}:${row.id}`;
 
   return (
     <div className={cn("min-w-0 px-1 py-0.5", isReply && "group/assistant pb-2.5")}>
+      {separator === "unread" && unreadLabel !== null ? (
+        <div
+          role="separator"
+          aria-label={unreadLabel}
+          data-captain-message-divider="unread"
+          className="mb-3 mt-1 flex select-none items-center gap-2.5"
+        >
+          <div className="h-px flex-1 bg-primary/35" />
+          <span className="shrink-0 font-medium text-xs text-primary">{unreadLabel}</span>
+          <div className="h-px flex-1 bg-primary/35" />
+        </div>
+      ) : separator === "consecutive" ? (
+        <div
+          aria-hidden="true"
+          data-captain-message-divider="consecutive"
+          className="mb-3 mt-1 border-t border-border/60"
+        />
+      ) : null}
       <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
       <div
         ref={readAloudHighlightRoot(readAloudId)}

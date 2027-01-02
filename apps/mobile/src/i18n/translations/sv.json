@@ -8656,6 +8656,7 @@
   "4f1819c14a3f6d80": "Behöver dig",
   "665b9889b01ecdbf": "Ta bort från kaptenen",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " tråd arbetar"], "other": [["count"], " trådar arbetar"] }]],
+  "0b2b81e326421d46": "Nya",
   "1918e6dc3446e269": "Kaptenen stannade utan att svara.",
   "c74b8abf3a7328a7": "Skriver ett svar",
   "5a6e1a112b0c3b9d": "Väntar på något du gör utanför T3 Code. Öppna tråden för detaljer.",

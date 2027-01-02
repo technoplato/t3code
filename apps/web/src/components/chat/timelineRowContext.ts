@@ -1,3 +1,4 @@
+import type { CaptainMessageSeparatorKind } from "@t3tools/client-runtime/state/captain";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
@@ -136,6 +137,7 @@ export interface TimelineRowSharedState {
   onSetThreadToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
   onSetGlobalToolCallsExpanded?: ((expanded: boolean) => void) | undefined;
   workLogScrollHeight: WorkLogScrollHeight;
+  captainMessageSeparators?: ReadonlyMap<string, CaptainMessageSeparatorKind> | undefined;
 }
 
 export interface TimelineRowActivityState {

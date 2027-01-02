@@ -9516,6 +9516,7 @@
   "4f1819c14a3f6d80": "Czeka na ciebie",
   "665b9889b01ecdbf": "Zabierz kapitanowi",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " wątek w toku"], "few": [["count"], " wątki w toku"], "many": [["count"], " wątków w toku"], "other": [["count"], " wątku w toku"] }]],
+  "0b2b81e326421d46": "Nowe",
   "1918e6dc3446e269": "Kapitan zatrzymał się bez odpowiedzi.",
   "c74b8abf3a7328a7": "Pisanie odpowiedzi",
   "5a6e1a112b0c3b9d": "Czeka, aż zrobisz coś poza T3 Code. Otwórz wątek, aby poznać szczegóły.",

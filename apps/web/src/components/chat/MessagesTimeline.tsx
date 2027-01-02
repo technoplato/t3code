@@ -42,6 +42,7 @@ import type {
 } from "@t3tools/contracts/orchestrationV2";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import { type MeasuredViewRow, visibleViewItems } from "@t3tools/client-runtime/client-view";
+import { deriveCaptainMessageSeparators } from "@t3tools/client-runtime/state/captain";
 import {
   areThreadTraversalControlsEqual,
   collectTraversableThreadItems,
@@ -188,7 +189,11 @@ import {
 } from "./timelineRowContext";
 import { threadLinkOrigins } from "./MarkdownThreadLink";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
-import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
+import {
+  CaptainTimelineContext,
+  TimelineRowTimestamp,
+  ActivityShimmerOverlay,
+} from "./TimelineRowParts";
 import {
   WorkGroupSection,
   WorkingTimelineRow,
@@ -2070,6 +2075,56 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const historyHasMore = historyControls?.hasMoreHistory ?? false;
   const historyLoading = historyControls?.loading ?? false;
   const historyError = historyControls?.error ?? null;
+  const isCaptainTimeline = use(CaptainTimelineContext);
+  const [captainUnreadWatermark, setCaptainUnreadWatermark] = useState<{
+    readonly identity: string;
+    readonly captured: boolean;
+    readonly watermarkMs: number | null;
+  }>(() => {
+    const initial = createInitialThreadTraversalState({
+      preVisitLastVisitedAt: openingLastVisitedAt,
+      savedScrollPosition: openingSavedScrollPosition,
+    });
+    return {
+      identity: listIdentityKey,
+      captured: initial.unreadWatermarkMs !== null || initial.initialSavedAnchor !== null,
+      watermarkMs: initial.unreadWatermarkMs,
+    };
+  });
+  let activeCaptainUnreadWatermarkMs = captainUnreadWatermark.watermarkMs;
+  if (captainUnreadWatermark.identity !== listIdentityKey) {
+    const initial = createInitialThreadTraversalState({
+      preVisitLastVisitedAt: openingLastVisitedAt,
+      savedScrollPosition: openingSavedScrollPosition,
+    });
+    activeCaptainUnreadWatermarkMs = initial.unreadWatermarkMs;
+    setCaptainUnreadWatermark({
+      identity: listIdentityKey,
+      captured: initial.unreadWatermarkMs !== null || initial.initialSavedAnchor !== null,
+      watermarkMs: initial.unreadWatermarkMs,
+    });
+  } else if (
+    !captainUnreadWatermark.captured &&
+    (openingLastVisitedAt != null || openingSavedScrollPosition !== null)
+  ) {
+    const initial = createInitialThreadTraversalState({
+      preVisitLastVisitedAt: openingLastVisitedAt,
+      savedScrollPosition: openingSavedScrollPosition,
+    });
+    if (initial.unreadWatermarkMs !== null || initial.initialSavedAnchor !== null) {
+      activeCaptainUnreadWatermarkMs = initial.unreadWatermarkMs;
+      setCaptainUnreadWatermark({
+        identity: listIdentityKey,
+        captured: true,
+        watermarkMs: initial.unreadWatermarkMs,
+      });
+    }
+  }
+  const captainMessageSeparators = deriveCaptainMessageSeparators({
+    isCaptain: isCaptainTimeline,
+    rows,
+    unreadWatermarkMs: activeCaptainUnreadWatermarkMs,
+  });
 
   const traversalWindowViewingRef = useRef(true);
   const traversalRuntimeRef = useRef<{
@@ -2266,6 +2321,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
           })
         : EMPTY_THREAD_TRAVERSAL_CONTROLS;
 
+      const nextWatermarkMs = runtime.state.unreadWatermarkMs;
+      setCaptainUnreadWatermark((current) => {
+        const nextCaptured =
+          current.identity === listIdentityKey
+            ? current.captured || nextWatermarkMs !== null
+            : nextWatermarkMs !== null;
+        return current.identity === listIdentityKey &&
+          current.captured === nextCaptured &&
+          current.watermarkMs === nextWatermarkMs
+          ? current
+          : { identity: listIdentityKey, captured: nextCaptured, watermarkMs: nextWatermarkMs };
+      });
+
       if (!areThreadTraversalControlsEqual(runtime.controls, nextControls)) {
         runtime.controls = nextControls;
         onTraversalControlsChange?.(nextControls);
@@ -2373,6 +2441,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     runtime.userGestureActive = false;
     runtime.state = transitionThreadTraversalState(runtime.state, {
       type: "userSentMessage",
+    });
+    setCaptainUnreadWatermark({
+      identity: listIdentityKey,
+      captured: true,
+      watermarkMs: null,
     });
     syncTraversalControls();
   });
@@ -2773,6 +2846,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         }
       : undefined,
     workLogScrollHeight,
+    captainMessageSeparators,
   };
   const compactionAwaitingRow =
     isCompacting &&

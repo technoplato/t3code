@@ -845,3 +845,84 @@ export function withCaptainRequests<
   const approval = requestThreads.some((thread) => thread.hasPendingApprovals);
   return { ...captain, pendingSubagentRequest: approval ? "approval" : "user_input" };
 }
+
+/**
+ * Label rendered on the horizontal read/unread boundary above the first unread captain message.
+ * Marked in client-runtime so Web, Desktop, apps/mobile, and apps/mobile-nitro share one key.
+ */
+export const CAPTAIN_UNREAD_DIVIDER_LABEL = msg({ context: "unread messages divider" })`New`;
+
+export type CaptainMessageSeparatorKind = "consecutive" | "unread";
+
+export type CaptainSeparatorRowInput =
+  | {
+      readonly id: string;
+      readonly type: string;
+      readonly createdAt?: string | null | undefined;
+    }
+  | {
+      readonly id: string;
+      readonly kind: string;
+      readonly createdAt?: string | null | undefined;
+    };
+
+export interface DeriveCaptainMessageSeparatorsInput {
+  readonly isCaptain: boolean;
+  readonly rows: ReadonlyArray<CaptainSeparatorRowInput>;
+  /** Pre-visit or mid-session read watermark (epoch ms) from `ThreadTraversalState`. */
+  readonly unreadWatermarkMs: number | null | undefined;
+}
+
+const EMPTY_CAPTAIN_MESSAGE_SEPARATORS: ReadonlyMap<string, CaptainMessageSeparatorKind> =
+  new Map();
+
+function parseSeparatorTimestampMs(value: string | null | undefined): number | null {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Hairline & "New" dividers above captain messages (R655 #3380-#3384: "maybe a thin gray divider
+ * between messages... hard to see which one have I read and which not", https://og.pisspoursoftware.xyz/recording/d92e9aac-701b-430f-9545-051d0a7d10aa/section/01a2d539-7875-790b-a855-4459cf531f32?t=28771.646).
+ */
+export function deriveCaptainMessageSeparators(
+  input: DeriveCaptainMessageSeparatorsInput,
+): ReadonlyMap<string, CaptainMessageSeparatorKind> {
+  if (!input.isCaptain || input.rows.length === 0) {
+    return EMPTY_CAPTAIN_MESSAGE_SEPARATORS;
+  }
+
+  const watermarkMs =
+    typeof input.unreadWatermarkMs === "number" && Number.isFinite(input.unreadWatermarkMs)
+      ? input.unreadWatermarkMs
+      : null;
+
+  let separators: Map<string, CaptainMessageSeparatorKind> | null = null;
+  let previousWasCaptainMessage = false;
+  let unreadBoundaryPlaced = false;
+
+  for (const row of input.rows) {
+    const discriminator = "kind" in row ? row.kind : row.type;
+    if (discriminator !== "sent-message") {
+      previousWasCaptainMessage = false;
+      continue;
+    }
+
+    const createdAtMs = parseSeparatorTimestampMs(row.createdAt);
+    const isUnread = watermarkMs !== null && createdAtMs !== null && createdAtMs > watermarkMs;
+
+    if (isUnread && !unreadBoundaryPlaced) {
+      separators ??= new Map();
+      separators.set(row.id, "unread");
+      unreadBoundaryPlaced = true;
+    } else if (previousWasCaptainMessage) {
+      separators ??= new Map();
+      separators.set(row.id, "consecutive");
+    }
+
+    previousWasCaptainMessage = true;
+  }
+
+  return separators ?? EMPTY_CAPTAIN_MESSAGE_SEPARATORS;
+}

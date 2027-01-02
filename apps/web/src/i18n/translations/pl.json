@@ -14602,6 +14602,7 @@
   "12b67c94ee91927f": "Sprawdza wątek",
   "1e62ea68cb8cf5e3": "Zatrzymuje wątek",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " wątek w toku"], "few": [["count"], " wątki w toku"], "many": [["count"], " wątków w toku"], "other": [["count"], " wątku w toku"] }]],
+  "0b2b81e326421d46": "Nowe",
   "1918e6dc3446e269": "Kapitan zatrzymał się bez odpowiedzi.",
   "588c9d0044da704d": ["Nowy kapitan w ", ["project"]],
   "fb6daf899ea820dc": ["Nowy kapitan w ", { "t": "bdi", "i": 1, "c": { "i": 2, "v": "v" } }],

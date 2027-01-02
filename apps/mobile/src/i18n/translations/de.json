@@ -9056,6 +9056,7 @@
   "4f1819c14a3f6d80": "Braucht dich",
   "665b9889b01ecdbf": "Vom Captain zurücknehmen",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " Thread in Arbeit"], "other": [["count"], " Threads in Arbeit"] }]],
+  "0b2b81e326421d46": "Neu",
   "1918e6dc3446e269": "Der Captain hat angehalten, ohne zu antworten.",
   "c74b8abf3a7328a7": "Antwort wird geschrieben",
   "5a6e1a112b0c3b9d": "Wartet darauf, dass du etwas außerhalb von T3 Code tust. Öffne den Thread für Details.",

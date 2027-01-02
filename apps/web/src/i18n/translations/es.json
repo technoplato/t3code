@@ -13773,6 +13773,7 @@
   "12b67c94ee91927f": "Revisando un hilo",
   "1e62ea68cb8cf5e3": "Deteniendo un hilo",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " hilo en curso"], "other": [["count"], " hilos en curso"] }]],
+  "0b2b81e326421d46": "Nuevos",
   "1918e6dc3446e269": "El capitán se detuvo sin responder.",
   "588c9d0044da704d": ["Nuevo capitán en ", ["project"]],
   "fb6daf899ea820dc": ["Nuevo capitán en ", { "t": "bdi", "i": 1, "c": { "i": 2, "v": "v" } }],

@@ -8896,6 +8896,7 @@
   "4f1819c14a3f6d80": "Te necesita",
   "665b9889b01ecdbf": "Quitar del capitán",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " hilo en curso"], "other": [["count"], " hilos en curso"] }]],
+  "0b2b81e326421d46": "Nuevos",
   "1918e6dc3446e269": "El capitán se detuvo sin responder.",
   "c74b8abf3a7328a7": "Escribiendo una respuesta",
   "5a6e1a112b0c3b9d": "Espera a que hagas algo fuera de T3 Code. Abre el hilo para ver los detalles.",

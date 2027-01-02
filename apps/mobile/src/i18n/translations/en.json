@@ -8404,6 +8404,7 @@
   "4f1819c14a3f6d80": "Needs you",
   "665b9889b01ecdbf": "Remove from captain",
   "0a6db18e8078b3ff": [["count", "plural", { "one": [["count"], " thread working"], "other": [["count"], " threads working"] }]],
+  "0b2b81e326421d46": "New",
   "1918e6dc3446e269": "The captain stopped without answering.",
   "c74b8abf3a7328a7": "Writing a reply",
   "5a6e1a112b0c3b9d": "It waits for something you do outside T3 Code. Open the thread for details.",
