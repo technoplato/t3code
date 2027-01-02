@@ -2182,7 +2182,7 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
 
 function SentMessageEntry(props: { readonly itemId: string; readonly text: string }) {
   const theme = useTheme();
-  const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
+  const { threadRef, workspaceRoot, windowsDrivePaths, canQuote, onQuote } = useActions();
   const m = useMessages();
   const onCite = useCiteSelection(MessageId.make(props.itemId));
   const hasText = props.text.trim().length > 0;
@@ -2197,6 +2197,11 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
       {hasText ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={props.text} size={30} />
+          <ReadAloudButton
+            id={`${threadRef.environmentId}:${threadRef.threadId}:${props.itemId}`}
+            text={props.text}
+            windowsDrivePaths={windowsDrivePaths}
+          />
           {canQuote ? (
             <Pressable
               onPress={() =>

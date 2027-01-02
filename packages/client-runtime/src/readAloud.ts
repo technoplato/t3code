@@ -9,12 +9,6 @@ import {
   type SpeechSynthesisTimings,
   type SpeechSynthesisWord,
 } from "@t3tools/contracts/readAloud";
-import {
-  resolveSyncedReadAloudSettings,
-  stampReadAloudSettings,
-  type ReadAloudSyncCandidate,
-  type ResolvedReadAloudSettings,
-} from "@t3tools/shared/serverSettings";
 import type * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import { setBackgroundUse } from "./connection/backgroundUse.ts";
@@ -42,6 +36,7 @@ import {
 } from "@t3tools/shared/read-aloud";
 import { prepareReadAloudEmoji } from "./readAloudEmoji.ts";
 import { mSource, msg, type M } from "gt-i18n";
+import { thrownErrorMessage } from "./errors/translatable.ts";
 
 const WARM_INTERVAL_MS = 4 * 60_000;
 
@@ -489,6 +484,25 @@ export function readAloudButtonAction(state: ReadAloudState, id: string) {
   return state.status === "paused" ? ("resume" as const) : ("read" as const);
 }
 
+/**
+ * The settings a device can read with now. The choice syncs to devices that may not reach the
+ * environment it names; those read with their own system voice and leave the choice as saved.
+ */
+export function playableReadAloudSettings(
+  settings: ReadAloudSettings,
+  reachesEnvironment: ((environmentId: EnvironmentId) => boolean) | undefined,
+): ReadAloudSettings {
+  if (
+    settings.provider === "off" ||
+    settings.provider === "system" ||
+    reachesEnvironment === undefined ||
+    (settings.environmentId !== null && reachesEnvironment(settings.environmentId))
+  ) {
+    return settings;
+  }
+  return { ...settings, provider: "system", environmentId: null, model: "", voice: "" };
+}
+
 export function createReadAloudController(
   /** `from` is the offset in `text` where the audio should start, after a spoken lead-in. */
   prepare: (
@@ -499,9 +513,13 @@ export function createReadAloudController(
   ) => Promise<SpeechPlayback>,
   getMessages: () => Promise<M> = async () => mSource,
   /** Words for the reply's formulas when replies render them, so they are not read as TeX. */
-  prepareMath: (markdown: string) => SpeakMath | undefined | Promise<SpeakMath | undefined> = () =>
-    undefined,
+  prepareMath: (
+    markdown: string,
+    settings: ReadAloudSettings,
+  ) => SpeakMath | undefined | Promise<SpeakMath | undefined> = () => undefined,
   platform: {
+    /** Whether this device can use the environment that makes `settings`' speech. */
+    reachesEnvironment?: (environmentId: EnvironmentId) => boolean;
     /** Called during the original gesture, before math, emoji, or synthesis can suspend. */
     primeAudio?: () => void;
     /** Players that require a complete file prepare short pieces one ahead. */
@@ -613,20 +631,22 @@ export function createReadAloudController(
    * `from`, such as the paragraph a user picks.
    * Speech is made only from that block on, so a jump does not wait for what comes before it.
    * On a speed change, `resumeAt` keeps the spoken offset and preserves the current pause state.
+   * Resolves once the reading ends, with false when the reply has nothing to say, such as only code.
    */
   const start = async (
     id: string,
     markdown: string,
-    settings: ReadAloudSettings,
+    chosen: ReadAloudSettings,
     from?: number,
     fromWord = false,
     resumeAt?: number,
     host: ReadAloudHost = {},
-  ) => {
+  ): Promise<boolean> => {
     const request = ++requests;
+    const settings = playableReadAloudSettings(chosen, platform.reachesEnvironment);
     if (settings.provider !== "off" && settings.provider !== "system") platform.primeAudio?.();
     // Only replies with formulas or emoji wait for their words, so others start in the same turn.
-    const pendingMath = prepareMath(markdown);
+    const pendingMath = prepareMath(markdown, settings);
     const pendingEmoji = prepareReadAloudEmoji(markdown);
     const words: ReadAloudWords = {
       math: pendingMath instanceof Promise ? await pendingMath.catch(() => undefined) : pendingMath,
@@ -634,7 +654,7 @@ export function createReadAloudController(
       windowsDrivePaths: host.windowsDrivePaths,
       appOrigins: host.appOrigins,
     };
-    if (request !== requests) return;
+    if (request !== requests) return true;
     const speech = readAloudSpeech(markdown, settings.skipCodeBlocks, words);
     const offset =
       from === undefined
@@ -643,11 +663,12 @@ export function createReadAloudController(
           ? spokenWordStart(speech, from, resumeAt)
           : readAloudBlockFrom(speech, from)?.spokenStart;
     // Nothing is read after `from`, such as in a skipped closing code block: keep reading.
-    if (offset === undefined) return;
+    if (offset === undefined) return true;
     // Read after the wait, so a pause or resume made meanwhile is kept.
     const startPaused = resumeAt !== undefined && paused;
     release();
-    if (settings.provider === "off" || !speech.text.slice(offset).trim()) return;
+    if (settings.provider === "off") return true;
+    if (!speech.text.slice(offset).trim()) return false;
     reading = { id, markdown, settings, words, speech };
     // Environments make speech picked up mid-sentence from the sentence's start, for context.
     // Platform engines cannot start partway into their audio, so they start at the word.
@@ -665,7 +686,7 @@ export function createReadAloudController(
       if (platform.bufferedChunkSize && settings.provider !== "system" && settings.speed !== 1) {
         publish({ id, status: paused ? "paused" : "loading" });
         bufferedSize = await platform.bufferedChunkSize(settings, owner.signal);
-        if (active !== owner) return;
+        if (active !== owner) return true;
       }
       const limit =
         settings.provider === "system" ? undefined : (bufferedSize ?? SPEECH_SYNTHESIS_MAX_TEXT);
@@ -687,7 +708,7 @@ export function createReadAloudController(
           ));
         if (active !== owner) {
           dispose(next);
-          return;
+          return true;
         }
         playback = next;
         if (pending && reading) next.setSpeed?.(reading.settings.speed);
@@ -705,16 +726,16 @@ export function createReadAloudController(
         // Playback can fail while the platform is still activating its audio session.
         void next.finished.catch(() => {});
         await waitForResume();
-        if (active !== owner) return;
+        if (active !== owner) return true;
         do {
           starting = true;
           await next.play();
-          if (active !== owner) return;
+          if (active !== owner) return true;
           starting = false;
           if (paused) {
             next.pause();
             await waitForResume();
-            if (active !== owner) return;
+            if (active !== owner) return true;
           } else break;
         } while (active === owner);
         publish({ id, status: "playing" });
@@ -731,24 +752,24 @@ export function createReadAloudController(
           void ahead.then((piece) => piece.finished).catch(() => {});
         }
         await next.finished;
-        if (active !== owner) return;
+        if (active !== owner) return true;
         stopFollowing();
         dispose(next);
         playback = null;
       }
       if (active === owner) release();
     } catch (error) {
-      if (active !== owner) return;
+      if (active !== owner) return true;
+      const resolve = await getMessages();
       const message =
-        error instanceof Error
-          ? error.message
-          : (await getMessages())(msg("Could not read this response."));
-      if (active !== owner) return;
+        thrownErrorMessage(error, resolve) ?? resolve(msg("Could not read this response."));
+      if (active !== owner) return true;
       release();
       publish({ id, status: "error", error: message });
     } finally {
       if (ahead) void ahead.then(dispose, () => {});
     }
+    return true;
   };
   const isReading = (id: string) =>
     reading?.id === id && state.status !== "idle" && state.status !== "error";
@@ -839,7 +860,7 @@ export function createReadAloudController(
       const at = spokenWordStart(reading.speech, from);
       if (at === undefined) return null;
       if (at >= chunkFrom && at < chunkEnd && playback?.seek?.(at - chunkStart))
-        return Promise.resolve();
+        return Promise.resolve(true);
       return start(id, reading.markdown, reading.settings, from, true, undefined, reading.words);
     },
     /** Reads on at `speed`; players that cannot change rate read again from the current word. */
@@ -849,7 +870,7 @@ export function createReadAloudController(
       reading = { ...current, settings: { ...current.settings, speed } };
       if (playback?.setSpeed) {
         playback.setSpeed(speed);
-        return Promise.resolve();
+        return Promise.resolve(true);
       }
       if (playback?.position) spokenAt = chunkStart + playback.position();
       const from = current.speech.sources.slice(spokenAt).find((source) => source >= 0);
@@ -879,13 +900,6 @@ export function createReadAloudController(
   };
   return controller;
 }
-
-export {
-  resolveSyncedReadAloudSettings,
-  stampReadAloudSettings,
-  type ReadAloudSyncCandidate,
-  type ResolvedReadAloudSettings,
-};
 
 export type ActiveReadAloudProvider = Exclude<ReadAloudSettings["provider"], "off">;
 
@@ -919,149 +933,5 @@ export function enableReadAloudSettings(
   return {
     ...current,
     provider: rememberedProvider ?? DEFAULT_READ_ALOUD_SETTINGS.provider,
-  };
-}
-
-export interface ReadableAssistantMessage {
-  readonly id: string;
-  readonly text: string;
-}
-
-/** Finds the latest completed assistant message with speakable text. */
-export function findLatestReadableAssistantMessage(
-  messages: ReadonlyArray<{
-    readonly id: string;
-    readonly role: string;
-    readonly text: string;
-    readonly streaming?: boolean | undefined;
-  }>,
-): ReadableAssistantMessage | null {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (
-      message &&
-      message.role === "assistant" &&
-      !message.streaming &&
-      message.text.trim().length > 0
-    ) {
-      return { id: message.id, text: message.text };
-    }
-  }
-  return null;
-}
-
-export interface AutoReadReplyCandidate {
-  readonly id: string;
-  readonly text: string;
-  readonly completed: boolean;
-}
-
-export interface AutoReadReplySyncInput {
-  readonly threadKey: string | null;
-  readonly hydrated: boolean;
-  readonly active: boolean;
-  readonly settings: ReadAloudSettings;
-  readonly isDictating: boolean;
-  readonly latestAssistantReply: AutoReadReplyCandidate | null;
-}
-
-export type AutoReadReplyDecision =
-  | { readonly action: "none" }
-  | { readonly action: "stop" }
-  | { readonly action: "speak"; readonly id: string; readonly text: string };
-
-/**
- * Pure state machine deciding when `autoReadReplies` should speak a newly completed reply or stop
- * active playback (on thread switch, dictation start, or Read Aloud disable).
- *
- * Historical messages already completed on thread open or when `autoReadReplies` is first turned on
- * are seeded as seen and never spoken retroactively.
- */
-export function createAutoReadRepliesTracker() {
-  let currentThreadKey: string | null = null;
-  let seededThreadKey: string | null = null;
-  let wasEnabled = false;
-  let wasDictating = false;
-  let wasProviderOff = false;
-  const seenCompletedIds = new Set<string>();
-
-  const seed = (reply: AutoReadReplyCandidate | null) => {
-    if (reply?.completed) seenCompletedIds.add(reply.id);
-  };
-
-  return {
-    evaluate(input: AutoReadReplySyncInput): AutoReadReplyDecision {
-      const switchedThread = input.threadKey !== currentThreadKey;
-      const hadThread = currentThreadKey !== null;
-      if (switchedThread) {
-        currentThreadKey = input.threadKey;
-        seededThreadKey = null;
-        seenCompletedIds.clear();
-      }
-
-      if (input.threadKey === null) {
-        wasEnabled = false;
-        wasDictating = input.isDictating;
-        wasProviderOff = input.settings.provider === "off";
-        return switchedThread && hadThread ? { action: "stop" } : { action: "none" };
-      }
-
-      const providerOff = input.settings.provider === "off";
-      const turnedOff = providerOff && !wasProviderOff;
-      wasProviderOff = providerOff;
-
-      const startedDictating = input.isDictating && !wasDictating;
-      wasDictating = input.isDictating;
-
-      if (input.isDictating) {
-        if (input.hydrated) seed(input.latestAssistantReply);
-        return startedDictating || (switchedThread && hadThread)
-          ? { action: "stop" }
-          : { action: "none" };
-      }
-
-      if (providerOff || !input.settings.autoReadReplies) {
-        wasEnabled = false;
-        if (input.hydrated) seed(input.latestAssistantReply);
-        return turnedOff || (switchedThread && hadThread) ? { action: "stop" } : { action: "none" };
-      }
-
-      if (!input.hydrated) {
-        return switchedThread && hadThread ? { action: "stop" } : { action: "none" };
-      }
-
-      if (seededThreadKey !== input.threadKey || !wasEnabled) {
-        seededThreadKey = input.threadKey;
-        wasEnabled = true;
-        seed(input.latestAssistantReply);
-        return switchedThread && hadThread ? { action: "stop" } : { action: "none" };
-      }
-
-      if (!input.active) {
-        return { action: "none" };
-      }
-
-      const reply = input.latestAssistantReply;
-      if (!reply || !reply.completed || !reply.text.trim()) {
-        return { action: "none" };
-      }
-      if (seenCompletedIds.has(reply.id)) {
-        return { action: "none" };
-      }
-      seenCompletedIds.add(reply.id);
-      return {
-        action: "speak",
-        id: `${input.threadKey}:${reply.id}`,
-        text: reply.text,
-      };
-    },
-    reset() {
-      currentThreadKey = null;
-      seededThreadKey = null;
-      wasEnabled = false;
-      wasDictating = false;
-      wasProviderOff = false;
-      seenCompletedIds.clear();
-    },
   };
 }

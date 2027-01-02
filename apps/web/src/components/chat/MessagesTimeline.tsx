@@ -1,14 +1,8 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
-import {
-  createAutoReadRepliesTracker,
-  type AutoReadReplyCandidate,
-} from "@t3tools/client-runtime/read-aloud";
 import { useReadAloudSettings } from "../../hooks/useReadAloudSettings";
 import { readAloudController } from "../../speech/readAloud";
-import { useAnyVoiceInputActive } from "../../speech/voiceInputSession";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
-import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread";
 import { toastReadAloudError } from "./ReadAloudButton";
 import { T, useGT, useMessages, Var } from "gt-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
@@ -1395,79 +1389,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
   const insetSettling = insetShrink.rows === rows;
   const readAloudSettings = useReadAloudSettings();
-  const isBackgroundThread = use(BackgroundThreadContext);
-  const isHiddenThread = use(HiddenThreadContext);
-  const isDictating = useAnyVoiceInputActive();
-  const autoReadTrackerRef = useRef<ReturnType<typeof createAutoReadRepliesTracker> | null>(null);
-  let latestAssistantReply: AutoReadReplyCandidate | null = null;
-  for (let index = timelineEntries.length - 1; index >= 0; index -= 1) {
-    const entry = timelineEntries[index];
-    if (entry?.kind === "message" && entry.message.role === "assistant") {
-      latestAssistantReply = {
-        id: entry.message.id,
-        text: entry.message.text,
-        completed: !entry.message.streaming,
-      };
-      break;
-    }
-  }
-  const latestAssistantReplyId = latestAssistantReply?.id ?? null;
-  const latestAssistantReplyText = latestAssistantReply?.text ?? "";
-  const latestAssistantReplyCompleted = latestAssistantReply?.completed ?? false;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Starts or stops read-aloud playback when newly completed assistant replies arrive or thread/dictation state changes.
-  useEffect(() => {
-    if (autoReadTrackerRef.current === null) {
-      autoReadTrackerRef.current = createAutoReadRepliesTracker();
-    }
-    const decision = autoReadTrackerRef.current.evaluate({
-      threadKey: routeThreadKey,
-      hydrated: !syncing,
-      active: !isBackgroundThread && !isHiddenThread,
-      settings: readAloudSettings,
-      isDictating,
-      latestAssistantReply:
-        latestAssistantReplyId === null
-          ? null
-          : {
-              id: latestAssistantReplyId,
-              text: latestAssistantReplyText,
-              completed: latestAssistantReplyCompleted,
-            },
-    });
-    if (decision.action === "stop") {
-      if (readAloudController.getSnapshot().id?.startsWith(`${routeThreadKey}:`)) {
-        readAloudController.stop();
-      }
-      return;
-    }
-    if (decision.action === "speak") {
-      void readAloudController
-        .start(decision.id, decision.text, readAloudSettings, undefined, false, undefined, {
-          windowsDrivePaths,
-          appOrigins: threadLinkOrigins(activeThreadEnvironmentId),
-        })
-        .then(() => toastReadAloudError(decision.id, gt`Could not read aloud`));
-    }
-  }, [
-    routeThreadKey,
-    syncing,
-    isBackgroundThread,
-    isHiddenThread,
-    readAloudSettings,
-    isDictating,
-    latestAssistantReplyId,
-    latestAssistantReplyText,
-    latestAssistantReplyCompleted,
-    windowsDrivePaths,
-    activeThreadEnvironmentId,
-    gt,
-  ]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
   useEffect(
     () =>
       setReadAloudRevealer((id) => {
         const index = rows.findIndex(
-          (row) => row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id,
+          (row) =>
+            (row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id) ||
+            (row.kind === "sent-message" && `${routeThreadKey}:${row.id}` === id),
         );
         if (index === -1) return false;
         void listRef.current?.scrollToIndex({
@@ -1482,8 +1411,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Read aloud reads only finished replies, as the reply's own button does.
   const readableText = (messageId: string) => {
     const row = rows.find(
-      (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
+      (candidate) =>
+        (candidate.kind === "message" && candidate.message.id === messageId) ||
+        (candidate.kind === "sent-message" && candidate.id === messageId),
     );
+    if (row?.kind === "sent-message") return row.text.trim() ? row.text : null;
     return row?.kind === "message" &&
       row.message.role === "assistant" &&
       !row.message.streaming &&

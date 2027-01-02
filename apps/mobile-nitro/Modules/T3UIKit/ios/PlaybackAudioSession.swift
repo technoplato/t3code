@@ -31,3 +31,30 @@ enum PlaybackAudioSession {
     }
   }
 }
+
+/// Runs `onPause` when iOS takes the sound away: a call, Siri, or headphones that disconnected.
+final class PlaybackInterruptions {
+  private var observers: [NSObjectProtocol] = []
+
+  init(onPause: @escaping () -> Void) {
+    let center = NotificationCenter.default
+    observers = [
+      center.addObserver(
+        forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+      ) { notification in
+        let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+        if type == AVAudioSession.InterruptionType.began.rawValue { onPause() }
+      },
+      center.addObserver(
+        forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+      ) { notification in
+        let reason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+        if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue { onPause() }
+      },
+    ]
+  }
+
+  deinit {
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+  }
+}

@@ -3077,7 +3077,6 @@ function ThreadDetailBody(
                         screenIsFocused &&
                         appIsActive
                       }
-                      syncing={props.syncing === true}
                       windowsDrivePaths={
                         props.serverConfig?.environment.capabilities.windowsDrivePaths
                       }

@@ -39,5 +39,10 @@ export { TunnelWebView, type TunnelLoadError, type TunnelNavigation } from "./Tu
 export { PdfView } from "./PdfView.nitro";
 export { VideoPlayerView } from "./VideoPlayerView.nitro";
 export { AudioPlayer, type AudioPlayerStatus } from "./AudioPlayer.nitro";
+export {
+  SpeechSynthesizer,
+  type SpeechProgress,
+  type SystemVoice,
+} from "./SpeechSynthesizer.nitro";
 export { ImageGalleryView } from "./ImageGalleryView.nitro";
 export { UsageChartView } from "./UsageChartView.nitro";

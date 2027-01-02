@@ -1,7 +1,5 @@
-import {
-  findLatestReadableAssistantMessage,
-  isReadAloudActive,
-} from "@t3tools/client-runtime/read-aloud";
+import { isReadAloudActive } from "@t3tools/client-runtime/read-aloud";
+import { selectSpeakableReplies } from "@t3tools/client-runtime/read-aloud-replies";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { threadCanChangeProject } from "@t3tools/client-runtime/state/peerLinks";
@@ -136,7 +134,7 @@ import { usePublishedEnvironmentThemes } from "../../ui/ProjectThemeProvider.tsx
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
-import { setHardwareKeyboardCapture } from "../../ui/uikit.ts";
+import { alert, setHardwareKeyboardCapture } from "../../ui/uikit.ts";
 import { nitroThemeDisplayName } from "../settings/AppearanceScreen.tsx";
 import { readAloudController } from "../readAloud/playback.ts";
 import { alertReadAloudError } from "../readAloud/ReadAloudButton.tsx";
@@ -954,15 +952,12 @@ function OpenCommandPaletteContent() {
       });
     }
 
-    const latestAssistantReply =
-      activeThreadRef !== null && activeThreadProjection !== null
-        ? findLatestReadableAssistantMessage(activeThreadProjection.projection.messages)
-        : null;
+    const latestReply = selectSpeakableReplies(activeThreadProjection?.projection ?? null).latest;
     const readAloudDescriptors = buildReadAloudPaletteActions(
       {
         enabled: readAloudSettings.provider !== "off",
         isReading: isReadAloudActive(readAloudState),
-        hasAssistantReply: latestAssistantReply !== null,
+        hasAssistantReply: latestReply !== null,
       },
       m,
     );
@@ -982,18 +977,21 @@ function OpenCommandPaletteContent() {
           } else if (
             descriptor.id === "read-aloud:read-last" &&
             activeThreadRef !== null &&
-            latestAssistantReply !== null
+            latestReply !== null
           ) {
             const activeSettings = enableNitroReadAloud();
-            const id = `${activeThreadRef.environmentId}:${activeThreadRef.threadId}:${latestAssistantReply.id}`;
+            const id = `${activeThreadRef.environmentId}:${activeThreadRef.threadId}:${latestReply.id}`;
             const windowsDrivePaths = appAtomRegistry.get(
               serverEnvironment.configValueAtom(activeThreadRef.environmentId),
             )?.environment.capabilities.windowsDrivePaths;
             void readAloudController
-              .start(id, latestAssistantReply.text, activeSettings, undefined, false, undefined, {
+              .start(id, latestReply.text, activeSettings, undefined, false, undefined, {
                 windowsDrivePaths,
               })
-              .then(() => alertReadAloudError(id, m(msg("Could not read aloud"))));
+              .then((hasWords) => {
+                if (hasWords) alertReadAloudError(id, m(msg("Could not read aloud")));
+                else alert(m(msg("The last reply has no text to read")), "");
+              });
           }
         },
       });

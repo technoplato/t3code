@@ -36,6 +36,8 @@ const ICON_BUTTON = {
   justifyContent: "center",
 } as const;
 
+const FILL_LAYOUT = { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 } as const;
+
 const SPEED_BUTTON = {
   height: 44,
   minWidth: 56,
@@ -105,6 +107,16 @@ function ReadAloudBarControls(props: {
         {props.status === "loading" ? (
           <View layout={ICON_BUTTON}>
             <ActivityIndicator layout={{ width: 18, height: 18 }} />
+            {/* A Nitro View takes no accessibility label, so clear text over the spinner carries it. */}
+            <Text
+              fontSize={12}
+              numberOfLines={1}
+              iosRenderer="label"
+              color="#00000000"
+              layout={FILL_LAYOUT}
+            >
+              {m(msg("Preparing speech"))}
+            </Text>
           </View>
         ) : (
           <Pressable

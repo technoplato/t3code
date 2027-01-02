@@ -4,10 +4,8 @@ import {
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  findLatestReadableAssistantMessage,
-  isReadAloudActive,
-} from "@t3tools/client-runtime/read-aloud";
+import { isReadAloudActive } from "@t3tools/client-runtime/read-aloud";
+import { selectSpeakableReplies } from "@t3tools/client-runtime/read-aloud-replies";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
   type AtomCommandResult,
@@ -91,6 +89,7 @@ import {
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
   useThreadProjection,
+  useThreadStructureValue,
   waitForThreadShell,
 } from "../state/entities";
 import { serverEnvironment } from "../state/server";
@@ -273,6 +272,7 @@ export function useCommandPaletteCurrentThreadItems(
   const activeThreadRef =
     activeThread === null ? null : scopeThreadRef(activeThread.environmentId, activeThread.id);
   const activeThreadProjection = useThreadProjection(activeThreadRef);
+  const latestReply = useThreadStructureValue(activeThreadRef, selectSpeakableReplies).latest;
   const readAloudSettings = useReadAloudSettings();
   const readAloudState = useSyncExternalStore(
     readAloudController.subscribe,
@@ -362,11 +362,6 @@ export function useCommandPaletteCurrentThreadItems(
           }
         : null;
 
-  const latestAssistantReply =
-    activeThreadProjection !== null
-      ? findLatestReadableAssistantMessage(activeThreadProjection.projection.messages)
-      : null;
-
   const descriptors = buildCurrentThreadPaletteActions(
     {
       canOperate,
@@ -398,7 +393,7 @@ export function useCommandPaletteCurrentThreadItems(
       readAloud: {
         enabled: readAloudSettings.provider !== "off",
         isReading: isReadAloudActive(readAloudState),
-        hasAssistantReply: latestAssistantReply !== null,
+        hasAssistantReply: latestReply !== null,
       },
     },
     messages,
@@ -419,7 +414,7 @@ export function useCommandPaletteCurrentThreadItems(
       if (forkTarget === null || isForkingRef.current) return;
       isForkingRef.current = true;
       setIsForking(true);
-      await (async () => {
+      try {
         const targetThreadId = newThreadId();
         const targetThreadRef = scopeThreadRef(threadRef.environmentId, targetThreadId);
         const defaultTitle = `${activeThread.title} fork`;
@@ -465,10 +460,10 @@ export function useCommandPaletteCurrentThreadItems(
           threadId: targetThreadRef.threadId,
           title: forkedTitle,
         });
-      })().finally(() => {
+      } finally {
         isForkingRef.current = false;
         setIsForking(false);
-      });
+      }
       return;
     }
     if (isOpenOnDeviceActionId(actionId)) {
@@ -503,18 +498,21 @@ export function useCommandPaletteCurrentThreadItems(
       return;
     }
     if (actionId === "read-aloud:read-last") {
-      if (latestAssistantReply === null) return;
+      if (latestReply === null) return;
       const activeSettings = enableReadAloud();
-      const id = `${scopedThreadKey(threadRef)}:${latestAssistantReply.id}`;
+      const id = `${scopedThreadKey(threadRef)}:${latestReply.id}`;
       const windowsDrivePaths = appAtomRegistry.get(
         serverEnvironment.configValueAtom(threadRef.environmentId),
       )?.environment.capabilities.windowsDrivePaths;
       void readAloudController
-        .start(id, latestAssistantReply.text, activeSettings, undefined, false, undefined, {
+        .start(id, latestReply.text, activeSettings, undefined, false, undefined, {
           windowsDrivePaths,
           appOrigins: threadLinkOrigins(threadRef.environmentId),
         })
-        .then(() => toastReadAloudError(id, m(msg("Could not read aloud"))));
+        .then((hasWords) => {
+          if (hasWords) toastReadAloudError(id, m(msg("Could not read aloud")));
+          else toastManager.add({ type: "info", title: m(msg("The last reply has no text to read")) });
+        });
       return;
     }
     if (handleThreadWorkLogMenuAction(actionId, threadRef)) {

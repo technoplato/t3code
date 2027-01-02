@@ -1,16 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import {
   cancelSpeechSynthesisModelDownload,
   downloadSpeechSynthesisModel,
   getCloudSpeechKeys,
   getSpeechSynthesisModels,
-  isSpeechModelBusyError,
   removeSpeechSynthesisModel,
   setCloudSpeechKey,
-  speechModelDownloadErrorDetail,
 } from "@t3tools/client-runtime/voice-input";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   CloudSpeechSynthesisProvider,
   EMPTY_SPEECH_SYNTHESIS_CATALOG,
@@ -21,8 +19,9 @@ import {
 } from "@t3tools/contracts/readAloud";
 import { CLOUD_SPEECH_PROVIDER_NAMES, type CloudSpeechKeys } from "@t3tools/contracts/speech";
 import * as Option from "effect/Option";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Platform } from "nitro-ui-core";
 import { View } from "nitro-ui-renderer";
 
@@ -32,10 +31,21 @@ import { preferencesLoadedAtom } from "../../state/preferences.ts";
 import { environmentSession, useEnvironmentScope } from "../../state/server.ts";
 import { runSpeech } from "../../state/voice.ts";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
-import { chooseOption, confirmAlert, prompt, promptSecret } from "../../ui/uikit.ts";
+import { systemSpeechSynthesizer, type SystemVoice } from "../../ui/SpeechSynthesizer.ts";
+import { chooseOption, confirmAlert, promptSecret } from "../../ui/uikit.ts";
 import { ActionRow, SETTINGS_SECTION_GAP, TextBlock, ToggleRow } from "../settings/controls.tsx";
 import { readAloudController } from "./playback.ts";
+import {
+  sortSystemVoices,
+  speechModelActionError,
+  speechSourceErrorFor,
+  speechSourceKey,
+  type SpeechModelAction,
+  type SpeechSourceError,
+} from "./readAloudSettings.logic.ts";
 import { saveNitroReadAloudSettings, useNitroReadAloudSettings } from "./readAloudSync.ts";
+
+const NO_CONNECTION_ATOM = Atom.make(Option.none<PreparedConnection>());
 
 /** Read Aloud settings section inside Settings -> Voice on mobile-nitro. */
 export function ReadAloudSettingsSection() {
@@ -49,13 +59,13 @@ export function ReadAloudSettingsSection() {
     useAtomValue(
       settings.environmentId
         ? environmentSession.preparedConnectionValueAtom(settings.environmentId)
-        : environmentSession.preparedConnectionValueAtom("" as EnvironmentId),
+        : NO_CONNECTION_ATOM,
     ),
   );
   const canManage = useEnvironmentScope(settings.environmentId, AuthSettingsWriteScope);
 
   const [catalogVersion, setCatalogVersion] = useState(0);
-  const catalogKey = JSON.stringify([settings.environmentId, settings.provider]);
+  const catalogKey = speechSourceKey(settings);
   const [catalogState, setCatalogState] = useState<{
     readonly key: string;
     readonly version: number;
@@ -69,9 +79,11 @@ export function ReadAloudSettingsSection() {
     failed: false,
     keys: null,
   });
-  const [error, setError] = useState("");
+  const [sourceError, setSourceError] = useState<SpeechSourceError | null>(null);
+  const setError = (message: string) => setSourceError({ source: catalogKey, message });
+  const error = speechSourceErrorFor(sourceError, settings);
+  const [systemVoices, setSystemVoices] = useState<ReadonlyArray<SystemVoice>>([]);
   const [installing, setInstalling] = useState<string | null>(null);
-  const sourceVersionRef = useRef(0);
 
   const state = useSyncExternalStore(
     readAloudController.subscribe,
@@ -86,7 +98,24 @@ export function ReadAloudSettingsSection() {
     [],
   );
 
-  const remote = settings.provider !== "off" && settings.provider !== "system";
+  const readsWithSystem = settings.provider === "system";
+  useEffect(() => {
+    if (!readsWithSystem) return;
+    let mounted = true;
+    void systemSpeechSynthesizer()
+      .getVoices()
+      .then(
+        (voices) => {
+          if (mounted) setSystemVoices(voices);
+        },
+        () => {},
+      );
+    return () => {
+      mounted = false;
+    };
+  }, [readsWithSystem]);
+
+  const remote = settings.provider !== "off" && !readsWithSystem;
   useEffect(() => {
     if (!remote || !prepared || !settings.environmentId) return;
     const abort = new AbortController();
@@ -121,10 +150,7 @@ export function ReadAloudSettingsSection() {
         }
       },
     );
-    return () => {
-      abort.abort();
-      sourceVersionRef.current += 1;
-    };
+    return () => abort.abort();
   }, [remote, prepared, settings.environmentId, settings.provider, catalogKey, catalogVersion]);
 
   const catalog =
@@ -155,11 +181,7 @@ export function ReadAloudSettingsSection() {
 
   const change = (patch: Partial<ReadAloudSettings>) => {
     readAloudController.stop();
-    const next = { ...settings, ...patch };
-    if (next.provider !== settings.provider || next.environmentId !== settings.environmentId) {
-      sourceVersionRef.current += 1;
-      setError("");
-    }
+    if (speechSourceKey({ ...settings, ...patch }) !== catalogKey) setSourceError(null);
     saveNitroReadAloudSettings(patch);
   };
 
@@ -251,40 +273,30 @@ export function ReadAloudSettingsSection() {
     });
   };
 
-  const voiceChoices = (selectedModel?.voices ?? []).map((voice) => ({
-    id: voice,
-    name: selectedModel?.voiceNames?.[voice] ?? voice,
-  }));
+  const voiceChoices = readsWithSystem
+    ? sortSystemVoices(
+        systemVoices,
+        settings.language === "auto" ? formattingLocale : settings.language,
+      ).map((voice) => ({ id: voice.identifier, name: voice.name }))
+    : (selectedModel?.voices ?? []).map((voice) => ({
+        id: voice,
+        name: selectedModel?.voiceNames?.[voice] ?? voice,
+      }));
+  const voice = voiceChoices.find((entry) => entry.id === settings.voice);
 
   const openVoicePicker = () => {
-    if (voiceChoices.length > 0) {
-      const choices = [
-        { id: "", name: m(msg({ context: "default voice" })`Default`) },
-        ...voiceChoices,
-      ];
-      void chooseOption(
-        m(msg({ context: "the speaker voice used to read text aloud" })`Voice`),
-        choices.map((entry) => ({
-          title: entry.name,
-          selected: entry.id === settings.voice,
-        })),
-      ).then((index) => {
-        const chosen = choices[index];
-        if (chosen !== undefined && chosen.id !== settings.voice) {
-          change({ voice: chosen.id });
-        }
-      });
-      return;
-    }
-    void prompt({
-      title: m(msg("Read-aloud voice")),
-      placeholder: m(msg("Default voice")),
-      initialValue: settings.voice,
-      confirmText: m(msg("Save")),
-    }).then((value) => {
-      if (value !== undefined && value !== settings.voice) {
-        change({ voice: value.trim() });
-      }
+    const choices = [
+      { id: "", name: m(msg({ context: "default voice" })`Default`) },
+      ...voiceChoices,
+    ];
+    // A voice another device has is read here with the default one.
+    const selected = voice?.id ?? "";
+    void chooseOption(
+      m(msg({ context: "the speaker voice used to read text aloud" })`Voice`),
+      choices.map((entry) => ({ title: entry.name, selected: entry.id === selected })),
+    ).then((index) => {
+      const chosen = choices[index];
+      if (chosen !== undefined && chosen.id !== settings.voice) change({ voice: chosen.id });
     });
   };
 
@@ -303,9 +315,8 @@ export function ReadAloudSettingsSection() {
     });
   };
 
-  const changeInstall = (action: "download" | "cancel" | "remove") => {
+  const changeInstall = (action: SpeechModelAction) => {
     if (!prepared || !selectedModel) return;
-    const version = sourceVersionRef.current;
     if (action === "download") setInstalling(installKey);
     setError("");
     void runSpeech(
@@ -315,29 +326,7 @@ export function ReadAloudSettingsSection() {
           ? cancelSpeechSynthesisModelDownload(prepared, selectedModel.id)
           : removeSpeechSynthesisModel(prepared, selectedModel.id),
     )
-      .catch((cause) => {
-        if (version !== sourceVersionRef.current) return;
-        if (isSpeechModelBusyError(cause)) {
-          setError(
-            m(
-              msg(
-                "Only one model can be downloaded or changed at a time. Wait for the current one to finish, then try again.",
-              ),
-            ),
-          );
-          return;
-        }
-        setError(
-          action === "download"
-            ? (speechModelDownloadErrorDetail(cause) ??
-                m(
-                  msg(
-                    "Could not download the model. Check the environment’s connection and disk space.",
-                  ),
-                ))
-            : m(msg("Could not change the model. Try again.")),
-        );
-      })
+      .catch((cause) => setError(speechModelActionError(action, cause, m)))
       .finally(() => {
         if (action === "download") {
           setInstalling((current) => (current === installKey ? null : current));
@@ -348,11 +337,10 @@ export function ReadAloudSettingsSection() {
 
   const saveApiKey = () => {
     if (!prepared || !keyProvider) return;
-    const version = sourceVersionRef.current;
     void promptSecret({
       title: m(msg("Read-aloud API key")),
       message: keySaved
-        ? m(msg("Leave this empty to keep using the key already saved for dictation."))
+        ? m(msg("A key is already saved. Saving another replaces it for dictation too."))
         : undefined,
       placeholder: m(msg("Read-aloud API key")),
       confirmText: m(msg("Save key")),
@@ -361,23 +349,14 @@ export function ReadAloudSettingsSection() {
       if (!trimmed) return;
       setError("");
       void runSpeech(setCloudSpeechKey(prepared, keyProvider, trimmed)).then(
-        () => {
-          if (version !== sourceVersionRef.current) return;
-          setError("");
-          setCatalogVersion((current) => current + 1);
-        },
-        () => {
-          if (version === sourceVersionRef.current) {
-            setError(m(msg("Could not save the API key.")));
-          }
-        },
+        () => setCatalogVersion((current) => current + 1),
+        () => setError(m(msg("Could not save the API key."))),
       );
     });
   };
 
   const removeApiKey = () => {
     if (!prepared || !keyProvider) return;
-    const version = sourceVersionRef.current;
     void confirmAlert({
       title: m(msg`Remove the ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[keyProvider] }} key?`),
       message: m(
@@ -389,16 +368,8 @@ export function ReadAloudSettingsSection() {
       if (!confirmed) return;
       setError("");
       void runSpeech(setCloudSpeechKey(prepared, keyProvider, null)).then(
-        () => {
-          if (version !== sourceVersionRef.current) return;
-          setError("");
-          setCatalogVersion((current) => current + 1);
-        },
-        () => {
-          if (version === sourceVersionRef.current) {
-            setError(m(msg("Could not remove the API key.")));
-          }
-        },
+        () => setCatalogVersion((current) => current + 1),
+        () => setError(m(msg("Could not remove the API key."))),
       );
     });
   };
@@ -448,13 +419,13 @@ export function ReadAloudSettingsSection() {
                 onPress={openModelPicker}
               />
             ) : null}
-            {settings.provider === "system" ||
+            {readsWithSystem ||
             (catalog.supportsVoiceSelection && catalog.models.length > 0) ? (
               <GroupedRow
                 title={m(msg({ context: "the speaker voice used to read text aloud" })`Voice`)}
                 detail={
-                  voiceChoices.find((voice) => voice.id === settings.voice)?.name ||
-                  settings.voice ||
+                  voice?.name ||
+                  (readsWithSystem ? "" : settings.voice) ||
                   m(msg({ context: "default voice" })`Default`)
                 }
                 chevron
@@ -549,7 +520,7 @@ export function ReadAloudSettingsSection() {
           title={m(msg("Speech API key"))}
           footer={
             keySaved
-              ? m(msg("Leave this empty to keep using the key already saved for dictation."))
+              ? m(msg("A key is already saved. Saving another replaces it for dictation too."))
               : undefined
           }
         >

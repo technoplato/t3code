@@ -199,7 +199,10 @@ export const readAloudController = createReadAloudController(
   },
   getMessages,
   prepareReadAloudMath,
-  { primeAudio },
+  {
+    primeAudio,
+    reachesEnvironment: (environmentId) => readPreparedConnection(environmentId) !== null,
+  },
 );
 
 function seekable(audio: HTMLAudioElement, seconds: number) {

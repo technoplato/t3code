@@ -306,7 +306,8 @@ export function ReadAloudSection() {
                 label={gt({ context: "the speaker voice used to read text aloud" })`Voice`}
                 detail={
                   voiceChoices.find((voice) => voice.id === settings.voice)?.name ||
-                  settings.voice ||
+                  // A system voice chosen on another device may not be on this one.
+                  (settings.provider === "system" ? "" : settings.voice) ||
                   gt({ context: "default voice" })`Default`
                 }
                 onPress={() => setSheet("voice")}
