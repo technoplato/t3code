@@ -194,9 +194,10 @@ const question = Schema.Struct({
 });
 const pendingRequestSummary = Schema.Struct({
   requestId: RuntimeRequestId,
-  responseCapability: RuntimeRequestResponseCapabilityType,
-  blocking: Schema.Boolean,
-  captainQuestion: Schema.Boolean,
+  // Optional: linked environments on older versions omit these fields.
+  responseCapability: Schema.optional(RuntimeRequestResponseCapabilityType),
+  blocking: Schema.optional(Schema.Boolean),
+  captainQuestion: Schema.optional(Schema.Boolean),
 });
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
@@ -212,15 +213,17 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
   success: Schema.Union([
     Schema.Struct({
       requestIds: Schema.Array(RuntimeRequestId),
-      requests: Schema.Array(pendingRequestSummary),
-      threadIsCaptain: Schema.Boolean,
+      // Optional: linked environments on older versions omit these fields.
+      requests: Schema.optional(Schema.Array(pendingRequestSummary)),
+      threadIsCaptain: Schema.optional(Schema.Boolean),
     }),
     Schema.Struct({
       requestId: RuntimeRequestId,
-      responseCapability: RuntimeRequestResponseCapabilityType,
-      blocking: Schema.Boolean,
-      captainQuestion: Schema.Boolean,
-      threadIsCaptain: Schema.Boolean,
+      // Optional: linked environments on older versions omit these fields.
+      responseCapability: Schema.optional(RuntimeRequestResponseCapabilityType),
+      blocking: Schema.optional(Schema.Boolean),
+      captainQuestion: Schema.optional(Schema.Boolean),
+      threadIsCaptain: Schema.optional(Schema.Boolean),
       questions: Schema.Array(question),
     }),
     OrchestrationV2DispatchCommandResult,

@@ -2178,9 +2178,32 @@ export const t3Default = (
     }
     case "t3_pending_request": {
       const question = pendingQuestion(sample, input.threadId);
-      if (input.action === "list") return { requestIds: question ? [question.requestId] : [] };
-      if (input.action === "read")
-        return { requestId: input.requestId, questions: question?.questions };
+      if (input.action === "list") {
+        return {
+          requestIds: question ? [question.requestId] : [],
+          requests: question
+            ? [
+                {
+                  requestId: question.requestId,
+                  responseCapability: "live",
+                  blocking: true,
+                  captainQuestion: false,
+                },
+              ]
+            : [],
+          threadIsCaptain: false,
+        };
+      }
+      if (input.action === "read") {
+        return {
+          requestId: input.requestId,
+          responseCapability: "live",
+          blocking: true,
+          captainQuestion: false,
+          threadIsCaptain: false,
+          questions: question?.questions,
+        };
+      }
       if (question !== undefined) sample.answered.add(question.requestId);
       return { sequence: 1 };
     }

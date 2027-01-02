@@ -584,6 +584,17 @@ it.effect(
         ["t3_pending_request", "t3_thread_send"],
       );
 
+      // 2b. Partial `requests` omitting optional fields -> still skips runtime-request:captain:*.
+      listResponse = {
+        requestIds: [captainRequestId],
+        requests: [{ requestId: captainRequestId }],
+      };
+      yield* runSend("[Voice Router] partial metadata");
+      assert.deepStrictEqual(
+        calls.map((c) => c.tool),
+        ["t3_pending_request", "t3_thread_send"],
+      );
+
       // 3. Non-captain thread with non-blocking message-mode question -> sends directly.
       listResponse = {
         requestIds: ["request-recovered"],
@@ -686,6 +697,15 @@ it.effect(
           answers: { color: "Blue" },
         },
       });
+
+      // 7. --no-answer-question disables boolean negation (--no-no-answer-question is rejected).
+      const negatedFlag = yield* Effect.flip(runSend("should fail", "--no-no-answer-question"));
+      assert.strictEqual(negatedFlag._tag, "ShowHelp");
+      assert.deepStrictEqual(calls, []);
+      assert.include(
+        (yield* TestConsole.errorLines).join("\n"),
+        "Unrecognized flag: --no-no-answer-question",
+      );
     }).pipe(
       Effect.scoped,
       Effect.provide(
@@ -1151,10 +1171,168 @@ it.effect("--wait stops when the thread waits for an answer instead of polling f
         { threadId, runId, status: "queued", timedOut: true },
       ],
       t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
+      t3_pending_request: [
+        {
+          requestIds: ["request-1"],
+          requests: [
+            {
+              requestId: "request-1",
+              responseCapability: "live",
+              blocking: true,
+              captainQuestion: false,
+            },
+          ],
+          threadIsCaptain: false,
+        },
+      ],
     });
 
     assert.deepStrictEqual(yield* waitForRun(tools, threadId, runId), { type: "needs_input" });
   }),
+);
+
+it.effect(
+  "--wait ignores non-blocking captain question cards and keeps waiting until the run finishes (#5147)",
+  () =>
+    Effect.gen(function* () {
+      const captainRequestId = "runtime-request:captain:mcp:42";
+      // 1. Healthy captain run exceeding one wait slice while a captain question card stays open.
+      const captainRun = scriptedTools({
+        t3_thread_wait: [
+          { threadId, runId, status: "running", timedOut: true },
+          { threadId, runId, status: "completed", timedOut: false },
+        ],
+        t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
+        t3_pending_request: [
+          {
+            requestIds: [captainRequestId],
+            requests: [
+              {
+                requestId: captainRequestId,
+                responseCapability: "message",
+                blocking: false,
+                captainQuestion: true,
+              },
+            ],
+            threadIsCaptain: true,
+          },
+        ],
+      });
+      assert.deepStrictEqual(yield* waitForRun(captainRun.tools, threadId, runId), {
+        type: "ended",
+        runId,
+        status: "completed",
+      });
+
+      // 2. Legacy server omitting `requests` still skips runtime-request:captain:* in --wait.
+      const legacyCaptainRun = scriptedTools({
+        t3_thread_wait: [
+          { threadId, runId, status: "running", timedOut: true },
+          { threadId, runId, status: "completed", timedOut: false },
+        ],
+        t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
+        t3_pending_request: [{ requestIds: [captainRequestId] }],
+      });
+      assert.deepStrictEqual(yield* waitForRun(legacyCaptainRun.tools, threadId, runId), {
+        type: "ended",
+        runId,
+        status: "completed",
+      });
+
+      // 3. followWakes loop also ignores open captain question cards while delegated work runs.
+      const wakeRun = RunId.make("run-2");
+      const captainWakes = scriptedTools({
+        t3_thread_wait: [
+          { threadId, runId, status: "completed", timedOut: false },
+          { threadId, runId, status: "completed", timedOut: true },
+          {
+            threadId,
+            runId,
+            status: "completed",
+            timedOut: false,
+            resultRun: { runId: wakeRun, status: "completed" },
+          },
+        ],
+        t3_thread_read: [
+          { recentRuns: [{ runId, ordinal: 1, status: "completed" }] },
+          { thread: { pendingRequestCount: 1 } },
+          ...laterRunReads(wakeRun, []),
+        ],
+        t3_pending_request: [
+          {
+            requestIds: [captainRequestId],
+            requests: [
+              {
+                requestId: captainRequestId,
+                responseCapability: "message",
+                blocking: false,
+                captainQuestion: true,
+              },
+            ],
+            threadIsCaptain: true,
+          },
+        ],
+      });
+      assert.deepStrictEqual(yield* waitForRun(captainWakes.tools, threadId, runId, true), {
+        type: "ended",
+        runId: wakeRun,
+        status: "completed",
+      });
+
+      // 4. Open captain card PLUS a real blocking approval still reports needs_input.
+      const captainWithApproval = scriptedTools({
+        t3_thread_wait: [
+          { threadId, runId, status: "running", timedOut: true },
+          { threadId, runId, status: "running", timedOut: true },
+        ],
+        t3_thread_read: [{ thread: { pendingRequestCount: 2 } }],
+        t3_pending_request: [
+          {
+            requestIds: [captainRequestId],
+            requests: [
+              {
+                requestId: captainRequestId,
+                responseCapability: "message",
+                blocking: false,
+                captainQuestion: true,
+              },
+            ],
+            threadIsCaptain: true,
+          },
+        ],
+      });
+      assert.deepStrictEqual(yield* waitForRun(captainWithApproval.tools, threadId, runId), {
+        type: "needs_input",
+      });
+
+      // 5. Non-captain non-blocking message question also does not falsely trigger needs_input.
+      const nonBlockingMessage = scriptedTools({
+        t3_thread_wait: [
+          { threadId, runId, status: "running", timedOut: true },
+          { threadId, runId, status: "completed", timedOut: false },
+        ],
+        t3_thread_read: [{ thread: { pendingRequestCount: 1 } }],
+        t3_pending_request: [
+          {
+            requestIds: ["request-recovered"],
+            requests: [
+              {
+                requestId: "request-recovered",
+                responseCapability: "message",
+                blocking: false,
+                captainQuestion: false,
+              },
+            ],
+            threadIsCaptain: false,
+          },
+        ],
+      });
+      assert.deepStrictEqual(yield* waitForRun(nonBlockingMessage.tools, threadId, runId), {
+        type: "ended",
+        runId,
+        status: "completed",
+      });
+    }),
 );
 
 it.effect("start sends each --option as a typed model option", () =>

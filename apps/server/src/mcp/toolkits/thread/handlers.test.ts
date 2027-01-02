@@ -12,6 +12,7 @@ import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchest
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as McpToolkitSupport from "../../../../testkit/McpToolkitSupport.ts";
@@ -23,6 +24,10 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { layer as layerHandlers, normalizeAnswerKeys, queueEntry } from "./handlers.ts";
 import { ThreadToolkit } from "./tools.ts";
+
+const decodePendingRequestSuccess = Schema.decodeEffect(
+  Schema.fromJsonString(ThreadToolkit.tools.t3_pending_request.successSchema),
+);
 
 it("queueEntry cuts queued text at a whole grapheme", () => {
   const runId = RunId.make("run-1");
@@ -331,4 +336,87 @@ it.effect(
       }).pipe(Effect.provide(makeLayer(inThreadScope)));
     });
   },
+);
+
+it.effect(
+  "t3_pending_request success schema decodes legacy peer replies omitting new metadata (#5147)",
+  () =>
+    Effect.gen(function* () {
+      const legacyList = yield* decodePendingRequestSuccess(
+        JSON.stringify({ requestIds: ["request-1", "runtime-request:captain:mcp:1"] }),
+      );
+      expect(legacyList).toEqual({
+        requestIds: ["request-1", "runtime-request:captain:mcp:1"],
+      });
+
+      const partialList = yield* decodePendingRequestSuccess(
+        JSON.stringify({
+          requestIds: ["request-1"],
+          requests: [{ requestId: "request-1" }],
+        }),
+      );
+      expect(partialList).toEqual({
+        requestIds: ["request-1"],
+        requests: [{ requestId: "request-1" }],
+      });
+
+      const legacyRead = yield* decodePendingRequestSuccess(
+        JSON.stringify({
+          requestId: "request-1",
+          questions: [{ id: "db", header: "Database", question: "Which DB?", options: [] }],
+        }),
+      );
+      expect(legacyRead).toEqual({
+        requestId: "request-1",
+        questions: [{ id: "db", header: "Database", question: "Which DB?", options: [] }],
+      });
+
+      const enrichedList = yield* decodePendingRequestSuccess(
+        JSON.stringify({
+          requestIds: ["runtime-request:captain:mcp:1"],
+          requests: [
+            {
+              requestId: "runtime-request:captain:mcp:1",
+              responseCapability: "message",
+              blocking: false,
+              captainQuestion: true,
+            },
+          ],
+          threadIsCaptain: true,
+        }),
+      );
+      expect(enrichedList).toEqual({
+        requestIds: ["runtime-request:captain:mcp:1"],
+        requests: [
+          {
+            requestId: "runtime-request:captain:mcp:1",
+            responseCapability: "message",
+            blocking: false,
+            captainQuestion: true,
+          },
+        ],
+        threadIsCaptain: true,
+      });
+
+      const enrichedRead = yield* decodePendingRequestSuccess(
+        JSON.stringify({
+          requestId: "runtime-request:captain:mcp:1",
+          responseCapability: "message",
+          blocking: false,
+          captainQuestion: true,
+          threadIsCaptain: true,
+          questions: [{ id: "question", header: "Question", question: "Ship?", options: [] }],
+        }),
+      );
+      expect(enrichedRead).toMatchObject({
+        requestId: "runtime-request:captain:mcp:1",
+        responseCapability: "message",
+        blocking: false,
+        captainQuestion: true,
+        threadIsCaptain: true,
+      });
+
+      const dispatched = yield* decodePendingRequestSuccess(JSON.stringify({ sequence: 7 }));
+      expect(dispatched).toEqual({ sequence: 7 });
+    }),
 );
