@@ -197,15 +197,21 @@ describe("threadShareRedact", () => {
     expect(commaAdjacentComposite).not.toContain("SECRETTAIL");
     expect(commaAdjacentComposite).toContain(maskFor(`${ghToken}.SECRETTAIL`));
 
-    const authCommaBearer = redactSharedText(
-      `Authorization: Bearer ${opaqueToken},Bearer secondOpaqueToken9876543210`,
+    const authCommaTail = redactSharedText(
+      "Authorization: Bearer abcdefgh12345678,SECRETTAIL99",
       options,
     );
-    expect(authCommaBearer).not.toContain(opaqueToken);
-    expect(authCommaBearer).not.toContain("secondOpaqueToken9876543210");
-    expect(authCommaBearer).toBe(
-      `Authorization: Bearer ${maskFor(opaqueToken)},Bearer ${maskFor("secondOpaqueToken9876543210")}`,
+    expect(authCommaTail).not.toContain("abcdefgh12345678");
+    expect(authCommaTail).not.toContain("SECRETTAIL99");
+    expect(authCommaTail).toBe(`Authorization: Bearer ${maskFor("abcdefgh12345678,SECRETTAIL99")}`);
+
+    const authSemicolonTail = redactSharedText(
+      "Authorization: Basic bob:hunter2;SECRETTAIL99",
+      options,
     );
+    expect(authSemicolonTail).not.toContain("bob:hunter2");
+    expect(authSemicolonTail).not.toContain("SECRETTAIL99");
+    expect(authSemicolonTail).toBe(`Authorization: Basic ${maskFor("bob:hunter2;SECRETTAIL99")}`);
 
     const whitespaceInput = `Keep   exact${" ".repeat(20)}spacing intact`;
     const withBlankSecrets = redactSharedText(whitespaceInput, {

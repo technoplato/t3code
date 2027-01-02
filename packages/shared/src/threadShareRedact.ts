@@ -74,7 +74,7 @@ const PRE_BEARER_MASK_RULES: ReadonlyArray<MaskPatternRule> = [
   },
   // Bearer / Basic auth headers
   {
-    pattern: /(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)([^\s"'`,;]+)/gi,
+    pattern: /(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)([^\s"'`]+)/gi,
     replace: maskPrefixAndSecret,
   },
 ];
