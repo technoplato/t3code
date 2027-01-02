@@ -1,10 +1,12 @@
 import {
   DesktopCaptainQuickActionSchema,
+  MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS,
   type DesktopCaptainQuickAction,
 } from "@t3tools/contracts/ipc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Electron from "electron";
 import { msg, type M } from "gt-i18n";
@@ -17,22 +19,60 @@ import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import { SET_CAPTAIN_QUICK_ACTIONS_CHANNEL } from "../channels.ts";
 
-const MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS = 200;
-const UNSAFE_JUMP_LIST_ARG = /[\s"'\r\n\0]/;
+/** Windows taskbar Jump Lists cap the Tasks category at ~10 slots before truncating from the bottom. */
+export const MAX_WINDOWS_JUMP_LIST_TASKS = 10;
 
-function isAllowedCaptainDeepLink(url: string): boolean {
-  return !UNSAFE_JUMP_LIST_ARG.test(url) && promptLinkAppPath(url) !== null;
+const UNSAFE_JUMP_LIST_ARG = /[\s"'\r\n\0]/;
+const APP_PATH_THREAD_SEGMENTS = /^\/([^/]+)\/([^/]+)$/;
+
+const CaptainQuickActionsRawPayload = Schema.Array(Schema.Unknown);
+const decodeCaptainQuickAction = Schema.decodeUnknownOption(DesktopCaptainQuickActionSchema);
+
+function isAllowedCaptainQuickAction(captain: DesktopCaptainQuickAction): boolean {
+  const expectedHref = `/threads/${encodeURIComponent(captain.environmentId)}/${encodeURIComponent(captain.threadId)}`;
+  if (captain.href !== expectedHref) return false;
+  if (UNSAFE_JUMP_LIST_ARG.test(captain.deepLinkUrl)) return false;
+  const appPath = promptLinkAppPath(captain.deepLinkUrl);
+  if (appPath === null || appPath.includes("?")) return false;
+  const match = APP_PATH_THREAD_SEGMENTS.exec(appPath);
+  if (!match) return false;
+  try {
+    return (
+      decodeURIComponent(match[1]!) === captain.environmentId &&
+      decodeURIComponent(match[2]!) === captain.threadId
+    );
+  } catch {
+    return false;
+  }
 }
 
-const ValidatedCaptainQuickAction = DesktopCaptainQuickActionSchema.check(
-  Schema.makeFilter(
-    (captain) => isAllowedCaptainDeepLink(captain.deepLinkUrl) || "Invalid captain deep link URL.",
-  ),
-);
+/** Validates captain quick actions per row so one malformed entry never breaks the entire menu. */
+export function sanitizeDesktopCaptainQuickActions(rawItems: ReadonlyArray<unknown>): {
+  readonly captains: ReadonlyArray<DesktopCaptainQuickAction>;
+  readonly skippedCount: number;
+} {
+  const captains: DesktopCaptainQuickAction[] = [];
+  let skippedCount = 0;
+  for (const item of rawItems) {
+    if (captains.length >= MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS) {
+      skippedCount += 1;
+      continue;
+    }
+    const decoded = decodeCaptainQuickAction(item);
+    if (Option.isNone(decoded) || !isAllowedCaptainQuickAction(decoded.value)) {
+      skippedCount += 1;
+      continue;
+    }
+    captains.push(decoded.value);
+  }
+  return { captains, skippedCount };
+}
 
-const CaptainQuickActionsPayload = Schema.Array(ValidatedCaptainQuickAction).check(
-  Schema.isMaxLength(MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS),
-);
+function quoteWindowsArg(value: string): string {
+  // Double backslashes immediately before a quote or end of string per CommandLineToArgvW.
+  const escaped = value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+  return `"${escaped}"`;
+}
 
 export interface MacDockMenuHandlers {
   readonly onNewChat: () => void;
@@ -50,6 +90,7 @@ export interface CaptainQuickActionsAdapter {
   readonly setWindowsUserTasks: (tasks: Electron.Task[]) => void;
   readonly onLocaleChange: (listener: () => void) => () => void;
   readonly resolveMessage: M;
+  readonly watchSenderDestroyed?: (senderId: number, onDestroyed: () => void) => () => void;
 }
 
 const defaultAdapter: CaptainQuickActionsAdapter = {
@@ -61,6 +102,19 @@ const defaultAdapter: CaptainQuickActionsAdapter = {
   },
   onLocaleChange,
   resolveMessage: m,
+  watchSenderDestroyed: (senderId, onDestroyed) => {
+    const contents = Electron.webContents.fromId(senderId);
+    if (!contents || contents.isDestroyed()) {
+      onDestroyed();
+      return () => {};
+    }
+    contents.once("destroyed", onDestroyed);
+    return () => {
+      if (!contents.isDestroyed()) {
+        contents.removeListener("destroyed", onDestroyed);
+      }
+    };
+  },
 };
 
 /**
@@ -92,14 +146,15 @@ export function buildMacDockMenuTemplate(
 
   for (let index = captains.length - 1; index >= 0; index -= 1) {
     const captain = captains[index]!;
+    const displayTitle = captain.title.trim() || resolve(msg("Captain"));
     const sublabel =
-      captain.subtitle && captain.subtitle !== captain.title
+      captain.subtitle && captain.subtitle !== displayTitle
         ? captain.subtitle
         : captain.captainKind === "chief"
           ? resolve(msg("Chief of captains"))
           : undefined;
     template.push({
-      label: captain.title.replaceAll("&", "&&"),
+      label: displayTitle.replaceAll("&", "&&"),
       ...(sublabel !== undefined ? { sublabel } : {}),
       click: () => handlers.onOpenCaptain(captain),
     });
@@ -109,8 +164,8 @@ export function buildMacDockMenuTemplate(
 }
 
 /**
- * Builds Windows taskbar Jump List user tasks for ALL active captains, ordered so the highest-
- * priority captain (Chief) sits at the bottom of the Tasks section closest to the taskbar icon.
+ * Windows Jump List user tasks for the top 10 active captains, reversed so Chief sits at the
+ * bottom of the Tasks section closest to the taskbar icon without being truncated by Windows Shell.
  */
 export function buildWindowsUserTasks(
   captains: ReadonlyArray<DesktopCaptainQuickAction>,
@@ -118,23 +173,26 @@ export function buildWindowsUserTasks(
   resolve: M = m,
 ): Electron.Task[] {
   if (captains.length === 0) return [];
+  const visible = captains.slice(0, MAX_WINDOWS_JUMP_LIST_TASKS);
   const tasks: Electron.Task[] = [];
-  for (let index = captains.length - 1; index >= 0; index -= 1) {
-    const captain = captains[index]!;
+  for (let index = visible.length - 1; index >= 0; index -= 1) {
+    const captain = visible[index]!;
+    const displayTitle = captain.title.trim() || resolve(msg("Captain"));
     const args = launch.isPackaged
       ? captain.deepLinkUrl
-      : `"${launch.appPath}" ${captain.deepLinkUrl}`;
+      : `${quoteWindowsArg(launch.appPath)} ${captain.deepLinkUrl}`;
     const description =
-      captain.subtitle ??
-      (captain.captainKind === "chief"
-        ? resolve(msg("Chief of captains"))
-        : resolve(msg("Captain")));
+      captain.subtitle && captain.subtitle !== displayTitle
+        ? captain.subtitle
+        : captain.captainKind === "chief"
+          ? resolve(msg("Chief of captains"))
+          : resolve(msg("Captain"));
     tasks.push({
       program: launch.execPath,
       arguments: args,
       iconPath: launch.execPath,
       iconIndex: 0,
-      title: captain.title,
+      title: displayTitle,
       description,
     });
   }
@@ -154,7 +212,10 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
     const runPromise = Effect.runPromiseWith(context);
     const runSync = Effect.runSyncWith(context);
 
+    const captainsBySender = new Map<number, ReadonlyArray<DesktopCaptainQuickAction>>();
+    const senderDestroyCleanups = new Map<number, () => void>();
     let currentCaptains: ReadonlyArray<DesktopCaptainQuickAction> = [];
+    let hasApplied = false;
 
     const handlers: MacDockMenuHandlers = {
       onNewChat: () => {
@@ -179,6 +240,37 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
             ),
         );
       },
+    };
+
+    const resolveEffectiveCaptains = (
+      senderId: number | undefined,
+      nextCaptains: ReadonlyArray<DesktopCaptainQuickAction>,
+    ): ReadonlyArray<DesktopCaptainQuickAction> => {
+      if (senderId === undefined) return nextCaptains;
+      captainsBySender.delete(senderId);
+      captainsBySender.set(senderId, nextCaptains);
+      if (!senderDestroyCleanups.has(senderId) && adapter.watchSenderDestroyed) {
+        let disposedWatcher = false;
+        const cleanup = adapter.watchSenderDestroyed(senderId, () => {
+          if (disposedWatcher) return;
+          disposedWatcher = true;
+          captainsBySender.delete(senderId);
+          senderDestroyCleanups.delete(senderId);
+        });
+        if (!disposedWatcher) {
+          senderDestroyCleanups.set(senderId, () => {
+            disposedWatcher = true;
+            cleanup();
+          });
+        }
+      }
+      if (nextCaptains.length > 0) return nextCaptains;
+      // Preserve a live window's non-empty captains if a freshly opened secondary window sends [].
+      let fallback: ReadonlyArray<DesktopCaptainQuickAction> = [];
+      for (const list of captainsBySender.values()) {
+        if (list.length > 0) fallback = list;
+      }
+      return fallback;
     };
 
     const apply = (captains: ReadonlyArray<DesktopCaptainQuickAction>) => {
@@ -213,18 +305,31 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
     };
 
     const unsubscribeLocale = adapter.onLocaleChange(() => {
-      apply(currentCaptains);
+      if (hasApplied) apply(currentCaptains);
     });
 
     yield* ipc.handle(
       DesktopIpc.makeIpcMethod({
         channel: SET_CAPTAIN_QUICK_ACTIONS_CHANNEL,
-        payload: CaptainQuickActionsPayload,
+        payload: CaptainQuickActionsRawPayload,
         result: Schema.Void,
-        handler: (captains) =>
+        handler: (rawItems, event) =>
           Effect.sync(() => {
-            currentCaptains = captains;
-            apply(captains);
+            const { captains, skippedCount } = sanitizeDesktopCaptainQuickActions(rawItems);
+            if (skippedCount > 0) {
+              runSync(
+                Effect.logWarning(
+                  `Skipped ${skippedCount} invalid captain quick action(s) from desktop IPC`,
+                ),
+              );
+            }
+            // Do not wipe a live menu when a non-empty payload had zero valid entries.
+            if (rawItems.length > 0 && captains.length === 0) return;
+            const effective = resolveEffectiveCaptains(event?.sender.id, captains);
+            if (hasApplied && effective === currentCaptains) return;
+            currentCaptains = effective;
+            hasApplied = true;
+            apply(currentCaptains);
           }),
       }),
     );
@@ -233,6 +338,9 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         unsubscribeLocale();
+        for (const cleanup of senderDestroyCleanups.values()) cleanup();
+        senderDestroyCleanups.clear();
+        captainsBySender.clear();
         clearMacDockMenu();
       }),
     );

@@ -1,4 +1,6 @@
 import { it } from "@effect/vitest";
+import { buildCaptainQuickActions } from "@t3tools/client-runtime/captain-quick-actions";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { DesktopCaptainQuickAction } from "@t3tools/contracts/ipc";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
@@ -14,6 +16,8 @@ import {
   buildMacDockMenuTemplate,
   buildWindowsUserTasks,
   installCaptainQuickActions,
+  MAX_WINDOWS_JUMP_LIST_TASKS,
+  sanitizeDesktopCaptainQuickActions,
 } from "./captainQuickActions.ts";
 
 const ENV_ID = "a0dbf765-2746-4963-b6a6-1b6d112c00ed";
@@ -77,7 +81,6 @@ describe("captainQuickActions builders", () => {
       },
     ]);
 
-    // Click New chat and bottom-most Chief item.
     template[0]?.click?.({} as never, undefined, {} as never);
     expect(onNewChat).toHaveBeenCalledTimes(1);
 
@@ -85,21 +88,34 @@ describe("captainQuickActions builders", () => {
     expect(onOpenCaptain).toHaveBeenCalledWith(FIVE_CAPTAINS[0]);
   });
 
-  it("escapes ampersands in macOS Dock menu captain labels and omits Captains header when empty", () => {
+  it("escapes ampersands, localizes blank titles to Captain, and omits Captains header when empty", () => {
     const empty = buildMacDockMenuTemplate([], { onNewChat: vi.fn(), onOpenCaptain: vi.fn() }, m);
     expect(empty.map((item) => item.label)).toEqual(["New chat"]);
 
-    const amp = buildMacDockMenuTemplate(
-      [makeCaptain(1, { title: "R&D captain", subtitle: "research" })],
+    const built = buildMacDockMenuTemplate(
+      [
+        makeCaptain(1, { title: "R&D captain", subtitle: "research" }),
+        makeCaptain(2, { title: "", subtitle: "Captain" }),
+      ],
       { onNewChat: vi.fn(), onOpenCaptain: vi.fn() },
       m,
     );
-    expect(amp.at(-1)?.label).toBe("R&&D captain");
+    expect(built.at(-1)?.label).toBe("R&&D captain");
+    expect(built.at(-2)?.label).toBe("Captain");
+    expect(built.at(-2)?.sublabel).toBeUndefined();
   });
 
-  it("builds Windows Jump List user tasks for ALL captains ordered closest to the taskbar icon", () => {
+  it("caps Windows Jump List at 10 captains before reversing (keeping Chief closest to taskbar) and escapes trailing backslashes", () => {
+    const twelve = Array.from({ length: 12 }, (_, index) =>
+      makeCaptain(index, {
+        threadId: index === 0 ? "mcp:launch:chief01" : `thread-${index}`,
+        title: index === 0 ? "captain of captains" : `captain ${index}`,
+        ...(index === 1 ? { subtitle: "t3code" } : {}),
+      }),
+    );
+
     const packaged = buildWindowsUserTasks(
-      FIVE_CAPTAINS,
+      twelve,
       {
         execPath: "C:\\Program Files\\T3 Code\\T3 Code.exe",
         isPackaged: true,
@@ -108,26 +124,25 @@ describe("captainQuickActions builders", () => {
       m,
     );
 
-    expect(packaged).toHaveLength(5);
-    expect(packaged.map((task) => [task.title, task.arguments, task.description])).toEqual([
-      ["captain death", `t3-thread://v2/${ENV_ID}/thread-death`, "death"],
-      ["captain silvia", `t3-thread://v2/${ENV_ID}/thread-silvia`, "Captain"],
-      ["captain tandem", `t3-thread://v2/${ENV_ID}/thread-tandem`, "Tandem & Co"],
-      ["captain t3", `t3-thread://v2/${ENV_ID}/thread-t3`, "t3code"],
-      ["captain of captains", `t3-thread://v2/${ENV_ID}/mcp:launch:chief01`, "Chief of captains"],
-    ]);
+    expect(packaged).toHaveLength(MAX_WINDOWS_JUMP_LIST_TASKS);
+    expect(packaged[0]?.title).toBe("captain 9");
+    expect(packaged.at(-1)).toMatchObject({
+      title: "captain of captains",
+      arguments: `t3-thread://v2/${ENV_ID}/mcp:launch:chief01`,
+      description: "Chief of captains",
+    });
 
-    const unpackaged = buildWindowsUserTasks(
+    const unpackagedWithTrailingSlash = buildWindowsUserTasks(
       FIVE_CAPTAINS.slice(0, 1),
       {
         execPath: "C:\\electron.exe",
         isPackaged: false,
-        appPath: "C:\\dev\\t3code\\apps\\desktop",
+        appPath: "C:\\dev\\t3code\\apps\\desktop\\",
       },
       m,
     );
-    expect(unpackaged[0]?.arguments).toBe(
-      `"C:\\dev\\t3code\\apps\\desktop" t3-thread://v2/${ENV_ID}/mcp:launch:chief01`,
+    expect(unpackagedWithTrailingSlash[0]?.arguments).toBe(
+      `"C:\\dev\\t3code\\apps\\desktop\\\\" t3-thread://v2/${ENV_ID}/mcp:launch:chief01`,
     );
 
     expect(
@@ -142,6 +157,40 @@ describe("captainQuickActions builders", () => {
       ),
     ).toEqual([]);
   });
+
+  it("sanitizes per row without rejecting valid entries and verifies deepLinkUrl matches environmentId + threadId", () => {
+    // 300-char title + valid captain from client-runtime both survive cleanly.
+    const runtimeBuilt = buildCaptainQuickActions([
+      {
+        environmentId: EnvironmentId.make(ENV_ID),
+        id: ThreadId.make("thread-long"),
+        title: `${"Long captain title ".repeat(20)}\nwith newline`,
+        captainKind: "chief",
+      },
+      {
+        environmentId: EnvironmentId.make(ENV_ID),
+        id: ThreadId.make("captain's-thread"),
+        title: "captain quote",
+      },
+    ]);
+    const fromRuntime = sanitizeDesktopCaptainQuickActions(runtimeBuilt);
+    expect(fromRuntime.skippedCount).toBe(0);
+    expect(fromRuntime.captains).toHaveLength(2);
+    expect(fromRuntime.captains[0]?.title.length).toBeLessThanOrEqual(256);
+
+    // Mixed raw IPC payload: skips bad rows (300-char raw title, /new?prompt=, wrong thread, bad href) and keeps valid rows.
+    const mixed = sanitizeDesktopCaptainQuickActions([
+      makeCaptain(1, { title: "x".repeat(300) }),
+      makeCaptain(2, { deepLinkUrl: "https://app.t3.codes/new?prompt=steal" }),
+      makeCaptain(3, { deepLinkUrl: `t3-thread://v2/${ENV_ID}/different-thread` }),
+      makeCaptain(4, { href: "/settings/labs" }),
+      makeCaptain(5, { deepLinkUrl: `t3-thread://v2/${ENV_ID}/bad" --flag` }),
+      FIVE_CAPTAINS[0],
+      FIVE_CAPTAINS[1],
+    ]);
+    expect(mixed.skippedCount).toBe(5);
+    expect(mixed.captains.map((c) => c.threadId)).toEqual(["mcp:launch:chief01", "thread-t3"]);
+  });
 });
 
 interface TestRuntimeContext {
@@ -152,6 +201,7 @@ interface TestRuntimeContext {
   readonly windowsTaskCalls: Array<Electron.Task[]>;
   readonly appListeners: Map<string, () => void>;
   readonly localeListeners: Set<() => void>;
+  readonly destroySender: (senderId: number) => void;
 }
 
 function runWithPlatform(
@@ -165,6 +215,7 @@ function runWithPlatform(
   const windowsTaskCalls: Array<Electron.Task[]> = [];
   const appListeners = new Map<string, () => void>();
   const localeListeners = new Set<() => void>();
+  const senderDestroyListeners = new Map<number, () => void>();
 
   return Effect.scoped(
     Effect.gen(function* () {
@@ -180,6 +231,12 @@ function runWithPlatform(
           return () => localeListeners.delete(listener);
         },
         resolveMessage: m,
+        watchSenderDestroyed: (senderId, onDestroyed) => {
+          senderDestroyListeners.set(senderId, onDestroyed);
+          return () => {
+            senderDestroyListeners.delete(senderId);
+          };
+        },
       });
       yield* body({
         handlers,
@@ -189,6 +246,11 @@ function runWithPlatform(
         windowsTaskCalls,
         appListeners,
         localeListeners,
+        destroySender: (senderId) => {
+          const listener = senderDestroyListeners.get(senderId);
+          senderDestroyListeners.delete(senderId);
+          listener?.();
+        },
       });
     }),
   ).pipe(
@@ -242,12 +304,18 @@ function runWithPlatform(
         removeAllListeners: vi.fn(),
       }),
     ),
-    Effect.map(() => ({ appListeners, localeListeners, windowsTaskCalls, handlers })),
+    Effect.map(() => ({
+      appListeners,
+      localeListeners,
+      windowsTaskCalls,
+      handlers,
+      senderDestroyListeners,
+    })),
   );
 }
 
 it.effect(
-  "validates IPC, updates macOS Dock menu with all captains, routes clicks, refreshes on locale change, and clears on quit/disposal",
+  "validates per-row IPC, protects Dock menu from secondary window empty publishes, routes clicks, refreshes on locale change, and clears on quit",
   () =>
     Effect.gen(function* () {
       const after = yield* runWithPlatform(
@@ -259,26 +327,40 @@ it.effect(
           macDockTemplates,
           appListeners,
           localeListeners,
+          destroySender,
         }) =>
           Effect.gen(function* () {
             const handler = handlers.get("desktop:set-captain-quick-actions")!;
-            const event = { sender: { id: 1 } };
+            const mainEvent = { sender: { id: 1 } };
+            const secondWindowEvent = { sender: { id: 2 } };
 
-            for (const invalid of [
-              "not-an-array",
-              [makeCaptain(1, { deepLinkUrl: "https://evil.example/threads/a/b" })],
-              [makeCaptain(1, { deepLinkUrl: "file:///etc/passwd" })],
-              [makeCaptain(1, { deepLinkUrl: `t3-thread://v2/${ENV_ID}/bad" --flag` })],
-              [makeCaptain(1, { href: "/settings/labs" })],
-            ]) {
-              yield* Effect.promise(() => expect(handler(event, invalid)).rejects.toBeDefined());
-            }
+            // Non-array payload is still rejected at the top level.
+            yield* Effect.promise(() =>
+              expect(handler(mainEvent, "not-an-array")).rejects.toBeDefined(),
+            );
+            // All-invalid non-empty payload is ignored without applying an empty Dock menu.
+            yield* Effect.promise(() =>
+              Promise.resolve(
+                handler(mainEvent, [
+                  makeCaptain(1, { deepLinkUrl: "https://evil.example/threads/a/b" }),
+                ]),
+              ),
+            );
             expect(macDockTemplates).toHaveLength(0);
 
-            yield* Effect.promise(() => Promise.resolve(handler(event, FIVE_CAPTAINS)));
+            // Mixed payload with one bad row + 5 valid captains renders all 5 valid captains.
+            yield* Effect.promise(() =>
+              Promise.resolve(
+                handler(mainEvent, [makeCaptain(99, { title: "z".repeat(300) }), ...FIVE_CAPTAINS]),
+              ),
+            );
             expect(macDockTemplates).toHaveLength(1);
             const builtTemplate = macDockTemplates[0]!;
             expect(builtTemplate.at(-1)?.label).toBe("captain of captains");
+
+            // Secondary window booting with [] must NOT wipe the live main window's captains.
+            yield* Effect.promise(() => Promise.resolve(handler(secondWindowEvent, [])));
+            expect(macDockTemplates).toHaveLength(1);
 
             // Clicking a captain focuses/opens via DesktopWebLinks.receive.
             builtTemplate.at(-1)?.click?.({} as never, undefined, {} as never);
@@ -292,8 +374,9 @@ it.effect(
             for (const listener of localeListeners) listener();
             expect(macDockTemplates).toHaveLength(2);
 
-            // Empty list clears captains while keeping New chat.
-            yield* Effect.promise(() => Promise.resolve(handler(event, [])));
+            // Closing the secondary window cleans up its sender; main window clearing to [] now clears Dock menu.
+            destroySender(2);
+            yield* Effect.promise(() => Promise.resolve(handler(mainEvent, [])));
             expect(macDockTemplates.at(-1)?.map((item) => item.label)).toEqual(["New chat"]);
 
             // before-quit clears the Dock menu.
@@ -305,6 +388,7 @@ it.effect(
       expect(after.appListeners.size).toBe(0);
       expect(after.localeListeners.size).toBe(0);
       expect(after.handlers.size).toBe(0);
+      expect(after.senderDestroyListeners.size).toBe(0);
     }),
 );
 

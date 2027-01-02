@@ -28,11 +28,14 @@ const quickActionsState = vi.hoisted(() => ({
   unreadSubscribers: [] as Array<(count: number) => void>,
   captains: [] as ReadonlyArray<CaptainQuickAction>,
   captainSubscribers: [] as Array<(captains: ReadonlyArray<CaptainQuickAction>) => void>,
+  ready: true,
+  readySubscribers: [] as Array<(ready: boolean) => void>,
   pendingAppIntentHrefs: [] as string[],
   appIntentListeners: [] as Array<(event: { href?: string }) => void>,
   stopAppIntentNavigation: vi.fn<() => void>(),
   unreadAtom: Symbol("unreadNotificationCountAtom"),
   captainsAtom: Symbol("captainQuickActionsAtom"),
+  readyAtom: Symbol("captainQuickActionsReadyAtom"),
 }));
 
 vi.mock("expo", () => ({
@@ -115,13 +118,16 @@ vi.mock("../agent-awareness/unreadNotifications", () => ({
 }));
 vi.mock("./captainQuickActions", () => ({
   captainQuickActionsAtom: quickActionsState.captainsAtom,
+  captainQuickActionsReadyAtom: quickActionsState.readyAtom,
 }));
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
     get: (atom: unknown) =>
       atom === quickActionsState.captainsAtom
         ? quickActionsState.captains
-        : quickActionsState.unreadCount,
+        : atom === quickActionsState.readyAtom
+          ? quickActionsState.ready
+          : quickActionsState.unreadCount,
     subscribe: (
       atom: unknown,
       listener: (value: unknown) => void,
@@ -137,6 +143,16 @@ vi.mock("../../state/atom-registry", () => ({
             listener as (captains: ReadonlyArray<CaptainQuickAction>) => void,
           );
           if (index !== -1) quickActionsState.captainSubscribers.splice(index, 1);
+        };
+      }
+      if (atom === quickActionsState.readyAtom) {
+        quickActionsState.readySubscribers.push(listener as (ready: boolean) => void);
+        if (options?.immediate) listener(quickActionsState.ready);
+        return () => {
+          const index = quickActionsState.readySubscribers.indexOf(
+            listener as (ready: boolean) => void,
+          );
+          if (index !== -1) quickActionsState.readySubscribers.splice(index, 1);
         };
       }
       quickActionsState.unreadSubscribers.push(listener as (count: number) => void);
@@ -176,6 +192,11 @@ describe("installAppShortcuts", () => {
     for (const listener of quickActionsState.captainSubscribers) listener(captains);
   };
 
+  const setReady = (ready: boolean) => {
+    quickActionsState.ready = ready;
+    for (const listener of quickActionsState.readySubscribers) listener(ready);
+  };
+
   const setAppState = (nextState: "active" | "background" | "inactive") => {
     quickActionsState.appState = nextState;
     for (const listener of quickActionsState.appStateListeners) listener(nextState);
@@ -198,6 +219,8 @@ describe("installAppShortcuts", () => {
     quickActionsState.unreadSubscribers.length = 0;
     quickActionsState.captains = [];
     quickActionsState.captainSubscribers.length = 0;
+    quickActionsState.ready = true;
+    quickActionsState.readySubscribers.length = 0;
     quickActionsState.pendingAppIntentHrefs.length = 0;
     quickActionsState.appIntentListeners.length = 0;
     quickActionsState.stopAppIntentNavigation.mockReset();
@@ -568,5 +591,29 @@ describe("installAppShortcuts", () => {
     dispose();
     expect(quickActionsState.stopAppIntentNavigation).toHaveBeenCalledTimes(1);
     expect(quickActionsState.appIntentListeners).toHaveLength(0);
+  });
+
+  it("holds initial empty publish during unhydrated cold launch so saved shortcuts do not flash fallbacks", async () => {
+    quickActionsState.os = "ios";
+    quickActionsState.ready = false;
+    quickActionsState.captains = [];
+
+    const dispose = installAppShortcuts(vi.fn());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).not.toHaveBeenCalled();
+
+    setReady(true);
+    await vi.waitFor(() => {
+      expect(quickActionsState.setItems).toHaveBeenCalledTimes(1);
+    });
+    expect(quickActionsState.setItems.mock.calls[0]?.[0]?.map((a) => a.id)).toEqual([
+      "new-task",
+      "usage",
+      "recents",
+      "unread-notifications",
+    ]);
+
+    dispose();
   });
 });

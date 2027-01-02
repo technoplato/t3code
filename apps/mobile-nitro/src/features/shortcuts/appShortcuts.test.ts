@@ -165,4 +165,27 @@ describe("appShortcuts", () => {
     ]);
     expect(appShortcutItemsEqual(items, [...items])).toBe(true);
   });
+
+  it("suppresses duplicate subtitles and localizes blank captain titles", () => {
+    const captains = buildCaptainQuickActions(
+      [
+        {
+          environmentId: ENV_ID,
+          id: ThreadId.make("thread-dup"),
+          title: "t3code",
+          subtitle: "t3code",
+        },
+        {
+          environmentId: ENV_ID,
+          id: ThreadId.make("thread-blank"),
+          title: "   ",
+        },
+      ],
+      { fallbackTitle: "" },
+    );
+
+    const items = buildAppShortcutItems(undefined, 0, captains);
+    expect(items[0]).toMatchObject({ title: "Captain", subtitle: "" });
+    expect(items[1]).toMatchObject({ title: "t3code", subtitle: "" });
+  });
 });

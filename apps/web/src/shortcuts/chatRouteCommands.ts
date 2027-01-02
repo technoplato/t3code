@@ -42,6 +42,7 @@ import { readPagePanelRef } from "../state/pagePanel";
 import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
+import { allEnvironmentShellsBootstrappedAtom } from "../state/shell";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
@@ -196,7 +197,26 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       if (environmentId && canOperatePreview(environmentId)) dispatchPreviewAction(action);
     };
 
-  const unregisterMenuNewChat = registerMenuAction("new-chat", () => startNewChatAction());
+  let cancelPendingMenuNewChat: (() => void) | null = null;
+  const runMenuNewChat = () => {
+    cancelPendingMenuNewChat?.();
+    cancelPendingMenuNewChat = null;
+    if (readProjects().length > 0 || appAtomRegistry.get(allEnvironmentShellsBootstrappedAtom)) {
+      startNewChatAction();
+      return;
+    }
+    cancelPendingMenuNewChat = appAtomRegistry.subscribe(
+      allEnvironmentShellsBootstrappedAtom,
+      (bootstrapped) => {
+        if (!bootstrapped && readProjects().length === 0) return;
+        cancelPendingMenuNewChat?.();
+        cancelPendingMenuNewChat = null;
+        startNewChatAction();
+      },
+    );
+  };
+
+  const unregisterMenuNewChat = registerMenuAction("new-chat", runMenuNewChat);
 
   const unregisterCommands = registerCommands(
     {
@@ -278,6 +298,8 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
   );
 
   return () => {
+    cancelPendingMenuNewChat?.();
+    cancelPendingMenuNewChat = null;
     unregisterMenuNewChat();
     unregisterCommands();
   };

@@ -81,13 +81,20 @@ export function buildQuickActions(
 
   const ios = platform === "ios";
   const captainActions: Action[] = captains.slice(0, limit).map((captain) => {
-    const subtitle =
-      captain.subtitle ??
-      (captain.captainKind === "chief" ? m(msg("Chief of captains")) : m(msg("Captain")));
+    const displayTitle = captain.title.trim() || m(msg("Captain"));
+    const candidateSubtitle =
+      captain.subtitle && captain.subtitle !== displayTitle
+        ? captain.subtitle
+        : captain.captainKind === "chief"
+          ? m(msg("Chief of captains"))
+          : captain.subtitle === displayTitle
+            ? undefined
+            : m(msg("Captain"));
+    const subtitle = candidateSubtitle !== displayTitle ? candidateSubtitle : undefined;
     return {
       id: captain.id,
-      title: captain.title,
-      ...(ios ? { subtitle } : {}),
+      title: displayTitle,
+      ...(ios && subtitle !== undefined ? { subtitle } : {}),
       icon: ios
         ? captain.captainKind === "chief"
           ? "symbol:crown"

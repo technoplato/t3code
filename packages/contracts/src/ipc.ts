@@ -1181,12 +1181,17 @@ export const DesktopRecentMediaFileSchema = Schema.Struct({
 });
 export type DesktopRecentMediaFile = typeof DesktopRecentMediaFileSchema.Type;
 
+export const MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS = 200;
+export const MAX_CAPTAIN_QUICK_ACTION_TEXT_LENGTH = 256;
+
 export const DesktopCaptainQuickActionSchema = Schema.Struct({
-  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(520)),
   environmentId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
   threadId: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
-  subtitle: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
+  title: Schema.String.check(Schema.isMaxLength(MAX_CAPTAIN_QUICK_ACTION_TEXT_LENGTH)),
+  subtitle: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(MAX_CAPTAIN_QUICK_ACTION_TEXT_LENGTH)),
+  ),
   captainKind: Schema.Literals(["project", "chief"]),
   href: Schema.String.check(
     Schema.isPattern(/^\/threads\/[^/?#]+\/[^/?#]+$/),

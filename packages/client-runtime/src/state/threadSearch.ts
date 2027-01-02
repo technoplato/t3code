@@ -50,6 +50,8 @@ export interface ThreadOpenLedger {
   ) => ThreadSearchSubject;
   /** A thread's recency alone, for callers that rank without searching. */
   readonly recency: (thread: ThreadSearchShell) => ThreadRecency;
+  /** Bumps whenever a local thread open updates recency so reactive rankers can re-sort. */
+  readonly revisionAtom: Atom.Atom<number>;
 }
 
 export function makeThreadOpenLedger(): ThreadOpenLedger {
@@ -61,6 +63,18 @@ export function makeThreadOpenLedger(): ThreadOpenLedger {
   // When this client last opened each thread, sent or not.
   const localOpens = new Map<EnvironmentId, Map<string, number>>();
   let lastOpenedKey: string | null = null;
+  let revision = 0;
+  const revisionListeners = new Set<() => void>();
+  const revisionAtom = Atom.make((get) => {
+    const onClaim = () => {
+      get.setSelf(revision);
+    };
+    revisionListeners.add(onClaim);
+    get.addFinalizer(() => {
+      revisionListeners.delete(onClaim);
+    });
+    return revision;
+  }).pipe(Atom.withLabel("thread-opens:revision"));
   // A keystroke ranks the same shells again, so a subject is built once per shell.
   const subjects = new WeakMap<
     ThreadSearchShell,
@@ -78,7 +92,11 @@ export function makeThreadOpenLedger(): ThreadOpenLedger {
         byThread = new Map();
         localOpens.set(environmentId, byThread);
       }
-      if (now > (byThread.get(threadId) ?? Number.NEGATIVE_INFINITY)) byThread.set(threadId, now);
+      if (now > (byThread.get(threadId) ?? Number.NEGATIVE_INFINITY)) {
+        byThread.set(threadId, now);
+        revision += 1;
+        for (const listener of revisionListeners) listener();
+      }
       const key = `${environmentId}:${threadId}`;
       if (
         key === lastOpenedKey &&
@@ -115,6 +133,7 @@ export function makeThreadOpenLedger(): ThreadOpenLedger {
     },
     recency: (thread) =>
       threadRecency(thread, localOpens.get(thread.environmentId)?.get(thread.id) ?? 0),
+    revisionAtom,
   };
 }
 

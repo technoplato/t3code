@@ -252,4 +252,29 @@ describe("buildQuickActions", () => {
     expect(buildQuickActions("android", undefined, 0, sampleCaptains(5), 10)).toHaveLength(4);
     expect(quickActionsEqual(clampedToTwo, [...clampedToTwo])).toBe(true);
   });
+
+  it("suppresses duplicate iOS subtitles and localizes blank captain titles", () => {
+    const captains = buildCaptainQuickActions(
+      [
+        {
+          environmentId: ENV_ID,
+          id: ThreadId.make("thread-dup"),
+          title: "t3code",
+          subtitle: "t3code",
+        },
+        {
+          environmentId: ENV_ID,
+          id: ThreadId.make("thread-blank"),
+          title: "   ",
+        },
+      ],
+      { fallbackTitle: "" },
+    );
+
+    const actions = buildQuickActions("ios", undefined, 0, captains);
+    expect(actions[0]).toMatchObject({ title: "Captain" });
+    expect("subtitle" in actions[0]!).toBe(false);
+    expect(actions[1]).toMatchObject({ title: "t3code" });
+    expect("subtitle" in actions[1]!).toBe(false);
+  });
 });

@@ -3,7 +3,7 @@ import { t3Platform } from "../../platform/native.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { unreadNotificationCountAtom } from "../../state/unreadNotifications.ts";
 import { createAppShortcutsController } from "./appShortcutsController.ts";
-import { captainQuickActionsAtom } from "./captainQuickActions.ts";
+import { captainQuickActionsAtom, captainQuickActionsReadyAtom } from "./captainQuickActions.ts";
 
 let installedRepublish: (() => void) | null = null;
 
@@ -23,6 +23,7 @@ export function installAppShortcuts(): () => void {
     registry: appAtomRegistry,
     captainsAtom: captainQuickActionsAtom,
     unreadCountAtom: unreadNotificationCountAtom,
+    readyAtom: captainQuickActionsReadyAtom,
   });
   installedRepublish = controller.republish;
   return () => {

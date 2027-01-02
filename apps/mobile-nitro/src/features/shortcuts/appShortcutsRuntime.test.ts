@@ -14,10 +14,11 @@ import { createAppShortcutsController } from "./appShortcutsController.ts";
 const ENV_ID = EnvironmentId.make("a0dbf765-2746-4963-b6a6-1b6d112c00ed");
 
 describe("createAppShortcutsController (mobile-nitro)", () => {
-  it("publishes active captains closest to the icon, dedupes unchanged updates, and routes tapped captains", () => {
+  it("holds initial empty publish until hydrated, publishes active captains closest to the icon, dedupes, and routes taps", () => {
     vi.useFakeTimers();
     const registry = AtomRegistry.make();
     const captainsAtom = Atom.make<ReadonlyArray<CaptainQuickAction>>([]);
+    const readyAtom = Atom.make(false);
     const unreadCountAtom = Atom.make(0);
     let shortcutListener: ((href: string) => void) | undefined;
     const setAppShortcuts = vi.fn<(items: AppShortcutItem[]) => void>();
@@ -35,6 +36,7 @@ describe("createAppShortcutsController (mobile-nitro)", () => {
         registry,
         captainsAtom,
         unreadCountAtom,
+        readyAtom,
       });
       expect(setAppShortcuts).not.toHaveBeenCalled();
 
@@ -46,7 +48,12 @@ describe("createAppShortcutsController (mobile-nitro)", () => {
         threadId: "mcp:launch:chief01",
       });
 
+      // Cold-start timer fires while still unhydrated: must NOT flash fallback shortcuts over saved ones.
       vi.advanceTimersByTime(800);
+      expect(setAppShortcuts).not.toHaveBeenCalled();
+
+      // Once hydrated with 0 captains, publishes the 4 fallback actions.
+      registry.set(readyAtom, true);
       expect(setAppShortcuts).toHaveBeenCalledTimes(1);
       expect(setAppShortcuts.mock.calls[0]?.[0]?.map((i) => i.id)).toEqual([
         "new-task",

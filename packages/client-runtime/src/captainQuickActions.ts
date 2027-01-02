@@ -1,13 +1,23 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { MAX_CAPTAIN_QUICK_ACTION_TEXT_LENGTH } from "@t3tools/contracts/ipc";
 import type { CaptainKind } from "@t3tools/contracts/orchestrationV2";
-import type { ThreadSearchSubject } from "@t3tools/shared/paletteSearch";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import { hostedThreadLink, threadLinkHref } from "@t3tools/shared/threadLinks";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 
+import {
+  AVAILABLE_CONNECTION_STATE,
+  connectionProjectionPhase,
+  type SupervisorConnectionState,
+} from "./connection/model.ts";
 import { compareCaptainsForPalette, type PaletteCaptainSortable } from "./keybindingRebind.ts";
 import type { ListedCaptain } from "./state/captain.ts";
+import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./state/connections.ts";
+import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./state/environmentShells.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
-import { threadSearchRecency } from "./state/threadSearch.ts";
+import { appThreadOpens, type ThreadOpenLedger } from "./state/threadSearch.ts";
 
 /** iOS SpringBoard and standard Android launchers cap Home Screen Quick Actions at 4 items. */
 export const MAX_MOBILE_QUICK_ACTIONS = 4;
@@ -34,7 +44,7 @@ export interface CaptainQuickAction {
 export interface BuildCaptainQuickActionsOptions {
   /** Maximum number of captain quick actions to return. Omit for all captains (e.g. desktop). */
   readonly maxCount?: number | undefined;
-  /** Title fallback when a captain thread has an empty or whitespace-only title. */
+  /** Title fallback when a captain thread has a blank title; pass `""` to localize in the UI layer. */
   readonly fallbackTitle?: string | undefined;
   /** Optional custom subtitle builder; takes precedence over `captain.subtitle`. */
   readonly resolveSubtitle?: ((captain: CaptainQuickActionInput) => string | undefined) | undefined;
@@ -44,9 +54,27 @@ const EMPTY_CAPTAIN_QUICK_ACTIONS: ReadonlyArray<CaptainQuickAction> = [];
 
 // `parseThreadLinkDeepLink` splits v2 URLs on `?` and `#`, strips trailing `/`, and passes raw
 // path segments without percent-decoding. Fall back to a hosted link when either ID contains
-// characters that would change how a v2 URL splits or parses (or break Windows argv quoting).
-const UNSAFE_V2_ENVIRONMENT_SEGMENT = /[/?#"\s<>\\\p{Cc}]/u;
-const UNSAFE_V2_THREAD_SEGMENT = /[?#"\s<>\\\p{Cc}]|\/$/u;
+// characters that alter v2 parsing or Windows argv quoting (including `'`).
+const UNSAFE_V2_ENVIRONMENT_SEGMENT = /[/?#"'\s<>\\\p{Cc}]/u;
+const UNSAFE_V2_THREAD_SEGMENT = /[?#"'\s<>\\\p{Cc}]|\/$/u;
+
+/** Collapses line breaks/whitespace to single spaces and truncates cleanly within UTF-16 limit. */
+export function sanitizeQuickActionText(
+  value: string | undefined,
+  maxLength = MAX_CAPTAIN_QUICK_ACTION_TEXT_LENGTH,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const collapsed = value.replace(/\s+/g, " ").trim();
+  if (collapsed.length === 0) return undefined;
+  if (collapsed.length <= maxLength) return collapsed;
+  let end = maxLength;
+  const lastCode = collapsed.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  const truncated = collapsed.slice(0, end).trimEnd();
+  return truncated.length > 0 ? truncated : undefined;
+}
 
 /** Builds the canonical in-app shortcut path `/threads/<encodedEnv>/<encodedThread>`. */
 export function captainThreadHref(environmentId: EnvironmentId, threadId: ThreadId): string {
@@ -99,11 +127,6 @@ export function captainQuickActionsEqual(
   });
 }
 
-function normalizeSubtitle(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : undefined;
-}
-
 /**
  * Ranks active captains using the shared Command Palette order (Chief first -> active before
  * settled -> recency -> title) and builds URI-safe quick action descriptors for mobile and desktop.
@@ -136,19 +159,23 @@ export function buildCaptainQuickActions(
       left.id.localeCompare(right.id),
   );
 
-  const fallbackTitle = options?.fallbackTitle?.trim() || "Captain";
+  const fallbackTitle =
+    options?.fallbackTitle === undefined
+      ? "Captain"
+      : (sanitizeQuickActionText(options.fallbackTitle) ?? "");
   const limited = Number.isFinite(limit) ? unique.slice(0, limit) : unique;
 
   return limited.map((captain) => {
     const href = captainThreadHref(captain.environmentId, captain.id);
-    const subtitle = normalizeSubtitle(
+    const title = sanitizeQuickActionText(captain.title) ?? fallbackTitle;
+    const subtitle = sanitizeQuickActionText(
       options?.resolveSubtitle ? options.resolveSubtitle(captain) : captain.subtitle,
     );
     return {
       id: `thread:${href}`,
       environmentId: captain.environmentId,
       threadId: captain.id,
-      title: captain.title.trim() || fallbackTitle,
+      title,
       ...(subtitle !== undefined ? { subtitle } : {}),
       captainKind: captain.captainKind ?? "project",
       href,
@@ -157,24 +184,9 @@ export function buildCaptainQuickActions(
   });
 }
 
-function threadSearchForCaptainShell(
-  shell: EnvironmentThreadShell,
-): Pick<ThreadSearchSubject, "activityAt" | "opens" | "settled"> {
-  const { activityAt, opens } = threadSearchRecency(shell);
-  const settled =
-    shell.settledOverride === "settled" ||
-    (shell.settledOverride !== "active" && shell.settledAt !== null);
-  return {
-    activityAt,
-    opens,
-    ...(settled ? { settled: true } : {}),
-  };
-}
-
 /**
  * Shared reactive derivation of ranked captain quick actions built on `listedCaptainsAtom`.
- * Optionally enriches captains with recency (`navigationThreadShellsAtom`), project subtitle
- * (`projectsAtom`), and per-environment Captain Mode gating, with deep-equality dedupe.
+ * Reuses `ThreadOpenLedger.subject` so local opens and manual-settle semantics match Command Palette.
  */
 export function createCaptainQuickActionsAtom(input: {
   readonly listedCaptainsAtom: Atom.Atom<ReadonlyArray<ListedCaptain>>;
@@ -185,10 +197,16 @@ export function createCaptainQuickActionsAtom(input: {
   readonly captainModeEnabledForEnvironment?:
     | ((get: Atom.AtomContext, environmentId: EnvironmentId) => boolean)
     | undefined;
+  readonly threadOpens?: ThreadOpenLedger | undefined;
+  readonly fallbackTitle?: string | undefined;
   readonly maxCount?: number | undefined;
   readonly label?: string | undefined;
 }): Atom.Atom<ReadonlyArray<CaptainQuickAction>> {
+  const threadOpens = input.threadOpens ?? appThreadOpens;
   const atom = Atom.make((get): ReadonlyArray<CaptainQuickAction> => {
+    // Re-rank whenever this client opens a thread so quick actions stay aligned with Command Palette.
+    get(threadOpens.revisionAtom);
+
     const listed = get(input.listedCaptainsAtom);
     if (listed.length === 0) return EMPTY_CAPTAIN_QUICK_ACTIONS;
 
@@ -226,15 +244,100 @@ export function createCaptainQuickActionsAtom(input: {
       return {
         ...captain,
         ...(projectTitle !== undefined ? { subtitle: projectTitle } : {}),
-        ...(shell !== undefined ? { threadSearch: threadSearchForCaptainShell(shell) } : {}),
+        ...(shell !== undefined
+          ? { threadSearch: threadOpens.subject(shell, projectTitle ?? null) }
+          : {}),
       };
     });
 
-    return buildCaptainQuickActions(
-      enriched,
-      input.maxCount !== undefined ? { maxCount: input.maxCount } : undefined,
-    );
+    const options: { maxCount?: number; fallbackTitle?: string } = {};
+    if (input.maxCount !== undefined) options.maxCount = input.maxCount;
+    if (input.fallbackTitle !== undefined) options.fallbackTitle = input.fallbackTitle;
+    return buildCaptainQuickActions(enriched, options);
   }).pipe(Atom.withEquality(captainQuickActionsEqual));
+
+  return input.label ? atom.pipe(Atom.withLabel(input.label)) : atom;
+}
+
+function isEnvironmentDisconnectedForBootstrap(connection: SupervisorConnectionState): boolean {
+  if (
+    connection.phase === "available" ||
+    connectionProjectionPhase(connection) !== "disconnected"
+  ) {
+    return false;
+  }
+  if (connection.phase === "backoff" && connection.desired && connection.attempt <= 2) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * True once enabled environments have hydrated their shells (and Captain Mode config for any
+ * environment that holds captains) so cold launches do not clobber OS quick actions with `[]`.
+ */
+export function createCaptainQuickActionsReadyAtom<E = unknown>(input: {
+  readonly baseReadyAtom?: Atom.Atom<boolean> | undefined;
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly shellStateValueAtom: (environmentId: EnvironmentId) => Atom.Atom<EnvironmentShellState>;
+  readonly connectionStateAtom?:
+    | ((
+        environmentId: EnvironmentId,
+      ) => Atom.Atom<AsyncResult.AsyncResult<SupervisorConnectionState, E>>)
+    | undefined;
+  readonly serverConfigValueAtom?:
+    | ((environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>)
+    | undefined;
+  readonly listedCaptainsAtom?: Atom.Atom<ReadonlyArray<ListedCaptain>> | undefined;
+  readonly label?: string | undefined;
+}): Atom.Atom<boolean> {
+  const atom = Atom.make((get): boolean => {
+    if (input.baseReadyAtom !== undefined && !get(input.baseReadyAtom)) {
+      return false;
+    }
+    const catalog = get(input.catalogValueAtom);
+    if (!catalog.isReady) {
+      return false;
+    }
+
+    const isDisconnected = (environmentId: EnvironmentId): boolean => {
+      if (input.connectionStateAtom === undefined) return false;
+      const connection = AsyncResult.getOrElse(
+        get(input.connectionStateAtom(environmentId)),
+        () => AVAILABLE_CONNECTION_STATE,
+      );
+      return isEnvironmentDisconnectedForBootstrap(connection);
+    };
+
+    for (const environmentId of enabledEnvironmentIds(catalog)) {
+      const shell = get(input.shellStateValueAtom(environmentId));
+      if (Option.isSome(shell.snapshot)) {
+        continue;
+      }
+      if (shell === EMPTY_SHELL_STATE && input.connectionStateAtom === undefined) {
+        return false;
+      }
+      if (!isDisconnected(environmentId)) {
+        return false;
+      }
+    }
+
+    if (input.serverConfigValueAtom !== undefined && input.listedCaptainsAtom !== undefined) {
+      const checkedEnvironments = new Set<EnvironmentId>();
+      for (const captain of get(input.listedCaptainsAtom)) {
+        if (checkedEnvironments.has(captain.environmentId)) continue;
+        checkedEnvironments.add(captain.environmentId);
+        if (
+          get(input.serverConfigValueAtom(captain.environmentId)) === null &&
+          !isDisconnected(captain.environmentId)
+        ) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  });
 
   return input.label ? atom.pipe(Atom.withLabel(input.label)) : atom;
 }

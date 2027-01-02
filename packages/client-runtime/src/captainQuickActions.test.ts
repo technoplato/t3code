@@ -11,10 +11,19 @@ import {
   captainThreadHref,
   clampMobileQuickActionCount,
   createCaptainQuickActionsAtom,
+  createCaptainQuickActionsReadyAtom,
+  sanitizeQuickActionText,
   type CaptainQuickActionInput,
 } from "./captainQuickActions.ts";
+import { AVAILABLE_CONNECTION_STATE, type SupervisorConnectionState } from "./connection/model.ts";
 import type { ListedCaptain } from "./state/captain.ts";
+import type { EnvironmentCatalogState } from "./state/connections.ts";
+import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "./state/environmentShells.ts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "./state/models.ts";
+import { makeThreadOpenLedger } from "./state/threadSearch.ts";
+import type { ServerConfig } from "@t3tools/contracts/server";
+import * as Option from "effect/Option";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 const ENV_MAIN = EnvironmentId.make("a0dbf765-2746-4963-b6a6-1b6d112c00ed");
 const ENV_REMOTE = EnvironmentId.make("env-remote");
@@ -167,7 +176,7 @@ describe("captainQuickActions", () => {
     expect(promptLinkAppPath(action!.deepLinkUrl)).toBe(`/${ENV_MAIN}/mcp%3Alaunch%3Adeadbeef1234`);
   });
 
-  it("falls back to hostedThreadLink for IDs containing characters unsafe for v2 links", () => {
+  it("falls back to hostedThreadLink for IDs containing characters unsafe for v2 links including single quotes", () => {
     const envWithSlash = EnvironmentId.make("env/with space");
     const threadWithQuery = ThreadId.make("thread?foo#bar");
     const href = captainThreadHref(envWithSlash, threadWithQuery);
@@ -176,9 +185,35 @@ describe("captainQuickActions", () => {
     expect(href).toBe("/threads/env%2Fwith%20space/thread%3Ffoo%23bar");
     expect(deepLinkUrl).toBe("https://app.t3.codes/threads/env%2Fwith%20space/thread%3Ffoo%23bar");
     expect(promptLinkAppPath(deepLinkUrl)).toBe("/env%2Fwith%20space/thread%3Ffoo%23bar");
+
+    const threadWithQuote = ThreadId.make("captain's-thread");
+    const quoteDeepLink = captainThreadDeepLinkUrl(ENV_MAIN, threadWithQuote);
+    expect(quoteDeepLink).toBe(`https://app.t3.codes/threads/${ENV_MAIN}/captain%27s-thread`);
+    expect(quoteDeepLink).not.toContain("'");
+    expect(promptLinkAppPath(quoteDeepLink)).toBe(`/${ENV_MAIN}/captain%27s-thread`);
   });
 
-  it("deduplicates repeated captains and normalizes blank titles and subtitles", () => {
+  it("collapses whitespace/newlines and truncates >256-char titles and subtitles without splitting surrogates", () => {
+    const longTitle = `  first line\r\n\tsecond   line ${"a".repeat(260)}😀`;
+    const longSubtitle = `proj\n${"b".repeat(300)}`;
+    const actions = buildCaptainQuickActions([
+      makeCaptain({ id: "thread-long", title: longTitle, subtitle: longSubtitle }),
+      makeCaptain({ id: "thread-normal", title: "captain t3", subtitle: "t3code" }),
+    ]);
+
+    const longAction = actions.find((a) => a.threadId === "thread-long")!;
+    expect(longAction.title.length).toBeLessThanOrEqual(256);
+    expect(longAction.title).not.toMatch(/[\r\n\t]/);
+    expect(longAction.title.startsWith("first line second line ")).toBe(true);
+    expect(longAction.subtitle!.length).toBeLessThanOrEqual(256);
+    expect(longAction.subtitle).not.toMatch(/[\r\n]/);
+
+    // Surrogate boundary check: 255 ASCII chars + 2-code-unit emoji must drop the lone high surrogate.
+    const emojiBoundary = sanitizeQuickActionText(`${"x".repeat(255)}😀`, 256);
+    expect(emojiBoundary).toBe("x".repeat(255));
+  });
+
+  it("deduplicates repeated captains, normalizes blank titles, and preserves empty fallbackTitle for UI localization", () => {
     const actions = buildCaptainQuickActions(
       [
         makeCaptain({ id: "thread-1", title: "   ", subtitle: "   " }),
@@ -190,6 +225,14 @@ describe("captainQuickActions", () => {
     expect(actions).toHaveLength(1);
     expect(actions[0]?.title).toBe("Captain");
     expect(actions[0]?.subtitle).toBeUndefined();
+
+    const localizedReady = buildCaptainQuickActions(
+      [makeCaptain({ id: "thread-2", title: "  " })],
+      {
+        fallbackTitle: "",
+      },
+    );
+    expect(localizedReady[0]?.title).toBe("");
   });
 
   it("clamps mobile quick action count safely to 0..4", () => {
@@ -314,6 +357,138 @@ describe("captainQuickActions", () => {
     expect(registry.get(quickActionsAtom)).toEqual([]);
 
     dispose();
+    registry.dispose();
+  });
+
+  it("aligns ranking with Command Palette on local thread opens and manual settle vs auto-settle", () => {
+    const registry = AtomRegistry.make();
+    const threadOpens = makeThreadOpenLedger();
+    const projectId = ProjectId.make("proj-1");
+
+    const makeShell = (
+      id: string,
+      updatedAt: string,
+      extra?: { settledAt?: string | null; settledOverride?: "active" | "settled" | null },
+    ): EnvironmentThreadShell =>
+      ({
+        environmentId: ENV_MAIN,
+        id: ThreadId.make(id),
+        projectId,
+        title: id,
+        updatedAt,
+        createdAt: updatedAt,
+        latestUserMessageAt: updatedAt,
+        latestUserAuthoredMessageAt: updatedAt,
+        latestRun: null,
+        opens: null,
+        settledAt: extra?.settledAt ?? null,
+        settledOverride: extra?.settledOverride ?? null,
+      }) as unknown as EnvironmentThreadShell;
+
+    const listedCaptainsAtom = Atom.make<ReadonlyArray<ListedCaptain>>([
+      { environmentId: ENV_MAIN, id: ThreadId.make("thread-auto-settled"), title: "auto settled" },
+      { environmentId: ENV_MAIN, id: ThreadId.make("thread-active-older"), title: "active older" },
+      {
+        environmentId: ENV_MAIN,
+        id: ThreadId.make("thread-manual-settled"),
+        title: "manual settled",
+      },
+    ]);
+
+    const navigationThreadShellsAtom = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([
+      // Auto-settled (finished turn) with newer activity must stay ABOVE older active thread (matches Command Palette).
+      makeShell("thread-auto-settled", "2027-01-01T12:00:00.000Z", {
+        settledAt: "2027-01-01T12:00:00.000Z",
+        settledOverride: null,
+      }),
+      makeShell("thread-active-older", "2027-01-01T10:00:00.000Z"),
+      // Explicitly settled by user drops below non-settled threads even with newest timestamp.
+      makeShell("thread-manual-settled", "2027-01-01T13:00:00.000Z", {
+        settledAt: "2027-01-01T13:00:00.000Z",
+        settledOverride: "settled",
+      }),
+    ]);
+
+    const quickActionsAtom = createCaptainQuickActionsAtom({
+      listedCaptainsAtom,
+      navigationThreadShellsAtom,
+      threadOpens,
+    });
+
+    const observed: Array<ReadonlyArray<string>> = [];
+    const dispose = registry.subscribe(
+      quickActionsAtom,
+      (actions) => {
+        observed.push(actions.map((a) => a.threadId));
+      },
+      { immediate: true },
+    );
+
+    expect(observed.at(-1)).toEqual([
+      "thread-auto-settled",
+      "thread-active-older",
+      "thread-manual-settled",
+    ]);
+
+    // Opening thread-active-older locally moves it above thread-auto-settled immediately.
+    threadOpens.claim(ENV_MAIN, "thread-active-older", Date.parse("2027-01-01T14:00:00.000Z"));
+    expect(observed.at(-1)).toEqual([
+      "thread-active-older",
+      "thread-auto-settled",
+      "thread-manual-settled",
+    ]);
+
+    dispose();
+    registry.dispose();
+  });
+
+  it("holds createCaptainQuickActionsReadyAtom false until shells and Captain Mode config hydrate", () => {
+    const registry = AtomRegistry.make();
+    const catalogAtom = Atom.make<EnvironmentCatalogState>({
+      isReady: false,
+      entries: new Map(),
+    });
+    const shellAtom = Atom.make<EnvironmentShellState>(EMPTY_SHELL_STATE);
+    const connectionAtom = Atom.make<AsyncResult.AsyncResult<SupervisorConnectionState, never>>(
+      AsyncResult.success(AVAILABLE_CONNECTION_STATE),
+    );
+    const configAtom = Atom.make<ServerConfig | null>(null);
+    const listedCaptainsAtom = Atom.make<ReadonlyArray<ListedCaptain>>([]);
+
+    const readyAtom = createCaptainQuickActionsReadyAtom({
+      catalogValueAtom: catalogAtom,
+      shellStateValueAtom: () => shellAtom,
+      connectionStateAtom: () => connectionAtom,
+      serverConfigValueAtom: () => configAtom,
+      listedCaptainsAtom,
+    });
+
+    expect(registry.get(readyAtom)).toBe(false);
+
+    // Catalog ready with an enabled environment whose shell hasn't loaded yet -> still false.
+    registry.set(catalogAtom, {
+      isReady: true,
+      entries: new Map([[ENV_MAIN, { enabled: true } as never]]),
+    });
+    expect(registry.get(readyAtom)).toBe(false);
+
+    // Shell snapshot arrives with a captain, but ServerConfig (captainModeEnabled) hasn't loaded yet -> still false.
+    registry.set(shellAtom, {
+      ...EMPTY_SHELL_STATE,
+      status: "cached",
+      snapshot: Option.some({} as never),
+    });
+    registry.set(listedCaptainsAtom, [
+      { environmentId: ENV_MAIN, id: ThreadId.make("t1"), title: "captain t3" },
+    ]);
+    expect(registry.get(readyAtom)).toBe(false);
+
+    // Once ServerConfig loads, ready flips true.
+    registry.set(configAtom, {
+      settings: { captainModeEnabled: false },
+    } as unknown as ServerConfig);
+    expect(registry.get(readyAtom)).toBe(true);
+
     registry.dispose();
   });
 });

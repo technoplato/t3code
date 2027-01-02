@@ -3,6 +3,10 @@ import {
   type CaptainQuickAction,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS,
+  type DesktopCaptainQuickAction,
+} from "@t3tools/contracts/ipc";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -49,16 +53,23 @@ function makeFiveCaptains() {
 }
 
 describe("startDesktopCaptainQuickActions", () => {
-  it("syncs all active captains to DesktopBridge without a 4-item cap and dedupes unchanged lists", async () => {
+  it("holds initial empty publish until hydrated, then syncs all captains and dedupes unchanged lists", async () => {
     const registry = AtomRegistry.make();
     const captainsAtom = Atom.make<ReadonlyArray<CaptainQuickAction>>([]);
+    const readyAtom = Atom.make(false);
     const setCaptainQuickActions = vi.fn(async () => undefined);
 
     const dispose = startDesktopCaptainQuickActions(registry, {
       bridge: { setCaptainQuickActions },
       captainsAtom,
+      readyAtom,
     });
 
+    // Unhydrated cold boot must not clobber the global Dock menu / Jump List with [].
+    expect(setCaptainQuickActions).not.toHaveBeenCalled();
+
+    // Once hydrated with 0 captains, publishes [].
+    registry.set(readyAtom, true);
     expect(setCaptainQuickActions).toHaveBeenCalledTimes(1);
     expect(setCaptainQuickActions).toHaveBeenLastCalledWith([]);
 
@@ -82,12 +93,45 @@ describe("startDesktopCaptainQuickActions", () => {
     registry.dispose();
   });
 
+  it("caps desktop IPC payloads at MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS (200)", () => {
+    const registry = AtomRegistry.make();
+    const many = buildCaptainQuickActions(
+      Array.from({ length: MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS + 25 }, (_, index) => ({
+        environmentId: ENV_ID,
+        id: ThreadId.make(`thread-${index}`),
+        title: `captain ${index}`,
+        threadSearch: { activityAt: 1000 - index, opens: null },
+      })),
+    );
+    const captainsAtom = Atom.make<ReadonlyArray<CaptainQuickAction>>(many);
+    const readyAtom = Atom.make(true);
+    const setCaptainQuickActions = vi.fn(
+      async (_captains: ReadonlyArray<DesktopCaptainQuickAction>) => undefined,
+    );
+
+    const dispose = startDesktopCaptainQuickActions(registry, {
+      bridge: { setCaptainQuickActions },
+      captainsAtom,
+      readyAtom,
+    });
+
+    expect(setCaptainQuickActions).toHaveBeenCalledTimes(1);
+    expect(setCaptainQuickActions.mock.calls[0]?.[0]).toHaveLength(
+      MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS,
+    );
+
+    dispose();
+    registry.dispose();
+  });
+
   it("is a no-op when DesktopBridge does not expose setCaptainQuickActions", () => {
     const registry = AtomRegistry.make();
     const captainsAtom = Atom.make<ReadonlyArray<CaptainQuickAction>>(makeFiveCaptains());
+    const readyAtom = Atom.make(true);
     const dispose = startDesktopCaptainQuickActions(registry, {
       bridge: {},
       captainsAtom,
+      readyAtom,
     });
     dispose();
     registry.dispose();

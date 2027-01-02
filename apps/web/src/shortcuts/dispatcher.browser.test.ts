@@ -187,4 +187,14 @@ describe("command dispatcher", () => {
     expect(newer).toHaveBeenCalledOnce();
     expect(older).toHaveBeenCalledOnce();
   });
+
+  it("queues a menu action dispatched before registration and drains it once registered", () => {
+    const handler = vi.fn();
+    dispatchMenuAction("cold-start-action");
+    expect(handler).not.toHaveBeenCalled();
+
+    using stack = new DisposableStack();
+    stack.defer(registerMenuAction("cold-start-action", handler));
+    expect(handler).toHaveBeenCalledOnce();
+  });
 });

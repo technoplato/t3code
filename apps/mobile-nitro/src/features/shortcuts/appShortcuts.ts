@@ -81,17 +81,25 @@ export function buildAppShortcutItems(
   const limit = clampMobileQuickActionCount(maxCount);
   if (limit === 0) return [];
 
-  const captainItems: AppShortcutItem[] = captains.slice(0, limit).map((captain) => ({
-    id: captain.id,
-    title: captain.title,
-    subtitle:
-      captain.subtitle ??
-      (captain.captainKind === "chief"
-        ? resolve(msg("Chief of captains"))
-        : resolve(msg("Captain"))),
-    href: captain.href,
-    icon: captain.captainKind === "chief" ? "crown" : "star.circle",
-  }));
+  const captainItems: AppShortcutItem[] = captains.slice(0, limit).map((captain) => {
+    const displayTitle = captain.title.trim() || resolve(msg("Captain"));
+    const candidateSubtitle =
+      captain.subtitle && captain.subtitle !== displayTitle
+        ? captain.subtitle
+        : captain.captainKind === "chief"
+          ? resolve(msg("Chief of captains"))
+          : captain.subtitle === displayTitle
+            ? ""
+            : resolve(msg("Captain"));
+    const subtitle = candidateSubtitle !== displayTitle ? candidateSubtitle : "";
+    return {
+      id: captain.id,
+      title: displayTitle,
+      subtitle,
+      href: captain.href,
+      icon: captain.captainKind === "chief" ? "crown" : "star.circle",
+    };
+  });
 
   const remaining = limit - captainItems.length;
   if (remaining <= 0) return captainItems;

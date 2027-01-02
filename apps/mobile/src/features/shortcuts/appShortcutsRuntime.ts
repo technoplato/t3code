@@ -18,7 +18,7 @@ import {
   quickActionsEqual,
   shortcutHref,
 } from "./appShortcuts";
-import { captainQuickActionsAtom } from "./captainQuickActions";
+import { captainQuickActionsAtom, captainQuickActionsReadyAtom } from "./captainQuickActions";
 
 interface AppIntentNavigationModule {
   consumePendingAppIntentHrefs?(): ReadonlyArray<string>;
@@ -124,6 +124,15 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     }
 
     const captains = appAtomRegistry.get(captainQuickActionsAtom);
+    // Hold the initial empty publish until cached/live shells & settings hydrate.
+    if (
+      !force &&
+      lastPublishedItems === null &&
+      captains.length === 0 &&
+      !appAtomRegistry.get(captainQuickActionsReadyAtom)
+    ) {
+      return;
+    }
     const unreadCount =
       platform === "ios"
         ? Math.max(0, Math.floor(appAtomRegistry.get(unreadNotificationCountAtom)))
@@ -169,6 +178,7 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
   const unsubscribeCaptains = appAtomRegistry.subscribe(captainQuickActionsAtom, () => publish(), {
     immediate: true,
   });
+  const unsubscribeReady = appAtomRegistry.subscribe(captainQuickActionsReadyAtom, () => publish());
   const unsubscribeUnread =
     platform === "ios"
       ? appAtomRegistry.subscribe(unreadNotificationCountAtom, () => publish())
@@ -192,6 +202,7 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     appIntentSubscription?.remove();
     appIntentModule?.stopAppIntentNavigation?.();
     unsubscribeCaptains();
+    unsubscribeReady();
     unsubscribeUnread();
     appStateSubscription?.remove();
   };

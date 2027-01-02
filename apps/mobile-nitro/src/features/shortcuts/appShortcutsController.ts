@@ -19,6 +19,7 @@ export interface AppShortcutsControllerDeps {
   readonly registry: Pick<AtomRegistry.AtomRegistry, "get" | "subscribe">;
   readonly captainsAtom: Atom.Atom<ReadonlyArray<CaptainQuickAction>>;
   readonly unreadCountAtom: Atom.Atom<number>;
+  readonly readyAtom?: Atom.Atom<boolean> | undefined;
 }
 
 export interface AppShortcutsController {
@@ -28,12 +29,12 @@ export interface AppShortcutsController {
 
 /**
  * Pure runtime controller for Nitro app-icon quick actions: routes taps, defers publishing past
- * cold start, subscribes to captains + unread count, and dedupes unchanged shortcut payloads.
+ * cold start and hydration, subscribes to captains + unread count, and dedupes unchanged payloads.
  */
 export function createAppShortcutsController(
   deps: AppShortcutsControllerDeps,
 ): AppShortcutsController {
-  const { platform, openLink, registry, captainsAtom, unreadCountAtom } = deps;
+  const { platform, openLink, registry, captainsAtom, unreadCountAtom, readyAtom } = deps;
   try {
     platform.setAppShortcutListener((rawHref) => {
       const link = shortcutLink(rawHref);
@@ -44,11 +45,22 @@ export function createAppShortcutsController(
   let disposed = false;
   let lastPublishedItems: ReadonlyArray<AppShortcutItem> | null = null;
   let unsubscribeCaptains: (() => void) | null = null;
+  let unsubscribeReady: (() => void) | null = null;
   let unsubscribeUnread: (() => void) | null = null;
 
   const publish = (force = false) => {
     if (disposed) return;
     const captains = registry.get(captainsAtom);
+    // Hold the initial empty publish until shells & Captain Mode settings hydrate.
+    if (
+      !force &&
+      lastPublishedItems === null &&
+      captains.length === 0 &&
+      readyAtom !== undefined &&
+      !registry.get(readyAtom)
+    ) {
+      return;
+    }
     const normalizedCount = Math.max(0, Math.floor(registry.get(unreadCountAtom)));
     const nextItems = buildAppShortcutItems(undefined, normalizedCount, captains);
     if (
@@ -72,6 +84,9 @@ export function createAppShortcutsController(
     unsubscribeCaptains = registry.subscribe(captainsAtom, () => publish(), {
       immediate: true,
     });
+    if (readyAtom !== undefined) {
+      unsubscribeReady = registry.subscribe(readyAtom, () => publish());
+    }
     unsubscribeUnread = registry.subscribe(unreadCountAtom, () => publish());
   }, INITIAL_SHORTCUT_SYNC_DELAY_MS);
 
@@ -82,6 +97,8 @@ export function createAppShortcutsController(
       clearTimeout(initTimer);
       unsubscribeCaptains?.();
       unsubscribeCaptains = null;
+      unsubscribeReady?.();
+      unsubscribeReady = null;
       unsubscribeUnread?.();
       unsubscribeUnread = null;
       try {

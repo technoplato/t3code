@@ -196,11 +196,18 @@ export function runMainWindowCommand(command: KeybindingCommand, event: Keyboard
 
 type MenuActionHandler = () => void;
 const menuActionHandlers = new Map<string, MenuActionHandler[]>();
+const pendingMenuActions = new Map<string, number>();
+const PENDING_MENU_ACTION_TTL_MS = 15_000;
 let menuActionInstalled = false;
 
 export function dispatchMenuAction(action: string): void {
-  const handlers = menuActionHandlers.get(action);
-  handlers?.at(-1)?.();
+  const handler = menuActionHandlers.get(action)?.at(-1);
+  if (handler !== undefined) {
+    pendingMenuActions.delete(action);
+    handler();
+    return;
+  }
+  pendingMenuActions.set(action, Date.now());
 }
 
 function ensureMenuActionListener() {
@@ -211,12 +218,22 @@ function ensureMenuActionListener() {
   bridge.onMenuAction(dispatchMenuAction);
 }
 
-/** Desktop menu actions; the newest handler for an action wins. */
+/** Desktop menu actions; the newest handler for an action wins and drains queued cold-start actions. */
 export function registerMenuAction(action: string, handler: MenuActionHandler): () => void {
   ensureMenuActionListener();
   const handlers = menuActionHandlers.get(action) ?? [];
+  const wasEmpty = handlers.length === 0;
   handlers.push(handler);
   menuActionHandlers.set(action, handlers);
+  if (wasEmpty) {
+    const queuedAt = pendingMenuActions.get(action);
+    if (queuedAt !== undefined) {
+      pendingMenuActions.delete(action);
+      if (Date.now() - queuedAt <= PENDING_MENU_ACTION_TTL_MS) {
+        handler();
+      }
+    }
+  }
   return () => {
     const index = handlers.lastIndexOf(handler);
     if (index !== -1) handlers.splice(index, 1);

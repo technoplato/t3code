@@ -393,8 +393,10 @@ internal object T3AndroidAppShortcutsStore {
     val snapshot = items.toList()
     ioExecutor.execute {
       val maxCount = ShortcutManagerCompat.getMaxShortcutCountPerActivity(appContext)
-        .coerceAtLeast(1)
         .coerceAtMost(4)
+      if (maxCount <= 0) {
+        return@execute
+      }
       val shortcuts = snapshot.take(maxCount).mapIndexedNotNull { index, item ->
         val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
           ?: return@mapIndexedNotNull null
