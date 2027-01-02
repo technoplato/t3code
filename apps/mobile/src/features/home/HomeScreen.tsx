@@ -85,6 +85,7 @@ import {
   useThreadListSnoozePresets,
 } from "../threads/useThreadList";
 import { useSidebarRowThreadKey } from "../threads/useSidebarRowThreadKey";
+import { threadListItemType } from "../threads/threadListItemType";
 import { useThreadListNow } from "../threads/use-thread-list-now";
 import { useSearchScrollRestoration } from "../layout/workspace/useSearchScrollRestoration";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge";
@@ -1201,9 +1202,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 data={homeListItems}
                 renderItem={renderItem}
                 keyExtractor={keyExtractor}
-                getItemType={(item) =>
-                  item.type === "list-thread" ? `list-thread:${item.item.variant}` : item.type
-                }
+                getItemType={threadListItemType}
                 itemsAreEqual={homeItemsAreEqual}
                 estimatedItemSize={ESTIMATED_THREAD_LIST_ROW_HEIGHT}
                 drawDistance={THREAD_LIST_DRAW_DISTANCE}

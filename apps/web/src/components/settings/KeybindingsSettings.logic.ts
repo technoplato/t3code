@@ -735,6 +735,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "composer.workspace": msg("Composer: Workspace"),
   "composer.previousWorktree": msg("Composer: Previous Worktree"),
   "composer.branch": msg("Composer: Branch"),
+  "captain.toggleThreads": msg("Captain: Toggle Live Threads"),
   "composer.toggleFullscreen": msg("Composer: Toggle Full-Screen"),
   "chat.new": msg("Chat: New"),
   "chat.newLocal": msg("Chat: New Local"),

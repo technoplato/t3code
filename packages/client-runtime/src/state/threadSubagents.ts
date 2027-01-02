@@ -294,7 +294,7 @@ export function normalizeSubagentStatus(
     : "idle";
 }
 
-function shellSubagentStatus(
+export function shellSubagentStatus(
   shell: Pick<OrchestrationV2ThreadShell, "activityRunStatus" | "status">,
 ): OrchestrationV2TurnItemStatus {
   return normalizeSubagentStatus(

@@ -136,6 +136,11 @@ public final class T3HardwareKeyboardManager {
       "x",
       [.command, .alternate],
       "Toggle Full-Screen Composer")
+    add(
+      "toggleCaptainThreads",
+      "f",
+      [.command, .alternate],
+      "Toggle Live Threads on Captain Card")
     if !enabledCommands.contains("paletteDismiss") {
       add("exitFullscreenComposer", UIKeyCommand.inputEscape, [], "Exit Full-Screen Composer")
     }

@@ -88,11 +88,11 @@ const MessageUserTool = Tool.make(MESSAGE_USER_TOOL_NAME, {
   .annotate(Tool.Meta, { "anthropic/alwaysLoad": true });
 
 const UserStatusUpdateTool = Tool.make(USER_STATUS_UPDATE_TOOL_NAME, {
-  description: `Set the one-line status under this captain's title on its sidebar card. Each call replaces the last one and stays when idle, so never leave it claiming work that ended. Update it when you start, change, or finish work, when a wake changes where the job stands, or before ending a turn if the line is no longer true. Skip it if nothing changed. Name the work or outcome, never helper threads or counts; the card already shows title, working state, live thread count, and prompts. Sends no message or notification and does not answer the user; when they write, call \`${MESSAGE_USER_TOOL_NAME}\` first.`,
+  description: `Set the short status under this captain's title on its sidebar card. Each call replaces the last one and stays when idle, so never leave it claiming work that ended. Update it when you start, change, or finish work, when a wake changes where the job stands, or before ending a turn if the line is no longer true. Skip it if nothing changed. Name the work or outcome, never helper threads or counts; the card already shows title, working state, live thread count, and prompts. Sends no message or notification and does not answer the user; when they write, call \`${MESSAGE_USER_TOOL_NAME}\` first.`,
   parameters: Schema.Struct({
     status: Schema.Trimmed.check(Schema.isNonEmpty(), Schema.isMaxLength(80)).annotate({
       description:
-        'One-line plain text, no Markdown, 35 characters or fewer (cuts off around 36; max 80). Name the task or outcome, not workers or counts. Examples: "Investigating login timeout", "Fixes pushed, waiting on CI", "PRs merged; tests green".',
+        'Plain text, no Markdown, 60 characters or fewer (two lines; max 80). Name the task or outcome, not workers or counts. Examples: "Investigating login timeout", "Fixes pushed, waiting on CI", "PRs merged; tests green".',
     }),
   }),
   success: Schema.Struct({ message: Schema.String }),
