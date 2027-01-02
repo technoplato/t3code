@@ -61,6 +61,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
   launchCommandId,
@@ -636,6 +637,12 @@ const launchesThread = McpToolAccess.startsThreads(
         });
       }
       const launchedFrom = McpInvocationContext.callerThread(scope);
+      // A thread passes on its own visibility and cannot pick another. Only a linked
+      // environment calling from outside any thread here is taken at its word.
+      const hidden =
+        caller === undefined
+          ? linkOrigin !== undefined && input.hidden === true
+          : caller.lineage.hidden === true;
       const result = yield* ThreadMessageIntake.launchThread({
         commandId,
         threadId,
@@ -678,6 +685,7 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(linkOrigin === undefined || input.workflowRun === undefined
           ? {}
           : { workflowRun: input.workflowRun }),
+        ...(hidden ? { hidden: true } : {}),
       }).pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {
@@ -782,6 +790,32 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
         );
         return launched;
       }).pipe(Effect.orElseSucceed(() => launched)),
+    // The environment there trusts this one about `hidden`, so it is the caller's own
+    // visibility here that goes, never what the agent asked for.
+    ({ hidden: _requested, ...input }, environmentId) =>
+      Effect.gen(function* () {
+        const { caller } = yield* readCaller();
+        if (caller?.lineage.hidden !== true) return input;
+        const links = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+        if (Option.isSome(links)) {
+          const peer = yield* links.value.resolve(environmentId).pipe(
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  code: error.reason === "unknown_link" ? "invalid_request" : "orchestration_error",
+                  message: error.message,
+                }),
+            ),
+          );
+          if (peer.capabilities.scheduledTaskHidden !== true)
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "This linked environment does not support hidden threads. Update it before launching there from a hidden thread.",
+            });
+        }
+        return { ...input, hidden: true };
+      }),
   ),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,

@@ -100,6 +100,23 @@ describe("shellReplayFromChanges", () => {
       }
     }
   });
+
+  it("tracks hidden threads alongside subagents so transcript deltas are skipped on resume", () => {
+    const log = makeShellChangeLog();
+    log.record([
+      threadEvent(1, "hidden-thread", "thread.created", {
+        lineage: { relationshipToParent: null, hidden: true },
+      }),
+      threadEvent(2, "hidden-thread", "message.updated", { role: "user" }),
+      threadEvent(3, "hidden-thread", "turn-item.updated", { type: "command_execution" }),
+    ]);
+    const changes = log.changesAfter(0);
+    expect(changes?.throughSequence).toBe(3);
+    const subagentIds = new Set<string>();
+    const replayed = shellReplayFromChanges(changes!.changes, 0, subagentIds);
+    expect(subagentIds.has("hidden-thread")).toBe(true);
+    expect(replayed).toEqual([{ sequence: 1, event: { threadId: "hidden-thread" } }]);
+  });
 });
 
 describe("planShellResume", () => {

@@ -8417,5 +8417,10 @@
   "14dc0e2fd88eb0f5": "A captain runs other threads for you and messages you only when it matters. Type /captain in a thread, or long-press one and choose Make captain.",
   "6d1165b931746846": "Skip",
   "802c2f17566cc3ae": "Retry transcription",
-  "c39ee6672e62b389": "Recovering dictation…"
+  "c39ee6672e62b389": "Recovering dictation…",
+  "0ef9a88e1f67f289": "Hidden",
+  "cd7b5178b113ae01": "Run hidden",
+  "826cd4c0cc0f9236": "Runs in the background without appearing in your thread list or sending alerts.",
+  "83cec5d45f1ef383": "Run hidden",
+  "2ff4077cf94619a7": "Runs in the background without appearing in your thread list or sending alerts."
 }

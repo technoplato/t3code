@@ -206,6 +206,7 @@ import {
   SHELL_EVENT_BATCH_SIZE,
   applyShellStreamWireOptions,
   bufferShellLiveStream,
+  buildArchivedShellSnapshot,
   coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
@@ -3843,10 +3844,11 @@ const layerWsRpc = (
             });
             const enriched = yield* enrichProjectShells(projects);
             return {
-              schemaVersion: threads.schemaVersion,
-              snapshotSequence,
-              projects: enriched.projects,
-              threads: threads.archivedThreads,
+              ...buildArchivedShellSnapshot({
+                projects: enriched.projects,
+                threads,
+                snapshotSequence,
+              }),
               ...(input.compactShell === true ? { compactShell: true as const } : {}),
               ...(input.compactIds === true ? { idTable: true as const } : {}),
             } as const;

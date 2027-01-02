@@ -8909,5 +8909,10 @@
   "14dc0e2fd88eb0f5": "Un capitán dirige otros hilos por ti y solo te escribe cuando importa. Escribe /captain en un hilo, o mantén pulsado uno y elige Convertir en capitán.",
   "6d1165b931746846": "Omitir",
   "802c2f17566cc3ae": "Reintentar transcripción",
-  "c39ee6672e62b389": "Recuperando dictado…"
+  "c39ee6672e62b389": "Recuperando dictado…",
+  "0ef9a88e1f67f289": "Oculta",
+  "cd7b5178b113ae01": "Ejecutar oculta",
+  "826cd4c0cc0f9236": "Se ejecuta en segundo plano sin aparecer en tu lista de hilos ni enviar alertas.",
+  "83cec5d45f1ef383": "Ejecutar oculta",
+  "2ff4077cf94619a7": "Se ejecuta en segundo plano sin aparecer en tu lista de hilos ni enviar alertas."
 }

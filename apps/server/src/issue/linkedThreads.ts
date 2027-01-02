@@ -49,6 +49,7 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
         AND CASE WHEN ${hasNonAscii ? 1 : 0} = 1
             OR lower(json_extract(link.value, '$.key')) = ${trimmedKey.toLowerCase()}
           THEN json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+            AND json_extract(t.payload_json, '$.lineage.hidden') IS NOT 1
           ELSE 0
         END
       ORDER BY "updatedAt" DESC, id ASC

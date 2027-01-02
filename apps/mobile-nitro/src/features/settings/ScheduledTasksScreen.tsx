@@ -241,9 +241,27 @@ function EnvironmentTasks(props: { readonly target: SettingsTarget; readonly now
           }}
         >
           <Pressable onPress={() => edit(task)} layout={{ flex: 1, gap: 4 }}>
-            <Text fontSize={17} color={theme.foreground} numberOfLines={1} iosRenderer="label">
-              {task.title}
-            </Text>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text
+                fontSize={17}
+                color={theme.foreground}
+                numberOfLines={1}
+                iosRenderer="label"
+                layout={{ flexShrink: 1 }}
+              >
+                {task.title}
+              </Text>
+              {task.hidden === true ? (
+                <View
+                  layout={{ paddingLeft: 8, paddingRight: 8, paddingTop: 2, paddingBottom: 2 }}
+                  style={{ background: theme.secondaryButton, cornerRadius: 999 }}
+                >
+                  <Text fontSize={12} color={theme.secondary} numberOfLines={1}>
+                    {m(msg({ context: "scheduled task visibility badge" })`Hidden`)}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
             <Text fontSize={14} color={theme.secondary} numberOfLines={2}>
               {taskSummary(task, data?.timeZone, props.now, m, locale)}
             </Text>
@@ -592,6 +610,8 @@ function ScheduledTaskEditor(props: {
     config?.environment.capabilities.oneTimeSchedules === true || task?.schedule.type === "once";
   const offersThreadModes = config?.environment.capabilities.scheduledTaskThreadModes === true;
   const offersGateScripts = config?.environment.capabilities.scheduledTaskGateScripts === true;
+  const offersHidden =
+    config?.environment.capabilities.scheduledTaskHidden === true || task?.hidden === true;
 
   const updateDraft = (update: (current: ScheduledTaskDraft) => ScheduledTaskDraft) =>
     updateScheduledTaskEditorDraft(update);
@@ -748,6 +768,7 @@ function ScheduledTaskEditor(props: {
         currentDraft.runtimeMode,
       interactionMode: task?.interactionMode ?? DEFAULT_PROVIDER_INTERACTION_MODE,
       ...(offersGateScripts ? { gateScript: currentDraft.gateScript.trim() || null } : {}),
+      ...(offersHidden ? { hidden: currentDraft.hidden } : {}),
       creationSource: task?.creationSource ?? "mobile",
     };
     submissionPending.current = true;
@@ -1336,6 +1357,46 @@ function ScheduledTaskEditor(props: {
             />
             <Caption>
               {m(msg("Runs before each scheduled run. The agent starts only if it exits 0."))}
+            </Caption>
+          </View>
+        ) : null}
+        {offersHidden &&
+        (draft.threadId === null || (task?.hidden === true && draft.threadId === task.threadId)) ? (
+          <View key="hidden">
+            <Hairline />
+            <View
+              layout={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 12,
+                minHeight: 52,
+                paddingLeft: 18,
+                paddingRight: 18,
+              }}
+            >
+              <Text fontSize={17} color={theme.foreground} layout={{ flex: 1 }}>
+                {m(msg("Run hidden"))}
+              </Text>
+              <Switch
+                value={draft.hidden}
+                disabled={disabled}
+                accessibilityTitle={m(msg("Run hidden"))}
+                onChange={(hidden) =>
+                  updateDraft((current) => ({
+                    ...(!hidden && task?.hidden === true && current.threadId === task.threadId
+                      ? unbindDraftFromThread(current)
+                      : current),
+                    hidden,
+                  }))
+                }
+              />
+            </View>
+            <Caption>
+              {m(
+                msg(
+                  "Runs in the background without appearing in your thread list or sending alerts.",
+                ),
+              )}
             </Caption>
           </View>
         ) : null}

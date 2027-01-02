@@ -8929,5 +8929,10 @@
   "14dc0e2fd88eb0f5": "Un capitaine dirige d’autres fils pour vous et ne vous écrit que quand c’est important. Saisissez /captain dans un fil, ou appuyez longuement sur un fil et choisissez Nommer capitaine.",
   "6d1165b931746846": "Ignorer",
   "802c2f17566cc3ae": "Relancer la transcription",
-  "c39ee6672e62b389": "Récupération de la dictée…"
+  "c39ee6672e62b389": "Récupération de la dictée…",
+  "0ef9a88e1f67f289": "Masquée",
+  "cd7b5178b113ae01": "Exécuter masquée",
+  "826cd4c0cc0f9236": "S’exécute en arrière-plan sans apparaître dans votre liste de conversations ni envoyer d’alertes.",
+  "83cec5d45f1ef383": "Exécuter masquée",
+  "2ff4077cf94619a7": "S’exécute en arrière-plan sans apparaître dans votre liste de conversations ni envoyer d’alertes."
 }

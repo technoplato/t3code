@@ -8873,5 +8873,10 @@
   "14dc0e2fd88eb0f5": "Um capitão comanda outras threads para você e só escreve quando importa. Digite /captain em uma thread ou toque e segure uma e escolha Tornar capitão.",
   "6d1165b931746846": "Pular",
   "802c2f17566cc3ae": "Tentar transcrever novamente",
-  "c39ee6672e62b389": "Recuperando ditado…"
+  "c39ee6672e62b389": "Recuperando ditado…",
+  "0ef9a88e1f67f289": "Oculta",
+  "cd7b5178b113ae01": "Executar oculta",
+  "826cd4c0cc0f9236": "Executa em segundo plano sem aparecer na sua lista de threads nem enviar alertas.",
+  "83cec5d45f1ef383": "Executar oculta",
+  "2ff4077cf94619a7": "Executa em segundo plano sem aparecer na sua lista de threads nem enviar alertas."
 }

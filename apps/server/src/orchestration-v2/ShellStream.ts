@@ -242,6 +242,19 @@ function buildActiveShellSnapshot(input: {
   };
 }
 
+export function buildArchivedShellSnapshot(input: {
+  readonly projects: ReadonlyArray<OrchestrationProjectShell>;
+  readonly threads: OrchestrationV2ThreadShellSnapshot;
+  readonly snapshotSequence: number;
+}) {
+  return {
+    schemaVersion: input.threads.schemaVersion,
+    snapshotSequence: input.snapshotSequence,
+    projects: input.projects,
+    threads: input.threads.archivedThreads.filter((thread) => thread.lineage.hidden !== true),
+  } as const;
+}
+
 type ShellTrimRow = Pick<
   OrchestrationV2ThreadShell,
   "id" | "projectId" | "lineage" | "settledOverride" | "settledAt"
@@ -286,6 +299,10 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const subagentThreadIds = new Set<string>();
   const remoteTaskParentIds = new Set<string>();
   for (const row of rows) {
+    if (row.lineage.hidden === true) {
+      subagentThreadIds.add(row.id);
+      continue;
+    }
     if (row.hasRemoteTasks === true) remoteTaskParentIds.add(row.id);
     if (row.lineage.relationshipToParent === "subagent") {
       subagentThreadIds.add(row.id);
@@ -296,6 +313,7 @@ function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
   const counts = new Map<ProjectId, number>();
   const nestedSubagentAncestorIds = new Set<string>();
   for (const row of rows) {
+    if (row.lineage.hidden === true) continue;
     if (
       olderSettledBeforeMs !== undefined &&
       isOlderSettledThreadShell(row, olderSettledBeforeMs)
@@ -344,7 +362,7 @@ function hiddenChildAncestorIds(
 ) {
   const ancestorIds = new Set<string>();
   for (const thread of threads) {
-    if (isListedThreadLineage(thread.lineage)) continue;
+    if (isListedThreadLineage(thread.lineage) || thread.lineage.hidden === true) continue;
     if (thread.lineage.parentThreadId !== null) ancestorIds.add(thread.lineage.parentThreadId);
     ancestorIds.add(thread.lineage.rootThreadId);
   }
@@ -444,9 +462,10 @@ function trimShellSnapshot(
   facts: ShellTrimFacts,
   options: ShellSubscriberOptions & { readonly now: DateTime.Utc },
 ): OrchestrationV2ShellSnapshot {
+  const visibleThreads = base.threads.filter((thread) => thread.lineage.hidden !== true);
   const threads = options.omitIdleSubagents
-    ? omitIdleSubagentShellsWith(base.threads, facts)
-    : base.threads;
+    ? omitIdleSubagentShellsWith(visibleThreads, facts)
+    : visibleThreads;
   if (!options.omitOlderSettled) return { ...base, threads };
   const older = omitOlderSettledShellsWith(
     { threads, snapshotSequence: base.snapshotSequence, now: options.now },
@@ -484,21 +503,23 @@ function selectSubscriberThreads(
     return cutMs !== undefined && isOlderSettledThreadShell(asListed(entry), cutMs);
   };
   const ids = index.flatMap((entry) =>
-    entry.lineage.relationshipToParent === "subagent"
-      ? keptSubagentIds.has(entry.id)
-        ? [entry.id]
-        : []
-      : !options.omitOlderSettled ||
-          !isOlderSettled(entry) ||
-          entry.pinnedAt != null ||
-          isMovedThreadId(entry.id) ||
-          entry.snoozedUntil != null ||
-          entry.mayBeLive ||
-          entry.hasRemoteTasks ||
-          ancestorIds.has(entry.id) ||
-          facts.nestedSubagentAncestorIds.has(entry.id)
-        ? [entry.id]
-        : [],
+    entry.lineage.hidden === true
+      ? []
+      : entry.lineage.relationshipToParent === "subagent"
+        ? keptSubagentIds.has(entry.id)
+          ? [entry.id]
+          : []
+        : !options.omitOlderSettled ||
+            !isOlderSettled(entry) ||
+            entry.pinnedAt != null ||
+            isMovedThreadId(entry.id) ||
+            entry.snoozedUntil != null ||
+            entry.mayBeLive ||
+            entry.hasRemoteTasks ||
+            ancestorIds.has(entry.id) ||
+            facts.nestedSubagentAncestorIds.has(entry.id)
+          ? [entry.id]
+          : [],
   );
   return { facts, ids };
 }
@@ -691,7 +712,10 @@ export function shouldPublishShellApplicationEvent(
   const { event } = stored;
   if (event.type === "thread.created" || event.type === "thread.metadata-updated") {
     // A captain can take over a thread, or give one back.
-    if (event.payload.lineage.relationshipToParent === "subagent") {
+    if (
+      event.payload.lineage.relationshipToParent === "subagent" ||
+      event.payload.lineage.hidden === true
+    ) {
       subagentThreadIds.add(event.threadId);
     } else {
       subagentThreadIds.delete(event.threadId);
@@ -1188,7 +1212,7 @@ export function shellStreamItemFromThreadShell(input: {
   { readonly kind: "thread.updated" | "thread.removed" }
 > & { readonly acknowledgesCommand?: true } {
   if (input.shell !== null) {
-    if (input.shell.archivedAt !== null) {
+    if (input.shell.archivedAt !== null || input.shell.lineage.hidden === true) {
       return {
         kind: "thread.removed",
         sequence: input.stored.sequence,
@@ -1216,11 +1240,15 @@ export function shellStreamItemFromThreadShell(input: {
 
 /** Where a client's walk from a row goes next: its parent, or nowhere once the row is listed. */
 const nextInWalk = (thread: OrchestrationV2ThreadShell) =>
-  isListedThreadLineage(thread.lineage) ? null : thread.lineage.parentThreadId;
+  isListedThreadLineage(thread.lineage) || thread.lineage.hidden === true
+    ? null
+    : thread.lineage.parentThreadId;
 
 /** A live child row's walk must reach its listed ancestor to show what it is doing there. */
 const needsChain = (thread: OrchestrationV2ThreadShell) =>
-  !isListedThreadLineage(thread.lineage) && isLiveSubagentShell(thread);
+  !isListedThreadLineage(thread.lineage) &&
+  thread.lineage.hidden !== true &&
+  isLiveSubagentShell(thread);
 
 function firstMissingAncestor(
   thread: OrchestrationV2ThreadShell,

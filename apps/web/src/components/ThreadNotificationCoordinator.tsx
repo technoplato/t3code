@@ -480,6 +480,9 @@ export function startThreadNotifications(
     const changed: Array<[ThreadNotificationObservation | undefined, NotificationState]> = [];
     let restingCount = 0;
     for (const rawThread of threads) {
+      if (rawThread.lineage.hidden === true) {
+        continue;
+      }
       const sideChat = rawThread.lineage.sideChat === true;
       if (
         !sideChat &&

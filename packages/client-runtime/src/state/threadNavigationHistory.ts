@@ -29,15 +29,12 @@ export function isSubagentThreadId(threadId: string): boolean {
   return threadId.startsWith("thread:subagent:") || threadId.startsWith("thread:delegated-task:");
 }
 
+type ThreadHistoryLineage = Parameters<typeof isListedThreadLineage>[0];
+
 export function isExcludedFromThreadHistoryShell(
   shell: Pick<EnvironmentThreadShell, "id"> & {
     readonly hidden?: boolean | undefined;
-    readonly lineage?:
-      | Pick<
-          EnvironmentThreadShell["lineage"],
-          "relationshipToParent" | "sideChat" | "workflowStep"
-        >
-      | undefined;
+    readonly lineage?: ThreadHistoryLineage | undefined;
   },
 ): boolean {
   return (
@@ -114,12 +111,7 @@ export function shellOpensToThreadVisits(
       "environmentId" | "id" | "projectId" | "title" | "archivedAt" | "deletedAt" | "opens"
     > & {
       readonly hidden?: boolean | undefined;
-      readonly lineage?:
-        | Pick<
-            EnvironmentThreadShell["lineage"],
-            "relationshipToParent" | "sideChat" | "workflowStep"
-          >
-        | undefined;
+      readonly lineage?: ThreadHistoryLineage | undefined;
     }
   >,
   options?: {
@@ -167,12 +159,7 @@ export type ThreadHistoryRowShell = Pick<
     >
   > & {
     readonly hidden?: boolean | undefined;
-    readonly lineage?:
-      | Pick<
-          EnvironmentThreadShell["lineage"],
-          "relationshipToParent" | "sideChat" | "workflowStep"
-        >
-      | undefined;
+    readonly lineage?: ThreadHistoryLineage | undefined;
   };
 
 export type ThreadHistoryRow<TShell extends ThreadHistoryRowShell = ThreadHistoryRowShell> =

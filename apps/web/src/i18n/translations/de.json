@@ -14082,5 +14082,8 @@
   "40bd74cc95beb06e": "Der Thread konnte nicht vom Captain zurückgenommen werden",
   "5aabe752b834d77e": "Der Thread konnte nicht an den Captain übergeben werden",
   "c39ee6672e62b389": "Diktat wird wiederhergestellt…",
-  "e530f384a0d19632": "Diktieren abbrechen"
+  "e530f384a0d19632": "Diktieren abbrechen",
+  "0ef9a88e1f67f289": "Versteckt",
+  "83cec5d45f1ef383": "Versteckt ausführen",
+  "2ff4077cf94619a7": "Wird im Hintergrund ausgeführt, ohne in deiner Thread-Liste zu erscheinen oder Benachrichtigungen zu senden."
 }

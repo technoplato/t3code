@@ -433,6 +433,7 @@ export function resolveAgentAwarenessRelayActiveThreadIds(input: {
   const projectById = new Map(input.projects.map((project) => [project.id, project]));
   return input.threads
     .filter((thread) => {
+      if (thread.lineage.hidden === true) return false;
       // Publishing a waiting subagent republishes its top-level thread.
       if (subagentUserWait(thread) !== null) return true;
       const project = projectById.get(thread.projectId);
@@ -732,10 +733,11 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
       hasLivePublishedState(publishedStateByThread, threadId) || pendingRemovals.has(threadId);
     if (
       threadShell !== null &&
-      !isListedThreadLineage(threadShell.lineage) &&
       !relayMayHoldRow &&
-      (!heldCompletions.has(threadId) || threadShell.activeRunId !== null) &&
-      !hasSideChatResult(environmentId, threadShell)
+      (threadShell.lineage.hidden === true ||
+        (!isListedThreadLineage(threadShell.lineage) &&
+          (!heldCompletions.has(threadId) || threadShell.activeRunId !== null) &&
+          !hasSideChatResult(environmentId, threadShell)))
     ) {
       // Subagents and unfinished side chats have no relay rows to clear; per-event tombstones would needlessly redeliver user aggregates.
       // A side chat that resumes during the hold drops the result the relay never saw.
@@ -959,7 +961,10 @@ export const makeWithSource = Effect.fn("AgentAwarenessRelay.makeWithSource")(fu
     threadId: ThreadId,
     threadShell: AgentAwarenessThread | null,
   ) {
-    const requestId = waitingUser(threadShell)?.id;
+    const requestId =
+      threadShell === null || threadShell.lineage.hidden === true
+        ? undefined
+        : waitingUser(threadShell)?.id;
     const previous = subagentRequests.get(threadId);
     // An unchanged wait still republishes its parent: a relink catch-up reaches it only here.
     if (threadShell === null || requestId === undefined) {

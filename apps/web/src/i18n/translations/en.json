@@ -13294,5 +13294,8 @@
   "40bd74cc95beb06e": "Could not remove the thread from the captain",
   "5aabe752b834d77e": "Could not move the thread to the captain",
   "c39ee6672e62b389": "Recovering dictation…",
-  "e530f384a0d19632": "Cancel dictation"
+  "e530f384a0d19632": "Cancel dictation",
+  "0ef9a88e1f67f289": "Hidden",
+  "83cec5d45f1ef383": "Run hidden",
+  "2ff4077cf94619a7": "Runs in the background without appearing in your thread list or sending alerts."
 }

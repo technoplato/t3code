@@ -163,6 +163,7 @@ export function withCreationProvenance(
         initialMessage: _initialMessage,
         reviewPullRequest: _reviewPullRequest,
         workflowRun: _workflowRun,
+        hidden: _hidden,
         ...rest
       } = command;
       return { ...rest, ...provenance };
@@ -600,6 +601,7 @@ export interface ThreadManagementServiceShape {
     readonly projectId?: ProjectId | undefined;
     readonly includeSubagents: boolean;
     readonly excludeLocalSubagents?: boolean;
+    readonly includeHidden?: boolean;
     readonly liveCandidatesOnly?: boolean;
     /** Lists archived threads instead of active ones. */
     readonly archived?: boolean;
@@ -1191,14 +1193,19 @@ const make = Effect.gen(function* () {
         ),
         Effect.map((threads) =>
           threads
-            .filter((thread) =>
-              input.includeSubagents
-                ? thread.lineage.sideChat !== true &&
-                  thread.lineage.workflowStep !== true &&
-                  (!input.excludeLocalSubagents ||
-                    thread.lineage.relationshipToParent !== "subagent")
-                : isListedThreadLineage(thread.lineage) && !isDelegatedAppThread(thread),
-            )
+            .filter((thread) => {
+              if (input.includeHidden !== true && thread.lineage.hidden === true) return false;
+              const effectiveLineage =
+                input.includeHidden === true && thread.lineage.hidden === true
+                  ? { ...thread.lineage, hidden: false }
+                  : thread.lineage;
+              return input.includeSubagents
+                ? effectiveLineage.sideChat !== true &&
+                    effectiveLineage.workflowStep !== true &&
+                    (!input.excludeLocalSubagents ||
+                      effectiveLineage.relationshipToParent !== "subagent")
+                : isListedThreadLineage(effectiveLineage) && !isDelegatedAppThread(thread);
+            })
             .toSorted(
               (left, right) =>
                 DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||

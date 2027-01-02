@@ -85,6 +85,7 @@ describe("projectThreadAwarenessV2", () => {
   it.each([
     ["running", "subagent"],
     ["running", "side chat"],
+    ["running", "hidden"],
   ] as const)("does not publish %s %s activity", (status, kind) => {
     expect(
       projectThreadAwarenessV2({
@@ -92,12 +93,43 @@ describe("projectThreadAwarenessV2", () => {
         project,
         thread: v2Thread({
           status,
+          lineage:
+            kind === "hidden"
+              ? {
+                  rootThreadId: "hidden-root" as ThreadId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  hidden: true,
+                }
+              : {
+                  rootThreadId: "parent" as ThreadId,
+                  parentThreadId: "parent" as ThreadId,
+                  ...(kind === "subagent"
+                    ? { relationshipToParent: "subagent" }
+                    : { relationshipToParent: "fork", sideChat: true }),
+                },
+        }),
+      }),
+    ).toBeNull();
+  });
+
+  it("never surfaces user waits from hidden subagent threads", () => {
+    expect(
+      subagentUserWait({
+        creationSource: "mcp",
+        ...v2Thread({
+          activityRunStatus: "running",
           lineage: {
-            rootThreadId: "parent" as ThreadId,
-            parentThreadId: "parent" as ThreadId,
-            ...(kind === "subagent"
-              ? { relationshipToParent: "subagent" }
-              : { relationshipToParent: "fork", sideChat: true }),
+            rootThreadId: "hidden-root" as ThreadId,
+            parentThreadId: "hidden-root" as ThreadId,
+            relationshipToParent: "subagent",
+            hidden: true,
+          },
+          pendingRuntimeRequest: {
+            id: RuntimeRequestId.make("hidden-approval"),
+            kind: "command",
+            createdAt: updatedAt,
+            blocking: true,
           },
         }),
       }),

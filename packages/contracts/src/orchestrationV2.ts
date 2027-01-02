@@ -273,6 +273,8 @@ export const OrchestrationV2AppThreadLineage = Schema.Struct({
   sideChatContextThreadId: Schema.optional(ThreadId),
   /** An agent step of a workflow run, which the thread's `workflowRun` names. */
   workflowStep: Schema.optional(Schema.Boolean),
+  /** Background automation thread omitted from thread lists, search, and alerts. */
+  hidden: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2AppThreadLineage = typeof OrchestrationV2AppThreadLineage.Type;
 
@@ -280,18 +282,19 @@ export const sideChatContextThreadId = (lineage: OrchestrationV2AppThreadLineage
   lineage.sideChat === true ? lineage.parentThreadId : (lineage.sideChatContextThreadId ?? null);
 
 /**
- * Subagents and side chats live inside their parent's view, and a workflow run's agent steps
- * inside the run's, never in thread lists.
+ * Subagents and side chats live inside their parent's view, workflow steps inside their run's,
+ * and hidden background threads stay out of thread lists, search, and alerts.
  */
 export const isListedThreadLineage = (
   lineage: Pick<
     OrchestrationV2AppThreadLineage,
-    "relationshipToParent" | "sideChat" | "workflowStep"
+    "relationshipToParent" | "sideChat" | "workflowStep" | "hidden"
   >,
 ): boolean =>
   lineage.relationshipToParent !== "subagent" &&
   lineage.sideChat !== true &&
-  lineage.workflowStep !== true;
+  lineage.workflowStep !== true &&
+  lineage.hidden !== true;
 
 export const OrchestrationV2ContextTransferType = Schema.Literals([
   "fork",
@@ -3936,6 +3939,8 @@ export const OrchestrationV2Command = Schema.Union([
     launchedFrom: Schema.optional(OrchestrationV2ThreadReference),
     /** Only the server sets this, for a thread that is a workflow run's agent step. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
+    /** Only the server sets this, for a hidden background scheduled-task thread. */
+    hidden: Schema.optional(Schema.Boolean),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({

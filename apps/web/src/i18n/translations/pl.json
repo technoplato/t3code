@@ -14663,5 +14663,8 @@
   "40bd74cc95beb06e": "Nie udało się zabrać wątku kapitanowi",
   "5aabe752b834d77e": "Nie udało się przekazać wątku kapitanowi",
   "c39ee6672e62b389": "Przywracanie dyktowania…",
-  "e530f384a0d19632": "Anuluj dyktowanie"
+  "e530f384a0d19632": "Anuluj dyktowanie",
+  "0ef9a88e1f67f289": "Ukryte",
+  "83cec5d45f1ef383": "Uruchamiaj w ukryciu",
+  "2ff4077cf94619a7": "Działa w tle, nie pojawia się na liście wątków i nie wysyła powiadomień."
 }

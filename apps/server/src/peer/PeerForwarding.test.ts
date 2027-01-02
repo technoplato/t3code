@@ -63,7 +63,7 @@ import * as PeerMcpClient from "./PeerMcpClient.ts";
 import { descriptorOf, layerLinkingEnvironment, linkTo, servePeer } from "./PeerLinks.testkit.ts";
 
 const laptop = descriptorOf("environment-laptop", "Laptop");
-const box = descriptorOf("environment-box", "Box");
+const box = descriptorOf("environment-box", "Box", { scheduledTaskHidden: true });
 const boxProject = ProjectId.make("project:box");
 const boxThread = ThreadId.make("thread:box-auto");
 const boxRun = RunId.make("run:box-auto");
@@ -505,6 +505,15 @@ const seedLaptopThreads = Layer.effectDiscard(
         interactionMode: "plan",
       }),
       {
+        ...liveThreadShell(ThreadId.make("thread:laptop-hidden"), { runtimeMode: "full-access" }),
+        lineage: {
+          rootThreadId: ThreadId.make("thread:laptop-hidden"),
+          parentThreadId: null,
+          relationshipToParent: null,
+          hidden: true,
+        },
+      },
+      {
         ...liveThreadShell(ThreadId.make("thread:laptop-from-desk"), {
           runtimeMode: "full-access",
         }),
@@ -918,6 +927,14 @@ it.effect("launches in a linked environment with the caller's modes, retry-safe"
       expect(failureOf(withUpload)).toMatchObject({ code: "invalid_request" });
       expect(yield* Ref.get(b.bearers)).toEqual([]);
       expect((yield* Ref.get(seen)).launches).toHaveLength(2);
+
+      // The box takes this laptop's word about visibility, so it must be the caller's own.
+      yield* launch("thread:laptop-full", { clientRequestId: "launch-3", hidden: true });
+      yield* launch("thread:laptop-hidden", { clientRequestId: "launch-4" });
+      expect((yield* Ref.get(seen)).launches.slice(2).map(({ hidden }) => hidden)).toEqual([
+        undefined,
+        true,
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

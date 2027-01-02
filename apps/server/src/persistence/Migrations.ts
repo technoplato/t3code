@@ -548,6 +548,8 @@ const migrationEntries = [
   ],
   [190, "LaunchNotices", () => import("./Migrations/190_LaunchNotices.ts")],
   [191, "ProjectionProjectTheme", () => import("./Migrations/191_ProjectionProjectTheme.ts")],
+  [192, "ScheduledTaskHidden", () => import("./Migrations/192_ScheduledTaskHidden.ts")],
+  [193, "HiddenThreadIndexes", () => import("./Migrations/193_HiddenThreadIndexes.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

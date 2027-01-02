@@ -9069,5 +9069,10 @@
   "14dc0e2fd88eb0f5": "Ein Captain führt andere Threads für dich und schreibt dir nur, wenn es wichtig ist. Gib in einem Thread /captain ein oder halte einen gedrückt und wähle „Zum Captain machen“.",
   "6d1165b931746846": "Überspringen",
   "802c2f17566cc3ae": "Transkription wiederholen",
-  "c39ee6672e62b389": "Diktat wird wiederhergestellt…"
+  "c39ee6672e62b389": "Diktat wird wiederhergestellt…",
+  "0ef9a88e1f67f289": "Versteckt",
+  "cd7b5178b113ae01": "Versteckt ausführen",
+  "826cd4c0cc0f9236": "Wird im Hintergrund ausgeführt, ohne in deiner Thread-Liste zu erscheinen oder Benachrichtigungen zu senden.",
+  "83cec5d45f1ef383": "Versteckt ausführen",
+  "2ff4077cf94619a7": "Wird im Hintergrund ausgeführt, ohne in deiner Thread-Liste zu erscheinen oder Benachrichtigungen zu senden."
 }

@@ -101,6 +101,7 @@ export function matchComposerThreadItems(
       !(shell.environmentId === input.environmentId && shell.id === input.excludeThreadId) &&
       shell.archivedAt === null &&
       shell.delegatedFrom == null &&
+      shell.lineage.hidden !== true &&
       (isListedThreadLineage(shell.lineage) || isOwnSideChat(shell)),
   );
   const score = (shell: ComposerThreadCandidate, options: { readonly typos: boolean }) =>

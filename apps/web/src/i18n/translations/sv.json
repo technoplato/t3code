@@ -13568,5 +13568,8 @@
   "40bd74cc95beb06e": "Det gick inte att ta bort tråden från kaptenen",
   "5aabe752b834d77e": "Det gick inte att flytta tråden till kaptenen",
   "c39ee6672e62b389": "Återställer diktering…",
-  "e530f384a0d19632": "Avbryt diktering"
+  "e530f384a0d19632": "Avbryt diktering",
+  "0ef9a88e1f67f289": "Dold",
+  "83cec5d45f1ef383": "Kör dold",
+  "2ff4077cf94619a7": "Körs i bakgrunden utan att visas i din trådlista eller skicka aviseringar."
 }

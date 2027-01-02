@@ -146,6 +146,7 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
           rootThreadId: sourceLineage.rootThreadId,
           ...(contextThreadId === null ? {} : { sideChatContextThreadId: contextThreadId }),
           ...(input.sideChat ? { sideChat: true } : {}),
+          ...(sourceLineage.hidden === true ? { hidden: true } : {}),
         },
         forkedFrom:
           sourceRun === null

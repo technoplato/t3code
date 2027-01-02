@@ -217,6 +217,7 @@ function buildThreadSummaries(
 
   const listed = threads.filter((thread) => {
     if (thread.archivedAt !== null) return false;
+    if (thread.lineage.hidden === true) return false;
     if (!includeSubagents && !isListedThreadLineage(thread.lineage)) return false;
     return true;
   });

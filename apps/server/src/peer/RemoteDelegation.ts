@@ -314,6 +314,25 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
+      const isHiddenParent = parent.thread.lineage.hidden === true;
+      if (isHiddenParent) {
+        const peer = yield* links.resolve(target.environmentId).pipe(
+          Effect.mapError(
+            (error) =>
+              new OrchestratorMcpFailure({
+                code: error.reason === "unknown_link" ? "invalid_request" : "orchestration_error",
+                message: error.message,
+              }),
+          ),
+        );
+        if (peer.capabilities.scheduledTaskHidden !== true) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "This linked environment does not support hidden threads. Update the peer before delegating from a hidden thread.",
+          });
+        }
+      }
       // The provider and model inherit as they do for a task here. Another
       // provider there has no model to inherit, so the caller names one.
       const inherited = parent.thread.modelSelection;
@@ -401,6 +420,7 @@ const make = Effect.gen(function* () {
             threadId: parent.thread.id,
             title: parent.thread.title,
           },
+          ...(isHiddenParent ? { hidden: true } : {}),
         })
         .pipe(
           Effect.catchIf(

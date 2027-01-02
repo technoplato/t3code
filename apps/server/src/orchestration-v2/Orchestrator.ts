@@ -5617,12 +5617,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       yield* ensureCaptainModeOn(command);
       if (
         command.workflowRun !== undefined ||
+        command.hidden === true ||
         (command.linkOrigin !== undefined && command.delegatedFrom !== undefined)
       ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: "A subagent, side chat or workflow step cannot be a captain.",
+          cause: "A subagent, side chat, workflow step, or hidden thread cannot be a captain.",
         });
       }
       if (command.captainKind === "chief") {
@@ -5692,6 +5693,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         relationshipToParent: null,
         rootThreadId: command.threadId,
         ...(command.workflowRun === undefined ? {} : { workflowStep: true }),
+        ...(command.hidden === true ? { hidden: true } : {}),
       },
       forkedFrom: null,
       createdAt: now,
