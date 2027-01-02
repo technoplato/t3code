@@ -658,8 +658,13 @@ final class ComposerEditorHostView: UIView, UITextViewDelegate, UITextDropDelega
   private var lineHeight: CGFloat = 22
   private var isApplyingDocument = false
   private var lastContentSize = CGRect(x: -1, y: -1, width: -1, height: -1)
+  private static let chipReflowDebounceSeconds: TimeInterval = 0.06
   private var needsSelectionReveal = false
   private var chipsNeedMeasuredWidth = false
+  private var lastChipLayoutWidth: CGFloat = 0
+  private var hasTruncatedChips = false
+  private var widestChipWidth: CGFloat = 0
+  private var pendingChipReflowWorkItem: DispatchWorkItem?
   /// Chips that arrived during an IME composition; applied once it commits.
   private var deferredChips: (text: String, chips: [ComposerChip])?
 
@@ -720,6 +725,10 @@ final class ComposerEditorHostView: UIView, UITextViewDelegate, UITextDropDelega
 
   required init?(coder: NSCoder) {
     fatalError("init(coder:) has not been implemented")
+  }
+
+  deinit {
+    pendingChipReflowWorkItem?.cancel()
   }
 
   // MARK: Props
@@ -888,6 +897,11 @@ final class ComposerEditorHostView: UIView, UITextViewDelegate, UITextDropDelega
   }
 
   private func makeAttributedDocument() -> NSAttributedString {
+    pendingChipReflowWorkItem?.cancel()
+    pendingChipReflowWorkItem = nil
+    hasTruncatedChips = false
+    widestChipWidth = 0
+    lastChipLayoutWidth = bounds.width > 0 ? chipAvailableWidth() : 0
     let result = NSMutableAttributedString()
     let source = value as NSString
     var cursor = 0
@@ -952,15 +966,19 @@ final class ComposerEditorHostView: UIView, UITextViewDelegate, UITextDropDelega
     let iconSlot: CGFloat = icon == nil ? 0 : iconSide * 1.25
     let padding: CGFloat = 4
     let height = ceil(font.ascender - font.descender)
-    // A long path would draw a chip wider than the composer; cap the label to the line.
-    let available =
-      textView.textContainer.size.width > 0
-      ? textView.textContainer.size.width - textView.textContainer.lineFragmentPadding * 2
-      : (window?.bounds.width ?? bounds.width)
-    if available <= 0 { chipsNeedMeasuredWidth = true }
-    let maximumLabelWidth = max(font.pointSize * 3, available - padding * 2 - iconSlot)
-    let labelWidth = min(ceil(label.size().width), maximumLabelWidth)
+    // A long path or quote would draw a chip wider than the composer; cap the label to the line
+    // with trailing caret clearance and track truncation so layoutSubviews reflows chips on resize.
+    let available = chipAvailableWidth()
+    if bounds.width <= 0 || available <= 0 { chipsNeedMeasuredWidth = true }
+    let caretClearance: CGFloat = available > font.pointSize * 5 ? 8 : 0
+    let maximumLabelWidth = max(
+      font.pointSize * 3,
+      available - caretClearance - padding * 2 - iconSlot)
+    let naturalLabelWidth = ceil(label.size().width)
+    let labelWidth = min(naturalLabelWidth, maximumLabelWidth)
     let width = ceil(padding * 2 + iconSlot + labelWidth)
+    if naturalLabelWidth > maximumLabelWidth + 0.5 { hasTruncatedChips = true }
+    widestChipWidth = max(widestChipWidth, width)
     let format = UIGraphicsImageRendererFormat.preferred()
     format.opaque = false
     return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
@@ -1059,6 +1077,9 @@ final class ComposerEditorHostView: UIView, UITextViewDelegate, UITextDropDelega
     if self.textView.markedTextRange == nil, let deferred = deferredChips {
       deferredChips = nil
       setChips(text: deferred.text, chips: deferred.chips)
+    } else if self.textView.markedTextRange == nil, chipsNeedMeasuredWidth, bounds.width > 0 {
+      chipsNeedMeasuredWidth = false
+      rebuild()
     }
   }
 
@@ -1223,13 +1244,62 @@ final class ComposerEditorHostView: UIView, UITextViewDelegate, UITextDropDelega
 
   // MARK: Layout
 
+  private func scheduleChipReflow() {
+    pendingChipReflowWorkItem?.cancel()
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingChipReflowWorkItem = nil
+      guard self.bounds.width > 0, !self.tokens.isEmpty else { return }
+      let available = self.chipAvailableWidth()
+      let widthChanged = abs(available - self.lastChipLayoutWidth) > 0.5
+      guard self.chipsNeedMeasuredWidth ||
+        (widthChanged && (self.hasTruncatedChips || self.widestChipWidth > available + 0.5))
+      else { return }
+      if self.textView.markedTextRange == nil {
+        self.chipsNeedMeasuredWidth = false
+        self.rebuild()
+      } else {
+        self.chipsNeedMeasuredWidth = true
+      }
+    }
+    pendingChipReflowWorkItem = workItem
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + Self.chipReflowDebounceSeconds, execute: workItem)
+  }
+
+  private func chipAvailableWidth() -> CGFloat {
+    let rawWidth: CGFloat
+    if bounds.width > 0 {
+      rawWidth = bounds.width - textView.textContainerInset.left - textView.textContainerInset.right
+    } else if textView.textContainer.size.width > 0 {
+      rawWidth = textView.textContainer.size.width
+    } else {
+      rawWidth = window?.bounds.width ?? 0
+    }
+    return max(0, rawWidth - textView.textContainer.lineFragmentPadding * 2)
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     let previousSize = textView.bounds.size
     textView.frame = bounds
-    if chipsNeedMeasuredWidth, bounds.width > 0 {
-      chipsNeedMeasuredWidth = false
-      rebuild()
+    if bounds.width > 0, !tokens.isEmpty {
+      let available = chipAvailableWidth()
+      let widthChanged = abs(available - lastChipLayoutWidth) > 0.5
+      if chipsNeedMeasuredWidth && lastChipLayoutWidth <= 0 {
+        pendingChipReflowWorkItem?.cancel()
+        pendingChipReflowWorkItem = nil
+        if textView.markedTextRange == nil {
+          chipsNeedMeasuredWidth = false
+          rebuild()
+        }
+      } else if chipsNeedMeasuredWidth ||
+        (widthChanged && (hasTruncatedChips || widestChipWidth > available + 0.5)) {
+        scheduleChipReflow()
+      } else {
+        pendingChipReflowWorkItem?.cancel()
+        pendingChipReflowWorkItem = nil
+      }
     }
     if textView.isScrollEnabled, bounds.width > 0, bounds.height > 0,
       needsSelectionReveal || (previousSize != bounds.size && textView.isFirstResponder)

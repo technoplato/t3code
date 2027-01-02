@@ -222,7 +222,10 @@ private constructor(
         input?.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
       }
     }
-    editor.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> reportContentSize() }
+    editor.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+      if (right - left != oldRight - oldLeft) editor.reapplyCurrentChips()
+      reportContentSize()
+    }
     editor.setOnKeyListener { _, keyCode, event ->
       if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ENTER) {
         val submitOnEnter = enterBehavior == "send" || enterBehavior == "submit"
@@ -575,10 +578,34 @@ class ComposerEditText(context: Context) : EditText(context) {
   }
 
   fun reapplyCurrentChips() {
-    val current = text?.toString() ?: return
-    if (activeChips.isNotEmpty()) {
-      applyChipsToCurrentText(current, activeChips)
+    val editable = text ?: return
+    val existing = editable.getSpans(0, editable.length, ComposerChipSpan::class.java)
+    if (existing.isEmpty()) return
+    // Read live span bounds from Editable so typing before a chip + width change before JS calls
+    // setChips keeps moved chips rendered at their current offsets instead of dropping to raw text.
+    val live = existing.mapNotNull { span ->
+      val start = editable.getSpanStart(span)
+      val end = editable.getSpanEnd(span)
+      if (start < 0 || end <= start || end > editable.length) return@mapNotNull null
+      if (editable.substring(start, end) != span.chip.source) return@mapNotNull null
+      Triple(span.chip, start, end)
+    }.sortedBy { it.second }
+    val prevApplying = applying
+    applying = true
+    for (span in existing) editable.removeSpan(span)
+    val density = resources.displayMetrics.density
+    val maxWidth = (width.takeIf { it > 0 }?.toFloat() ?: (280f * density)) * 0.85f
+    val defaultColor = currentTextColor
+    for ((chip, start, end) in live) {
+      val color = HybridComposerEditorView.parseColor(chip.color) ?: defaultColor
+      editable.setSpan(
+        ComposerChipSpan(chip, density, maxWidth, color),
+        start,
+        end,
+        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+      )
     }
+    applying = prevApplying
   }
 
   fun applyChipsToCurrentText(expectedText: String, chips: Array<ComposerChip>) {

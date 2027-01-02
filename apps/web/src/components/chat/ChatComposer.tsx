@@ -355,7 +355,7 @@ import {
 } from "@t3tools/client-runtime/composer-scaling";
 import { useComposerViewportScale } from "./useComposerViewportScale";
 import { useNavigate } from "@tanstack/react-router";
-import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
+import { assistantCitationLabel, hasAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { openAssistantCitation, sideChatParentId } from "../../lib/assistantCitationNavigation";
 import { Button } from "../ui/button";
 import { closeOpenPopups } from "../ui/open-popups";
@@ -1523,8 +1523,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
   const [hasWrappedPrompt, observeWrappedPrompt] = useComposerMultilinePrompt();
   const hasMultilinePrompt = prompt.includes("\n") || hasWrappedPrompt;
-  // A pending question stays expanded: its card moves into the banner dock,
-  // so collapsing would leave the surface empty and squashed beneath it.
+  const hasDraftCitations = hasAssistantCitation(prompt);
+  // A pending question or inline quote citation stays expanded: collapsing would
+  // squash the surface or hide the editor behind the collapsed preview button.
   const isComposerCollapsedMobile =
     !isFullscreen &&
     isMobileViewport &&
@@ -1533,6 +1534,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !isComposerFocused &&
     !(isComposerHovered && !isCoarsePointer) &&
     !hasMultilinePrompt &&
+    !hasDraftCitations &&
     pendingUserInputs.length === 0;
 
   const composerEditorRef = useRef<ComposerPromptEditorHandle>(null);
@@ -5781,7 +5783,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     type="button"
                     data-chat-composer-transition-prompt="true"
                     className={cn(
-                      "min-w-0 flex-1 truncate bg-transparent p-0 text-left text-sm focus:outline-none",
+                      "min-h-11 min-w-0 flex-1 truncate bg-transparent py-1 text-left text-sm leading-5 focus:outline-none",
                       prompt.trim() ? "text-foreground" : "text-placeholder",
                     )}
                     onPointerDown={(event) => event.preventDefault()}

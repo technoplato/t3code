@@ -56,6 +56,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2PromptSuggestion } from "@t3tools/contracts/orchestrationV2";
 import {
   collectAssistantCitations,
+  hasAssistantCitation,
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
@@ -234,6 +235,7 @@ import {
 import { resolveComposerSendPresentation } from "./sendPresentation.ts";
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import {
+  resolveMobileCollapsedComposerInlineLayout,
   resolveMobileComposerTypography,
   resolveMobileFullscreenComposerHeight,
   shouldHideMobileComposerUntilNeeded,
@@ -1849,9 +1851,46 @@ export const Composer = memo(function Composer(props: {
     }
     return false;
   });
-  // apps/mobile's expanded editor: a multi-line draft (or fullscreen) takes the row and controls move below.
+  const composerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? dictationMetrics.triggerWidth + dictationMetrics.gap
+      : 0;
+  const emptyDraftDictationMetrics = resolveMobileDictationDockMetrics({
+    posture: dictationPosture,
+    emphasis: "oversized-primary",
+    usesLargeControls,
+  });
+  const emptyDraftComposerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? emptyDraftDictationMetrics.triggerWidth + emptyDraftDictationMetrics.gap
+      : 0;
+  const effectiveRowWidth = Math.max(0, sides.contentWidth - 24);
+  const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
+  const emptyDraftAvailableComposerWidth = Math.max(
+    0,
+    effectiveRowWidth - emptyDraftComposerReserveRight,
+  );
+  const inlineCollapsedLayout = resolveMobileCollapsedComposerInlineLayout({
+    availableComposerWidth,
+    emptyDraftAvailableComposerWidth,
+    usesLargeControls,
+    isSpatialVision: onVision,
+    hasTandemListen: tandemListenState.visible,
+    hasCompactControl: compaction.tokens !== null,
+    hasProviderBadge: summary.badge?.showBadge === true,
+    hasCompactAttachments: attachments.length > 0,
+    canShowFullscreenToggle: editable && !isFullscreen,
+  });
+  const hasDraftCitations = hasAssistantCitation(draft);
+  const forceExpanded =
+    isFullscreen || hasDraftCitations || inlineCollapsedLayout.forceExpandedForInlineOverflow;
+  const forceExpandedRef = useRef(forceExpanded);
+  useLayoutEffect(() => {
+    forceExpandedRef.current = forceExpanded;
+  });
+  // apps/mobile's expanded editor: multi-line drafts, quote citations, crowded chrome, or fullscreen take the row above controls.
   const expanded =
-    isFullscreen || (textSize.expanded && (draft !== "" || offeredPromptSuggestion !== null));
+    forceExpanded || (textSize.expanded && (draft !== "" || offeredPromptSuggestion !== null));
   const suggestionHint = m(msg("Space to use"));
   // A new offer is sized from a native measure before it draws. The editor's own report lands
   // frames later, so the offer would wrap in the one-row composer, then grow and shrink.
@@ -2062,7 +2101,7 @@ export const Composer = memo(function Composer(props: {
       {/* The expanded row spells out the model, as apps/mobile's expanded toolbar does. */}
       <ModelChip threadRef={props.threadRef} compact={!expanded} summary={summary} />
       {expanded ? <View layout={{ flex: 1 }} /> : null}
-      {editable && !expanded ? (
+      {!expanded && inlineCollapsedLayout.showInlineFullscreenToggle ? (
         <Pressable
           onPress={toggleFullscreen}
           accessibilityTitle={m(msg("Expand composer to full screen"))}
@@ -2146,13 +2185,10 @@ export const Composer = memo(function Composer(props: {
     }),
     [minHeight, rowPadding, rowPaddingVertical, isFullscreen],
   );
-  const hasCompactAttachments = attachments.length > 0 || compactControl !== null;
   const textLayout = useMemo(
     () => ({
       flex: 1,
-      // apps/mobile's INLINE_EDITOR_MIN_WIDTH: the draft keeps its share of the
-      // one-row composer unless attachments or the compaction control need it.
-      minWidth: expanded || hasCompactAttachments ? 0 : ("40%" as const),
+      minWidth: expanded ? 0 : inlineCollapsedLayout.editorMinWidth,
       ...(isFullscreen ? { alignSelf: "stretch" as const } : { height: editorHeight }),
       // apps/mobile's inline editor starts 4 pt after the attach button.
       marginLeft: expanded ? EXPANDED_TEXT_INSET - rowPadding : 2,
@@ -2160,7 +2196,14 @@ export const Composer = memo(function Composer(props: {
         ? EXPANDED_TEXT_INSET - rowPadding + (editable ? FULLSCREEN_TOGGLE_GUTTER : 0)
         : 0,
     }),
-    [expanded, hasCompactAttachments, isFullscreen, editorHeight, rowPadding, editable],
+    [
+      expanded,
+      inlineCollapsedLayout.editorMinWidth,
+      isFullscreen,
+      editorHeight,
+      rowPadding,
+      editable,
+    ],
   );
   const isHiddenAsOrb = shouldHideMobileComposerUntilNeeded({
     effectiveTextScale: composerTypography.effectiveTextScale,
@@ -2486,10 +2529,7 @@ export const Composer = memo(function Composer(props: {
           style={isReplacingComposer ? { opacity: 0 } : undefined}
           layout={{
             ...(isFullscreen ? { flex: 1, minHeight: 0 } : {}),
-            marginRight:
-              !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
-                ? dictationMetrics.triggerWidth + dictationMetrics.gap
-                : 0,
+            marginRight: composerReserveRight,
             marginBottom: isDockedBelowDraft
               ? dictationMetrics.morphedHeight + 8
               : fullscreenDictationReserve,
@@ -2654,6 +2694,7 @@ export const Composer = memo(function Composer(props: {
                             lineHeight,
                             minMeasurableWidth,
                           },
+                          forceExpandedRef.current,
                         ),
                       );
                     }}

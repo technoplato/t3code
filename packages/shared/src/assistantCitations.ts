@@ -114,6 +114,11 @@ export function serializeAssistantCitation(citation: AssistantCitation): string 
   return `[Assistant quote](${formatAssistantCitationHref(citation)})`;
 }
 
+export function hasAssistantCitation(text: string): boolean {
+  if (!text.includes(`[Assistant quote](${CITATION_HREF_PREFIX}`)) return false;
+  return collectAssistantCitations(text).length > 0;
+}
+
 export function collectAssistantCitations(text: string) {
   const citations: { citation: AssistantCitation; source: string; start: number; end: number }[] =
     [];

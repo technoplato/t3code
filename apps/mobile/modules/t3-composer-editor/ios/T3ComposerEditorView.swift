@@ -483,7 +483,7 @@ private final class ComposerTextView: UITextView {
     super.setMarkedText(markedText, selectedRange: selectedRange)
   }
 
-  private var inlinePredictionRange: NSRange? {
+  fileprivate var inlinePredictionRange: NSRange? {
     guard isShowingInlinePrediction, let marked = markedTextRange else { return nil }
     return NSRange(
       location: offset(from: beginningOfDocument, to: marked.start),
@@ -691,8 +691,13 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private var lastContentSize = CGSize.zero
   private var iconImages: [String: UIImage] = [:]
   private var pendingIconUris = Set<String>()
+  private static let chipReflowDebounceSeconds: TimeInterval = 0.06
   private var tokensNeedRebuild = false
   private var chipsNeedMeasuredWidth = false
+  private var lastChipLayoutWidth: CGFloat = 0
+  private var hasTruncatedChips = false
+  private var widestChipWidth: CGFloat = 0
+  private var pendingChipReflowWorkItem: DispatchWorkItem?
   private var hasDeferredForcedRebuild = false
   private var pendingContentOffset: CGPoint?
   private var needsSelectionReveal = false
@@ -785,6 +790,10 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     applyTheme()
   }
 
+  deinit {
+    pendingChipReflowWorkItem?.cancel()
+  }
+
   @objc private func openContext(_ recognizer: UITapGestureRecognizer) {
     guard let (index, attachment) = contextAttachment(at: recognizer.location(in: textView)) else {
       textView.becomeFirstResponder()
@@ -863,9 +872,21 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     super.layoutSubviews()
     let previousSize = textView.bounds.size
     textView.frame = bounds
-    if chipsNeedMeasuredWidth, bounds.width > 0 {
-      chipsNeedMeasuredWidth = false
-      applyControlledDocument(force: true)
+    if bounds.width > 0, !tokens.isEmpty {
+      let availableWidth = chipAvailableWidth()
+      let widthChanged = abs(availableWidth - lastChipLayoutWidth) > 0.5
+      if chipsNeedMeasuredWidth && lastChipLayoutWidth <= 0 {
+        chipsNeedMeasuredWidth = false
+        pendingChipReflowWorkItem?.cancel()
+        pendingChipReflowWorkItem = nil
+        applyControlledDocument(force: true)
+      } else if chipsNeedMeasuredWidth ||
+        (widthChanged && (hasTruncatedChips || widestChipWidth > availableWidth + 0.5)) {
+        scheduleChipReflow()
+      } else {
+        pendingChipReflowWorkItem?.cancel()
+        pendingChipReflowWorkItem = nil
+      }
     }
     if textView.isScrollEnabled, bounds.width > 0, bounds.height > 0 {
       textView.layoutIfNeeded()
@@ -1249,6 +1270,11 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   }
 
   private func makeAttributedDocument() -> NSAttributedString {
+    pendingChipReflowWorkItem?.cancel()
+    pendingChipReflowWorkItem = nil
+    hasTruncatedChips = false
+    widestChipWidth = 0
+    lastChipLayoutWidth = bounds.width > 0 ? chipAvailableWidth() : 0
     let result = NSMutableAttributedString()
     let source = value as NSString
     var cursor = 0
@@ -1343,18 +1369,25 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     let iconSlot: CGFloat = icon == nil ? 0 : iconSide * 1.25
     let padding: CGFloat = 5
     let height = ceil(font.ascender - font.descender)
-    // A long path would otherwise draw a chip wider than the composer and clip. Cap the label
-    // to the text the editor can actually show and truncate inside it, as Android's
-    // `maximumWidth` does, so the chip always fits the line it sits on.
-    let availableWidth = textView.textContainer.size.width > 0
-      ? textView.textContainer.size.width - textView.textContainer.lineFragmentPadding * 2
-      : (textView.window?.bounds.width ?? bounds.width)
-    if availableWidth <= 0 {
+    // A long path or quote would otherwise draw a chip wider than the composer and clip. Cap
+    // the label to the text the editor can actually show, reserving caret clearance at the
+    // trailing edge, and track truncation so layoutSubviews reflows chips when width changes.
+    let availableWidth = chipAvailableWidth()
+    if bounds.width <= 0 || availableWidth <= 0 {
       chipsNeedMeasuredWidth = true
     }
-    let maximumLabelWidth = max(font.pointSize * 3, availableWidth - padding * 2 - iconSlot)
-    let labelWidth = min(attributedLabel.size().width, maximumLabelWidth)
+    let caretClearance: CGFloat = availableWidth > font.pointSize * 5 ? 8 : 0
+    let maximumLabelWidth = max(
+      font.pointSize * 3,
+      availableWidth - caretClearance - padding * 2 - iconSlot
+    )
+    let naturalLabelWidth = attributedLabel.size().width
+    let labelWidth = min(naturalLabelWidth, maximumLabelWidth)
     let width = ceil(padding * 2 + iconSlot + labelWidth)
+    if naturalLabelWidth > maximumLabelWidth + 0.5 {
+      hasTruncatedChips = true
+    }
+    widestChipWidth = max(widestChipWidth, width)
     let format = UIGraphicsImageRendererFormat.preferred()
     format.opaque = false
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
@@ -1370,6 +1403,40 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
         in: CGRect(x: padding + iconSlot, y: 0, width: labelWidth, height: height)
       )
     }
+  }
+
+  private func scheduleChipReflow() {
+    pendingChipReflowWorkItem?.cancel()
+    let workItem = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.pendingChipReflowWorkItem = nil
+      guard self.bounds.width > 0, !self.tokens.isEmpty else { return }
+      let availableWidth = self.chipAvailableWidth()
+      let widthChanged = abs(availableWidth - self.lastChipLayoutWidth) > 0.5
+      guard self.chipsNeedMeasuredWidth ||
+        (widthChanged && (self.hasTruncatedChips || self.widestChipWidth > availableWidth + 0.5)) else {
+        return
+      }
+      self.chipsNeedMeasuredWidth = false
+      self.applyControlledDocument(force: true)
+    }
+    pendingChipReflowWorkItem = workItem
+    DispatchQueue.main.asyncAfter(
+      deadline: .now() + Self.chipReflowDebounceSeconds,
+      execute: workItem
+    )
+  }
+
+  private func chipAvailableWidth() -> CGFloat {
+    let rawWidth: CGFloat
+    if bounds.width > 0 {
+      rawWidth = bounds.width - textView.textContainerInset.left - textView.textContainerInset.right
+    } else if textView.textContainer.size.width > 0 {
+      rawWidth = textView.textContainer.size.width
+    } else {
+      rawWidth = textView.window?.bounds.width ?? 0
+    }
+    return max(0, rawWidth - textView.textContainer.lineFragmentPadding * 2)
   }
 
   private static func tinted(_ image: UIImage, color: UIColor) -> UIImage {
@@ -1454,6 +1521,12 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
       return
     }
     value = textView.serializedText()
+    // Edits move chips after the caret; keep their offsets in step until JS answers so any
+    // width-change chip reflow before JS echoes never drops a chip into raw source text.
+    // Skip while a forced rebuild is deferred for active IME composition so unrendered tokens stay intact.
+    if !hasDeferredForcedRebuild {
+      tokens = renderedChipTokensWithOffsets()
+    }
     revealSelectionAfterLayout()
     let selection = sourceSelection()
     nativeEventCount += 1
@@ -1626,6 +1699,31 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
       }
     }
     return rendered
+  }
+
+  private func renderedChipTokensWithOffsets() -> [ComposerTokenPayload] {
+    var result: [ComposerTokenPayload] = []
+    var offset = 0
+    let prediction = textView.inlinePredictionRange
+    let storage = textView.textStorage
+    storage.enumerateAttribute(
+      .attachment,
+      in: NSRange(location: 0, length: storage.length)
+    ) { value, range, _ in
+      if let attachment = value as? ComposerTextAttachment {
+        var token = attachment.token
+        let length = (token.source as NSString).length
+        let predicted = prediction.map { $0.location < range.location ? $0.length : 0 } ?? 0
+        let start = offset - predicted
+        token.start = start
+        token.end = start + length
+        result.append(token)
+        offset += length
+      } else {
+        offset += range.length
+      }
+    }
+    return result
   }
 
   private func documentMatchesExpectedTokens() -> Bool {

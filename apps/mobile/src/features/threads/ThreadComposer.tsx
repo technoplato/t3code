@@ -28,6 +28,7 @@ import {
   isUsageLimitsCommand,
 } from "@t3tools/shared/usageLimits";
 import { isForkComposerCommand } from "@t3tools/shared/composerTrigger";
+import { hasAssistantCitation } from "@t3tools/shared/assistantCitations";
 import { StackActions, useFocusEffect, useNavigation } from "@react-navigation/native";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import type { ComponentProps, ReactNode } from "react";
@@ -47,6 +48,7 @@ import {
   resolveMobileDictationDockMetrics,
 } from "@t3tools/client-runtime/voice-input";
 import {
+  resolveMobileCollapsedComposerInlineLayout,
   resolveMobileFullscreenComposerHeight,
   shouldHideMobileComposerUntilNeeded,
 } from "@t3tools/client-runtime/composer-scaling";
@@ -121,7 +123,6 @@ import {
   COMPOSER_BOTTOM_GUTTER,
   COMPOSER_TRANSITION_DURATION_MS,
   ComposerSurface,
-  INLINE_EDITOR_MIN_WIDTH,
   useComposerChrome,
   useCompactComposerEditor,
 } from "../../components/ComposerSurface";
@@ -910,14 +911,60 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     fullscreenEditorHeight !== undefined
       ? Math.min(220, Math.max(0, fullscreenEditorHeight - 44))
       : 0;
+  const [dockRowWidth, setDockRowWidth] = useState(0);
+  const composerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? dictationMetrics.triggerWidth + dictationMetrics.gap
+      : 0;
+  const emptyDraftDictationMetrics = resolveMobileDictationDockMetrics({
+    posture: dictationPosture,
+    emphasis: "oversized-primary",
+    usesLargeControls,
+  });
+  const emptyDraftComposerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? emptyDraftDictationMetrics.triggerWidth + emptyDraftDictationMetrics.gap
+      : 0;
+  const effectiveRowWidth = dockRowWidth > 0 ? dockRowWidth : Math.max(0, windowWidth - 24);
+  const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
+  const emptyDraftAvailableComposerWidth = Math.max(
+    0,
+    effectiveRowWidth - emptyDraftComposerReserveRight,
+  );
+  const currentModelOption =
+    modelOptions.find(
+      (option) =>
+        option.selection.instanceId === currentModelSelection.instanceId &&
+        option.selection.model === currentModelSelection.model,
+    ) ?? null;
+  const compactBeforeSend =
+    props.compactBeforeSend && !showResumeAction && queuedEdit === null
+      ? props.compactBeforeSend
+      : null;
+  const compactTokens = compactBeforeSend ? formatTokens(compactBeforeSend.tokens) : null;
+  const inlineCollapsedLayout = resolveMobileCollapsedComposerInlineLayout({
+    availableComposerWidth,
+    emptyDraftAvailableComposerWidth,
+    usesLargeControls,
+    isSpatialVision: IS_RUNNING_ON_VISION,
+    hasTandemListen: tandemListenState.visible,
+    hasCompactControl: compactBeforeSend !== null && compactTokens !== null,
+    hasProviderBadge: currentModelOption?.providerBadge?.showBadge === true,
+    hasCompactAttachments: stripAttachments.length > 0,
+    canShowFullscreenToggle: showFullscreenToggle && !isFullscreen,
+  });
+  const hasDraftCitations = hasAssistantCitation(draftMessage);
   // Animate only while typing; a thread switch, restored draft, or fullscreen toggle lands in place.
-  // Expand for visible attachment strips so the text input stays clickable above the embedded strip.
+  // Expand for attachment strips, inline quote citations, or crowded single-row chrome.
   const compactEditor = useCompactComposerEditor(
     bodyText,
     draftMessage.length > 0 || offeredPromptSuggestion !== null,
     Platform.OS === "ios" && isFocused && !isFullscreen,
     {
-      forceExpanded: hasEditingAttachments,
+      forceExpanded:
+        hasEditingAttachments ||
+        hasDraftCitations ||
+        inlineCollapsedLayout.forceExpandedForInlineOverflow,
       middleInset: hasEditingAttachments ? attachmentStripHeight : 0,
       maxLines: composerMetrics.maxLines,
       fullscreenHeight: fullscreenEditorHeight,
@@ -947,15 +994,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     () => compactEditor.rowHeight.get(),
     (height) => rowHeight?.set(height),
   );
-  const [dockRowWidth, setDockRowWidth] = useState(0);
-  const composerReserveRight =
-    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
-      ? dictationMetrics.triggerWidth + dictationMetrics.gap
-      : 0;
-  const effectiveRowWidth = dockRowWidth > 0 ? dockRowWidth : Math.max(0, windowWidth - 24);
-  const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
-  const isTightInlineComposer =
-    !isFullscreen && availableComposerWidth > 0 && availableComposerWidth < 310;
   const openVoiceSettings = () => {
     if (voiceInput.state.errorAction === "settings") {
       voiceInput.cancel();
@@ -1119,12 +1157,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   };
   const submitDraft = isRecordingDictation ? handleDictationSend : handleSend;
 
-  const currentModelOption =
-    modelOptions.find(
-      (option) =>
-        option.selection.instanceId === currentModelSelection.instanceId &&
-        option.selection.model === currentModelSelection.model,
-    ) ?? null;
   const openSettings = () => {
     settingsSheetPresentation.open();
   };
@@ -1215,11 +1247,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     </View>
   );
 
-  const compactBeforeSend =
-    props.compactBeforeSend && !showResumeAction && queuedEdit === null
-      ? props.compactBeforeSend
-      : null;
-  const compactTokens = compactBeforeSend ? formatTokens(compactBeforeSend.tokens) : null;
   const compactControl =
     compactBeforeSend && compactTokens !== null ? (
       <ComposerInlineControl
@@ -1696,16 +1723,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         onLayout={compactEditor.onEditorLayout}
                         style={[
                           {
-                            minWidth:
-                              compactEditor.isExpanded ||
-                              stripAttachments.length > 0 ||
-                              compactControl !== null
-                                ? 0
-                                : isTightInlineComposer
-                                  ? availableComposerWidth < 240
-                                    ? 60
-                                    : 76
-                                  : INLINE_EDITOR_MIN_WIDTH,
+                            minWidth: compactEditor.isExpanded
+                              ? 0
+                              : inlineCollapsedLayout.editorMinWidth,
                           },
                           compactEditor.containerStyle,
                           compactEditor.isExpanded ? { flex: 0, width: 0 } : undefined,
@@ -1888,31 +1908,31 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                         </View>
                       ) : null}
                       <View
-                        className="min-w-0 shrink flex-row items-center"
-                        style={
+                        className={
                           compactEditor.isExpanded
-                            ? { flex: 1, justifyContent: "flex-end" }
-                            : undefined
+                            ? "min-w-0 flex-1 flex-row items-center justify-end"
+                            : "shrink-0 flex-row items-center"
                         }
                       >
                         <Animated.View
                           key={compactEditor.isExpanded ? "expanded" : "compact"}
-                          className="min-w-0 shrink flex-row items-center"
+                          className={
+                            compactEditor.isExpanded
+                              ? "min-w-0 shrink flex-row items-center"
+                              : "shrink-0 flex-row items-center"
+                          }
                           entering={compactEditor.toolbarControlsEntering}
                         >
                           {compactControl}
                           {modelControl}
                         </Animated.View>
-                        {showFullscreenToggle &&
-                        !compactEditor.isExpanded &&
-                        !isFullscreen &&
-                        !isTightInlineComposer ? (
+                        {!compactEditor.isExpanded &&
+                        inlineCollapsedLayout.showInlineFullscreenToggle ? (
                           <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={gt`Expand composer to full screen`}
-                            hitSlop={{ top: 0, bottom: 0, left: 4, right: 4 }}
                             onPress={toggleFullscreenFromButton}
-                            className="h-[44px] w-[36px] shrink-0 items-center justify-center rounded-full active:opacity-70"
+                            className="size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70"
                           >
                             <HoverEffect shape="circle" effect="highlight" />
                             <SymbolView

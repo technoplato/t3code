@@ -551,11 +551,16 @@ class T3ComposerEditorView(context: Context, appContext: AppContext) : ExpoView(
             fontSize = editor.textSize,
             chipTypeface = chipTypeface,
             color = T3ContextChip.color(token.accent, editor.currentTextColor),
-            maximumWidth = (
-              editor.width.takeIf {
-                it > 0
-              } ?: resources.displayMetrics.widthPixels
-              ).toFloat(),
+            maximumWidth = run {
+              val rawWidth = (
+                editor.width.takeIf {
+                  it > 0
+                } ?: resources.displayMetrics.widthPixels
+                ).toFloat()
+              val caretClearance =
+                if (rawWidth > editor.textSize * 5f) 8f * resources.displayMetrics.density else 0f
+              (rawWidth - caretClearance).coerceAtLeast(editor.textSize * 3f)
+            },
             density = resources.displayMetrics.density,
           )
         ),
