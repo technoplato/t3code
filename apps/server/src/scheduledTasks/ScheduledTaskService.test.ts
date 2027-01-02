@@ -2342,10 +2342,7 @@ it.effect(
         });
         assert.strictEqual(created.hidden, true);
         const listed = yield* service.list();
-        assert.strictEqual(
-          listed.tasks.find((entry) => entry.id === created.id)?.hidden,
-          true,
-        );
+        assert.strictEqual(listed.tasks.find((entry) => entry.id === created.id)?.hidden, true);
 
         yield* service.runNow({ id: created.id });
         const launches = yield* Ref.get(launchedInputs);

@@ -4783,29 +4783,31 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
     };
     const schedule = { type: "interval", everyMs: 3_600_000 } as const;
 
-    it.effect("passes hidden to scheduledTasks.upsert and keeps hidden tasks unbound by default", () =>
-      Effect.gen(function* () {
-        const inputs = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
-        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-          Effect.provide(
-            service(
-              masterRepository,
-              yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
-              inputs,
+    it.effect(
+      "passes hidden to scheduledTasks.upsert and keeps hidden tasks unbound by default",
+      () =>
+        Effect.gen(function* () {
+          const inputs = yield* Ref.make<ReadonlyArray<ScheduledTaskUpsertInput>>([]);
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+            Effect.provide(
+              service(
+                masterRepository,
+                yield* Ref.make<ReadonlyArray<ScheduledTask["workspaceStrategy"]>>([]),
+                inputs,
+              ),
             ),
-          ),
-        );
-        yield* mcp.scheduleTask(client, {
-          projectId,
-          prompt: "Nightly audit",
-          schedule,
-          hidden: true,
-        });
-        const [savedInput] = yield* Ref.get(inputs);
-        assert.strictEqual(savedInput?.hidden, true);
-        assert.isNull(savedInput?.threadId);
-        assert.strictEqual(savedInput?.threadMode, "new_thread");
-      }),
+          );
+          yield* mcp.scheduleTask(client, {
+            projectId,
+            prompt: "Nightly audit",
+            schedule,
+            hidden: true,
+          });
+          const [savedInput] = yield* Ref.get(inputs);
+          assert.strictEqual(savedInput?.hidden, true);
+          assert.isNull(savedInput?.threadId);
+          assert.strictEqual(savedInput?.threadMode, "new_thread");
+        }),
     );
 
     it.effect("starts from the project's default branch", () =>
@@ -5615,111 +5617,113 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService thread list", (it) => {
     }).pipe(Effect.provide(layerOrchestratorMcp())),
   );
 
-  it.effect("hides hidden threads by default in t3_thread_list and returns them with includeHidden", () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
-      const projectId = ProjectId.make("project:hidden-list");
-      for (const hidden of [false, true]) {
-        const id = hidden ? "hidden-bg" : "visible-bg";
-        yield* orchestrator.dispatch({
-          type: "thread.create",
-          commandId: CommandId.make(`create:${id}`),
-          threadId: ThreadId.make(`thread:${id}`),
+  it.effect(
+    "hides hidden threads by default in t3_thread_list and returns them with includeHidden",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const projectId = ProjectId.make("project:hidden-list");
+        for (const hidden of [false, true]) {
+          const id = hidden ? "hidden-bg" : "visible-bg";
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`create:${id}`),
+            threadId: ThreadId.make(`thread:${id}`),
+            projectId,
+            title: "Background audit",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "system",
+            creationSource: "server",
+            ...(hidden ? { hidden: true } : {}),
+          });
+        }
+
+        // Indexed pagination path (no extra filters)
+        const defaultPage = yield* mcp.listThreads(client, { projectId });
+        assert.deepStrictEqual(
+          defaultPage.threads.map((row) => row.threadId),
+          ["thread:visible-bg"],
+        );
+        const hiddenPage = yield* mcp.listThreads(client, {
           projectId,
-          title: "Background audit",
-          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          createdBy: "system",
-          creationSource: "server",
-          ...(hidden ? { hidden: true } : {}),
+          includeHidden: true,
         });
-      }
+        assert.sameMembers(
+          hiddenPage.threads.map((row) => row.threadId),
+          ["thread:visible-bg", "thread:hidden-bg"],
+        );
+        assert.strictEqual(
+          hiddenPage.threads.find((row) => row.threadId === "thread:hidden-bg")?.hidden,
+          true,
+        );
 
-      // Indexed pagination path (no extra filters)
-      const defaultPage = yield* mcp.listThreads(client, { allProjects: true });
-      assert.deepStrictEqual(
-        defaultPage.threads.map((row) => row.threadId),
-        ["thread:visible-bg"],
-      );
-      const hiddenPage = yield* mcp.listThreads(client, {
-        allProjects: true,
-        includeHidden: true,
-      });
-      assert.sameMembers(
-        hiddenPage.threads.map((row) => row.threadId),
-        ["thread:visible-bg", "thread:hidden-bg"],
-      );
-      assert.strictEqual(
-        hiddenPage.threads.find((row) => row.threadId === "thread:hidden-bg")?.hidden,
-        true,
-      );
-
-      // Filtered path (titleContains + includeSubagents: false)
-      const defaultFiltered = yield* mcp.listThreads(client, {
-        allProjects: true,
-        titleContains: "Background audit",
-        includeSubagents: false,
-      });
-      assert.deepStrictEqual(
-        defaultFiltered.threads.map((row) => row.threadId),
-        ["thread:visible-bg"],
-      );
-      const hiddenFiltered = yield* mcp.listThreads(client, {
-        allProjects: true,
-        titleContains: "Background audit",
-        includeSubagents: false,
-        includeHidden: true,
-      });
-      assert.sameMembers(
-        hiddenFiltered.threads.map((row) => row.threadId),
-        ["thread:visible-bg", "thread:hidden-bg"],
-      );
-
-      // Refuses combining hidden: true with bindToCurrentThread: true from a visible thread.
-      const visibleScope: McpInvocationScope = {
-        ...client,
-        thread: {
-          threadId: ThreadId.make("thread:visible-bg"),
-          providerSessionId: "provider-session:visible-bg",
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-      };
-      const rejected = yield* mcp
-        .scheduleTask(visibleScope, {
+        // Filtered path (titleContains + includeSubagents: false)
+        const defaultFiltered = yield* mcp.listThreads(client, {
           projectId,
-          prompt: "Should fail when bound to visible thread",
-          schedule: { type: "interval", everyMs: 3_600_000 },
-          bindToCurrentThread: true,
-          hidden: true,
-        })
-        .pipe(Effect.flip);
-      assert.strictEqual(rejected.code, "invalid_request");
-      assert.include(rejected.message.toLowerCase(), "visible thread");
-    }).pipe(
-      Effect.provide(
-        layerOrchestratorMcp({
-          wrapProjects: (real) =>
-            ProjectService.ProjectService.of({
-              ...real,
-              getById: (id) =>
-                Effect.succeedSome(
-                  makeProject({
-                    id,
-                    workspaceRoot: "/repo/hidden-list",
-                    defaultModelSelection: {
-                      instanceId: ProviderInstanceId.make("codex"),
-                      model: "gpt-5.4",
-                    },
-                  }),
-                ),
-            }),
-        }),
+          titleContains: "Background audit",
+          includeSubagents: false,
+        });
+        assert.deepStrictEqual(
+          defaultFiltered.threads.map((row) => row.threadId),
+          ["thread:visible-bg"],
+        );
+        const hiddenFiltered = yield* mcp.listThreads(client, {
+          projectId,
+          titleContains: "Background audit",
+          includeSubagents: false,
+          includeHidden: true,
+        });
+        assert.sameMembers(
+          hiddenFiltered.threads.map((row) => row.threadId),
+          ["thread:visible-bg", "thread:hidden-bg"],
+        );
+
+        // Refuses combining hidden: true with bindToCurrentThread: true from a visible thread.
+        const visibleScope: McpInvocationScope = {
+          ...client,
+          thread: {
+            threadId: ThreadId.make("thread:visible-bg"),
+            providerSessionId: "provider-session:visible-bg",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+        };
+        const rejected = yield* mcp
+          .scheduleTask(visibleScope, {
+            projectId,
+            prompt: "Should fail when bound to visible thread",
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            bindToCurrentThread: true,
+            hidden: true,
+          })
+          .pipe(Effect.flip);
+        assert.strictEqual(rejected.code, "invalid_request");
+        assert.include(rejected.message.toLowerCase(), "visible thread");
+      }).pipe(
+        Effect.provide(
+          layerOrchestratorMcp({
+            wrapProjects: (real) =>
+              ProjectService.ProjectService.of({
+                ...real,
+                getById: (id) =>
+                  Effect.succeedSome(
+                    makeProject({
+                      id,
+                      workspaceRoot: "/repo/hidden-list",
+                      defaultModelSelection: {
+                        instanceId: ProviderInstanceId.make("codex"),
+                        model: "gpt-5.4",
+                      },
+                    }),
+                  ),
+              }),
+          }),
+        ),
       ),
-    ),
   );
 
   it.effect("lists snoozed threads across every project with allProjects", () =>

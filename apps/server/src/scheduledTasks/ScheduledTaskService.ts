@@ -2692,7 +2692,12 @@ export const layer = Layer.effect(
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
       const hidden = input.hidden === undefined ? existingTask?.hidden === true : input.hidden;
-      if (hidden && threadId !== null && threadId !== input.threadId && threadId !== initial?.threadId) {
+      if (
+        hidden &&
+        threadId !== null &&
+        threadId !== input.threadId &&
+        threadId !== initial?.threadId
+      ) {
         const [destRow] = yield* sql<{ readonly is_hidden: number | null }>`
           SELECT CASE WHEN json_valid(payload_json)
             THEN json_extract(payload_json, '$.lineage.hidden') END AS is_hidden
