@@ -15,6 +15,15 @@ export const AudioDestination = Schema.Union([
 ]);
 export type AudioDestination = typeof AudioDestination.Type;
 
+const sameDestination = Schema.toEquivalence(AudioDestination);
+
+/** A saved recording goes only where it was allowed to when it was made, or stays on this device. */
+export const allowsSavedAudio = (
+  recorded: AudioDestination | undefined,
+  current: AudioDestination,
+): boolean =>
+  current.kind === "device" || (recorded !== undefined && sameDestination(recorded, current));
+
 export const AudioGrant = Schema.Struct({ id: Schema.String, destination: AudioDestination });
 export type AudioGrant = typeof AudioGrant.Type;
 

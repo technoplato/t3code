@@ -27,7 +27,7 @@ import {
   type VoiceTranscriber,
 } from "@t3tools/client-runtime/voice-input";
 import { createLazyVoiceRecorder } from "./lazyVoiceRecorder";
-import { createMobileDictationTracker } from "./pendingDictations";
+import { mobileDictationTracker } from "./pendingDictations";
 import { VOICE_WAVEFORM_SAMPLE_COUNT } from "./voiceInputMetering";
 import { VoiceInputSession } from "./voiceInputSession";
 import { createVoiceRecordingPermission } from "./voiceRecordingPermission";
@@ -146,11 +146,13 @@ export const voiceInputAtom = Atom.make((get) => {
   });
   const recorder = createLazyVoiceRecorder({
     getDestination: () =>
-      session.getSnapshot().rawAudio || registry.get(voiceRouteAtom) !== null
-        ? "environment"
-        : "local",
-    create: (destination) =>
       session.getSnapshot().rawAudio
+        ? "raw"
+        : registry.get(voiceRouteAtom) !== null
+          ? "environment"
+          : "local",
+    create: (destination) =>
+      destination === "raw"
         ? new AudioModule.AudioRecorder(VOICE_RECORDING_OPTIONS)
         : createVoiceRecorder(VOICE_RECORDING_OPTIONS, destination),
     onStatus: (status: RecordingStatus) => {
@@ -177,7 +179,7 @@ export const voiceInputAtom = Atom.make((get) => {
   });
   const session: VoiceInputSession = new VoiceInputSession({
     recorder,
-    persistence: createMobileDictationTracker(),
+    persistence: mobileDictationTracker.persistence,
     recordingDurationMillis: () => recorder.getStatus()?.durationMillis,
     canStart: (rawAudio) =>
       rawAudio ? registry.get(rawAudioChoiceAtom) === true : registry.get(voiceInputAvailableAtom),
@@ -242,7 +244,7 @@ export const voiceInputAtom = Atom.make((get) => {
     keepAwake: () => keepScreenAwake(`voice-input:${++keepAwakeSequence}`),
   });
   get.subscribe(voiceRouteAtom, () => {
-    if (!session.getSnapshot().rawAudio) session.controller.cancel();
+    if (!session.getSnapshot().rawAudio) void session.controller.destinationChanged();
   });
   get.subscribe(rawAudioChoiceAtom, (enabled) => {
     const { rawAudio, state } = session.getSnapshot();
@@ -256,7 +258,7 @@ export const voiceInputAtom = Atom.make((get) => {
       !session.getSnapshot().rawAudio &&
       session.controller.currentState.phase === "preparing"
     ) {
-      session.controller.cancel();
+      void session.controller.destinationChanged();
     }
   });
   get.addFinalizer(() => {

@@ -9,6 +9,7 @@ import android.net.Uri
 import java.io.Closeable
 import java.io.File
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -67,18 +68,8 @@ private suspend fun <T> withRawPcmFile(
 }
 
 private fun copyExactBytes(source: File, target: File, byteCount: Long) {
-  source.inputStream().use { input ->
-    target.outputStream().use { output ->
-      val buffer = ByteArray(8192)
-      var remaining = byteCount
-      while (remaining > 0L) {
-        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
-        if (read <= 0) break
-        output.write(buffer, 0, read)
-        remaining -= read.toLong()
-      }
-    }
-  }
+  source.copyTo(target, overwrite = true)
+  RandomAccessFile(target, "rw").use { it.setLength(byteCount) }
 }
 
 private suspend fun decodeRecording(context: Context, uri: Uri, output: File) {

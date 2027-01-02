@@ -77,7 +77,6 @@ import * as Cause from "effect/Cause";
 import * as Atom from "effect/reactivity/Atom";
 import {
   memo,
-  type RefObject,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -203,6 +202,7 @@ import { ComposerFeedback } from "./ComposerFeedback.tsx";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
+import { draftLoaders, type DraftSelection as Selection } from "./draftLoaders.ts";
 import {
   type ComposerSendPresentation,
   FOLLOW_UP_ACTION_LABEL,
@@ -237,7 +237,6 @@ const TOP_SAFE_EDGE = ["top"] as const;
 const NO_SAFE_EDGES = [] as const;
 const FULLSCREEN_TOGGLE_GUTTER = 44;
 
-type Selection = { readonly start: number; readonly end: number };
 
 function triggerAt(
   text: string,
@@ -598,17 +597,6 @@ function ModelChip(props: {
   );
 }
 
-// Dictation can outlive the composer that started it and finish in a reopened thread.
-const draftLoaders = new Map<
-  string,
-  {
-    /** The draft in the editor: the thread's, or that of a queued message being edited. */
-    readonly draftKey: string;
-    readonly replace: (text: string, start?: number, end?: number) => void;
-    readonly selection: RefObject<Selection | null>;
-    readonly editor: RefObject<ComposerEditorHandle | null>;
-  }
->();
 const citationInserters = new Map<string, (citation: AssistantCitation) => boolean>();
 
 const draftKeyOf = (ref: ScopedThreadRef) => `${ref.environmentId}:${ref.threadId}`;

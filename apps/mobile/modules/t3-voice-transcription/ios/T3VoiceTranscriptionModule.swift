@@ -7,6 +7,7 @@ import UIKit
 public class T3VoiceTranscriptionModule: Module {
   private let stateLock = NSLock()
   private let sessionQueue = DispatchQueue(label: "t3code.mobile.voice.durable", qos: .userInitiated)
+  private let recorderDelegate = VoiceRecorderDelegate()
   private var recorder: AVAudioRecorder?
   private var isLogicallyRecording = false
   private var isPausedBySystem = false
@@ -99,7 +100,7 @@ public class T3VoiceTranscriptionModule: Module {
     }
 
     OnDestroy {
-      self.handleUnexpectedTermination(reason: "moduleDestroy", attemptTranscribe: false)
+      self.finalizeRecording(transcribe: false)
       self.removeObservers()
     }
   }
@@ -123,11 +124,8 @@ public class T3VoiceTranscriptionModule: Module {
       center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session, queue: nil) { [weak self] notification in
         self?.handleRouteChange(notification)
       },
-      center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in
-        self?.handleDidEnterBackground()
-      },
       center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
-        self?.handleUnexpectedTermination(reason: "willTerminate", attemptTranscribe: true)
+        self?.finalizeRecording(transcribe: true)
       },
       center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
         self?.handleMediaServicesReset()
@@ -170,16 +168,9 @@ public class T3VoiceTranscriptionModule: Module {
     return directory
   }
 
-  private static func normalizedAudioPath(for audioRef: String) -> String {
-    if audioRef.hasPrefix("file://"), let parsed = URL(string: audioRef) {
-      return parsed.standardizedFileURL.path
-    }
-    return URL(fileURLWithPath: audioRef).standardizedFileURL.path
-  }
-
   private static func updateManifestFile(
     _ file: URL,
-    targetPath: String,
+    fileName: String,
     state: String,
     partialText: String?,
     nowMs: Int64
@@ -187,7 +178,8 @@ public class T3VoiceTranscriptionModule: Module {
     guard let raw = try? Data(contentsOf: file),
           var json = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
           let audioRef = json["audioRef"] as? String,
-          normalizedAudioPath(for: audioRef) == targetPath
+          (audioRef as NSString).lastPathComponent == fileName,
+          json["state"] as? String != "committed"
     else { return nil }
 
     json["state"] = state
@@ -215,13 +207,12 @@ public class T3VoiceTranscriptionModule: Module {
           )
     else { return nil }
 
-    let targetPath = audioUrl.standardizedFileURL.path
     let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
     var matchedLocale: String?
     for file in files where file.pathExtension.lowercased() == "json" {
       let locale = updateManifestFile(
         file,
-        targetPath: targetPath,
+        fileName: audioUrl.lastPathComponent,
         state: state,
         partialText: partialText,
         nowMs: nowMs
@@ -231,6 +222,29 @@ public class T3VoiceTranscriptionModule: Module {
       }
     }
     return matchedLocale
+  }
+
+  private static func cafChunkSize(_ header: Data) -> Int64 {
+    Int64(bitPattern: header.dropFirst(4).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
+  }
+
+  /// A killed recorder can leave a size that covers only part of the audio, so a closed chunk must
+  /// end at the end of the file or at another chunk.
+  private static func isCafDataChunkClosed(
+    _ chunk: (offset: UInt64, size: Int64),
+    in handle: FileHandle,
+    fileSize: UInt64
+  ) -> Bool {
+    guard chunk.size > 0 else { return false }
+    let end = chunk.offset + 12 + UInt64(chunk.size)
+    if end >= fileSize { return end == fileSize }
+    guard (try? handle.seek(toOffset: end)) != nil,
+          let header = try? handle.read(upToCount: 12),
+          header.count == 12,
+          header.prefix(4).allSatisfy({ (0x20...0x7E).contains($0) })
+    else { return false }
+    let nextSize = cafChunkSize(header)
+    return nextSize >= 0 && UInt64(nextSize) <= fileSize - end - 12
   }
 
   private static func readCafDataChunk(
@@ -245,11 +259,7 @@ public class T3VoiceTranscriptionModule: Module {
             header.count == 12
       else { return nil }
 
-      var rawSize: Int64 = 0
-      withUnsafeMutableBytes(of: &rawSize) { dest in
-        dest.copyBytes(from: header[4..<12])
-      }
-      let chunkSize = Int64(bigEndian: rawSize)
+      let chunkSize = cafChunkSize(header)
       if header.prefix(4).elementsEqual("data".utf8) {
         return (offset, chunkSize)
       }
@@ -277,8 +287,7 @@ public class T3VoiceTranscriptionModule: Module {
 
     let pcmStart = dataChunk.offset + 16
     guard fileSize > pcmStart else { return }
-    let isClosedAndValid = dataChunk.size > 0 && dataChunk.offset + 12 + UInt64(dataChunk.size) <= fileSize
-    guard !isClosedAndValid else { return }
+    guard !isCafDataChunkClosed(dataChunk, in: handle, fileSize: fileSize) else { return }
 
     let pcmBytes = fileSize - pcmStart
     if !pcmBytes.isMultiple(of: 2) {
@@ -325,6 +334,8 @@ public class T3VoiceTranscriptionModule: Module {
       AVLinearPCMIsNonInterleaved: false,
     ])
     nextRecorder.isMeteringEnabled = true
+    recorderDelegate.onEnded = { [weak self] ended in self?.handleRecorderEnded(ended) }
+    nextRecorder.delegate = recorderDelegate
     guard nextRecorder.prepareToRecord() else {
       throw NSError(
         domain: "T3VoiceTranscription",
@@ -483,9 +494,7 @@ public class T3VoiceTranscriptionModule: Module {
           return recorder
         }
         guard let target else { return }
-        if (try? AVAudioSession.sharedInstance().setActive(true)) != nil, target.record() {
-          self.withStateLock { self.isPausedBySystem = false }
-        }
+        self.resume(target)
       }
     @unknown default:
       break
@@ -510,38 +519,45 @@ public class T3VoiceTranscriptionModule: Module {
           return recorder
         }
         guard let target else { return }
-        if (try? AVAudioSession.sharedInstance().setActive(true)) != nil, target.record() {
-          self.withStateLock { self.isPausedBySystem = false }
-        }
+        self.resume(target)
       }
     default:
       break
     }
   }
 
-  private func handleDidEnterBackground() {
-    let activeUrl: URL? = withStateLock {
-      guard isLogicallyRecording, let recorder else { return nil }
-      return recorder.url
-    }
-    guard let activeUrl else { return }
-    // Keep live and system-paused (e.g., phone-call) recordings intact; checkpoint manifest timestamp.
-    sessionQueue.async {
-      Self.updatePendingManifest(forAudioUrl: activeUrl, state: "recording")
-    }
+  private func handleMediaServicesReset() {
+    let url = finalizeRecording(transcribe: false)
+    withStateLock { mediaServicesReset = true }
+    guard let url else { return }
+    sendEvent("recordingStatusUpdate", [
+      "isFinished": true,
+      "hasError": true,
+      "error": "Audio services were reset.",
+      "mediaServicesDidReset": true,
+      "url": url.absoluteString,
+    ])
   }
 
-  private func handleMediaServicesReset() {
-    let url = handleUnexpectedTermination(reason: "mediaServicesWereReset", attemptTranscribe: true)
-    withStateLock { mediaServicesReset = true }
-    if let url {
-      sendEvent("recordingStatusUpdate", [
-        "isFinished": true,
-        "hasError": true,
-        "error": "Audio services were reset.",
-        "mediaServicesDidReset": true,
-        "url": url.absoluteString,
-      ])
+  /// The recorder stopped on its own. What it wrote is complete up to there, so it is transcribed.
+  private func handleRecorderEnded(_ ended: AVAudioRecorder) {
+    guard withStateLock({ recorder === ended }), let url = finalizeRecording(transcribe: false) else {
+      return
+    }
+    sendEvent("recordingStatusUpdate", [
+      "isFinished": true,
+      "hasError": false,
+      "error": NSNull(),
+      "url": url.absoluteString,
+    ])
+  }
+
+  /// Runs on `sessionQueue`. Activating the session takes long enough for the user to stop meanwhile.
+  private func resume(_ target: AVAudioRecorder) {
+    guard (try? AVAudioSession.sharedInstance().setActive(true)) != nil else { return }
+    withStateLock {
+      guard recorder === target, isLogicallyRecording, target.record() else { return }
+      isPausedBySystem = false
     }
   }
 
@@ -587,7 +603,7 @@ public class T3VoiceTranscriptionModule: Module {
   }
 
   @discardableResult
-  private func handleUnexpectedTermination(reason _: String, attemptTranscribe: Bool) -> URL? {
+  private func finalizeRecording(transcribe: Bool) -> URL? {
     let active: (recorder: AVAudioRecorder, url: URL)? = withStateLock {
       guard let current = self.recorder, self.isLogicallyRecording || current.isRecording else {
         return nil
@@ -608,7 +624,7 @@ public class T3VoiceTranscriptionModule: Module {
       state: "pending_transcribe"
     )
 
-    if attemptTranscribe, #available(iOS 26, *), AppleSpeechEngine.isAvailable {
+    if transcribe, #available(iOS 26, *), AppleSpeechEngine.isAvailable {
       Self.scheduleTerminationTranscription(
         audioUrl: active.url,
         preferredLocale: Self.resolvedTerminationLocale(from: matchedLocale)
@@ -616,6 +632,19 @@ public class T3VoiceTranscriptionModule: Module {
     }
 
     return active.url
+  }
+}
+
+/// Reports a recording that ended without `stop()`, for example on an encoder error or a full disk.
+private final class VoiceRecorderDelegate: NSObject, AVAudioRecorderDelegate {
+  var onEnded: ((AVAudioRecorder) -> Void)?
+
+  func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully _: Bool) {
+    onEnded?(recorder)
+  }
+
+  func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error _: Error?) {
+    onEnded?(recorder)
   }
 }
 

@@ -17,8 +17,9 @@ export const DICTATION_FLUSH_TIMEOUT = Duration.seconds(6);
 export class DesktopDictationFlush extends Context.Service<
   DesktopDictationFlush,
   {
-    readonly setRendererReady: (ready: boolean, senderId?: number) => Effect.Effect<void>;
-    readonly complete: (requestId: string) => Effect.Effect<void>;
+    readonly setRendererReady: (ready: boolean, senderId: number) => Effect.Effect<void>;
+    /** Ignored unless it comes from the page the request went to. */
+    readonly complete: (requestId: string, senderId: number) => Effect.Effect<void>;
     readonly flushActiveDictation: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/app/DesktopDictationFlush") {}
@@ -28,73 +29,76 @@ const { logInfo, logWarning } = makeComponentLogger("desktop-dictation-flush");
 export const make = Effect.gen(function* () {
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const readySenders = new Set<number>();
-  const pending = new Map<string, Deferred.Deferred<void>>();
+  const watchedSenders = new Set<number>();
+  const pending = new Map<
+    string,
+    { readonly senderId: number; readonly done: Deferred.Deferred<void> }
+  >();
   let requestSeq = 0;
 
-  const resolveRequest = (requestId: string) => {
-    const deferred = pending.get(requestId);
-    if (!deferred) return Effect.void;
-    pending.delete(requestId);
-    return Deferred.succeed(deferred, undefined).pipe(Effect.asVoid);
+  const reachableContents = electronWindow.appWindows.pipe(
+    Effect.map((windows) =>
+      windows
+        .filter((window) => !window.isDestroyed() && !window.webContents.isDestroyed())
+        .map((window) => window.webContents),
+    ),
+  );
+
+  // The page that said it was ready is gone, so neither it nor its unanswered requests count.
+  const forgetSender = (senderId: number) => {
+    readySenders.delete(senderId);
+    for (const request of pending.values()) {
+      if (request.senderId === senderId) Deferred.doneUnsafe(request.done, Effect.void);
+    }
+  };
+
+  const watchSender = (contents: Electron.WebContents) => {
+    const senderId = contents.id;
+    if (watchedSenders.has(senderId)) return;
+    watchedSenders.add(senderId);
+    contents.on("did-start-navigation", (event) => {
+      if (event.isMainFrame && !event.isSameDocument) forgetSender(senderId);
+    });
+    contents.on("render-process-gone", () => forgetSender(senderId));
+    contents.once("destroyed", () => {
+      watchedSenders.delete(senderId);
+      forgetSender(senderId);
+    });
   };
 
   return DesktopDictationFlush.of({
     setRendererReady: Effect.fn("DesktopDictationFlush.setRendererReady")(
       function* (ready, senderId) {
-        if (senderId === undefined) return;
-        yield* Effect.sync(() => {
-          if (ready) readySenders.add(senderId);
-          else readySenders.delete(senderId);
-        });
+        if (!ready) {
+          readySenders.delete(senderId);
+          return;
+        }
+        const contents = (yield* reachableContents).find(({ id }) => id === senderId);
+        if (!contents) return;
+        watchSender(contents);
+        readySenders.add(senderId);
       },
     ),
 
-    complete: Effect.fn("DesktopDictationFlush.complete")(function* (requestId) {
-      yield* resolveRequest(requestId);
+    complete: Effect.fn("DesktopDictationFlush.complete")(function* (requestId, senderId) {
+      const request = pending.get(requestId);
+      if (!request || request.senderId !== senderId) return;
+      yield* Deferred.succeed(request.done, undefined);
     }),
 
     flushActiveDictation: Effect.gen(function* () {
-      const windows = yield* electronWindow.appWindows;
-      const targets: Electron.BrowserWindow[] = [];
-      for (const candidate of windows) {
-        if (candidate.isDestroyed() || candidate.webContents.isDestroyed()) continue;
-        if (readySenders.has(candidate.webContents.id)) {
-          targets.push(candidate);
-        }
-      }
+      const targets = (yield* reachableContents).filter(({ id }) => readySenders.has(id));
       if (targets.length === 0) return;
 
-      const waitEffects: Effect.Effect<void>[] = [];
+      const waits: Effect.Effect<void>[] = [];
       for (const target of targets) {
         const requestId = `dictation-flush-${++requestSeq}`;
-        const deferred = yield* Deferred.make<void>();
-        pending.set(requestId, deferred);
-
-        const cleanupListeners: Array<() => void> = [];
-        const onWindowGone = () => {
-          readySenders.delete(target.webContents.id);
-          pending.delete(requestId);
-          Deferred.doneUnsafe(deferred, Effect.void);
-        };
-        const sent = yield* Effect.sync(() => {
-          if (target.isDestroyed() || target.webContents.isDestroyed()) {
-            return false;
-          }
-          target.once("closed", onWindowGone);
-          target.webContents.once("destroyed", onWindowGone);
-          target.webContents.once("render-process-gone", onWindowGone);
-          cleanupListeners.push(() => {
-            if (!target.isDestroyed()) {
-              target.removeListener("closed", onWindowGone);
-            }
-            if (!target.webContents.isDestroyed()) {
-              target.webContents.removeListener("destroyed", onWindowGone);
-              target.webContents.removeListener("render-process-gone", onWindowGone);
-            }
-          });
-          target.webContents.send(FLUSH_ACTIVE_DICTATION_CHANNEL, requestId);
-          return true;
-        }).pipe(
+        const done = yield* Deferred.make<void>();
+        pending.set(requestId, { senderId: target.id, done });
+        const sent = yield* Effect.sync(() =>
+          target.send(FLUSH_ACTIVE_DICTATION_CHANNEL, requestId),
+        ).pipe(
+          Effect.as(true),
           Effect.catchCause((cause) =>
             logWarning("failed to request active dictation flush from renderer", {
               requestId,
@@ -102,28 +106,13 @@ export const make = Effect.gen(function* () {
             }).pipe(Effect.as(false)),
           ),
         );
-
-        if (!sent) {
-          pending.delete(requestId);
-          for (const detach of cleanupListeners) detach();
-          continue;
-        }
-
-        waitEffects.push(
-          Deferred.await(deferred).pipe(
-            Effect.ensuring(
-              Effect.sync(() => {
-                pending.delete(requestId);
-                for (const detach of cleanupListeners) detach();
-              }),
-            ),
-          ),
-        );
+        const forget = Effect.sync(() => pending.delete(requestId));
+        if (sent) waits.push(Deferred.await(done).pipe(Effect.ensuring(forget)));
+        else yield* forget;
       }
+      if (waits.length === 0) return;
 
-      if (waitEffects.length === 0) return;
-
-      const result = yield* Effect.all(waitEffects, { concurrency: "unbounded" }).pipe(
+      const result = yield* Effect.all(waits, { concurrency: "unbounded" }).pipe(
         Effect.asVoid,
         Effect.timeoutOption(DICTATION_FLUSH_TIMEOUT),
       );
@@ -138,9 +127,7 @@ export const make = Effect.gen(function* () {
       // Ensure IndexedDB and localStorage writes committed during the flush hit disk before exit.
       for (const target of targets) {
         yield* Effect.sync(() => {
-          if (!target.isDestroyed() && !target.webContents.isDestroyed()) {
-            target.webContents.session.flushStorageData();
-          }
+          if (!target.isDestroyed()) target.session.flushStorageData();
         }).pipe(Effect.ignoreCause);
       }
     }).pipe(Effect.withSpan("desktop.dictationFlush.flushActiveDictation")),

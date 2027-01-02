@@ -1,16 +1,19 @@
 import {
   DICTATION_RECOVERED_MESSAGE,
-  createPendingDictationRecord,
+  VoiceTranscriptionError,
+  allowsSavedAudio,
+  createFileDictationTracker,
+  createPendingDictationRecoveryRunner,
   decodePendingDictationJournalJson,
   encodePendingDictationJournalJson,
+  isNewerPendingDictationJson,
+  pendingDictationFileName,
   recoverPendingDictations,
-  transitionPendingDictationRecord,
-  type PendingDictationAudioFormat,
+  throwIfVoiceTranscriptionAborted,
+  whenVoiceSessionReleased,
   type PendingDictationRecord,
   type PendingDictationStore,
   type RecoverDictationTranscribeResult,
-  type VoiceDraftSnapshot,
-  VoiceTranscriptionError,
 } from "@t3tools/client-runtime/voice-input";
 import * as Schema from "effect/Schema";
 import { Platform } from "nitro-ui-core";
@@ -19,15 +22,12 @@ import { m } from "../../i18n/messages.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { randomUUID, t3Platform } from "../../platform/native.ts";
 import { whenLaunchSettled } from "../../platform/startupTrace.ts";
-import {
-  flushComposerDrafts,
-  readComposerDraft,
-  setComposerDraftText,
-  waitForComposerDraftsLoaded,
-} from "../../state/composerDrafts.ts";
+import { saveComposerDraftsNow, waitForComposerDraftsLoaded } from "../../state/composerDrafts.ts";
+import { environmentPresentations } from "../../state/environments.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { getNativeVoice, voiceRouteAtom } from "../../state/voice.ts";
+import { getNativeVoice, voiceGrantAtom, voiceRouteAtom } from "../../state/voice.ts";
 import { showToast } from "../../ui/uikit.ts";
+import { commitLiveDraftText, readLiveDraftText } from "../thread/draftLoaders.ts";
 import { readVoiceGrant } from "./voiceGrantStorage.ts";
 
 const JOURNAL_FILE = "pending-dictations.json";
@@ -44,27 +44,25 @@ function enqueueJournalOp<T>(operation: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** Rejects when the journal cannot be read, so a save never replaces records it did not see. */
 async function readJournalRecords(): Promise<ReadonlyArray<PendingDictationRecord>> {
-  const raw = await t3Platform()
-    .readDocumentFile(JOURNAL_FILE)
-    .catch(() => undefined);
+  const raw = await t3Platform().readDocumentFile(JOURNAL_FILE);
   if (!raw) return [];
+  if (isNewerPendingDictationJson(raw)) {
+    throw new Error("Saved dictations were written by a newer version of the app");
+  }
   return decodePendingDictationJournalJson(raw);
 }
 
-async function writeJournalRecords(records: ReadonlyArray<PendingDictationRecord>): Promise<void> {
-  await t3Platform()
-    .writeDocumentFile(JOURNAL_FILE, encodePendingDictationJournalJson(records))
-    .catch(() => undefined);
-}
+const writeJournalRecords = (records: ReadonlyArray<PendingDictationRecord>): Promise<void> =>
+  t3Platform().writeDocumentFile(JOURNAL_FILE, encodePendingDictationJournalJson(records));
 
-export const mobileNitroPendingDictationStore: PendingDictationStore = {
+export const nitroPendingDictationStore: PendingDictationStore = {
   list: () => enqueueJournalOp(readJournalRecords),
   save: (record) =>
     enqueueJournalOp(async () => {
       const existing = await readJournalRecords();
-      const next = [...existing.filter((entry) => entry.id !== record.id), record];
-      await writeJournalRecords(next);
+      await writeJournalRecords([...existing.filter((entry) => entry.id !== record.id), record]);
     }),
   remove: (id) =>
     enqueueJournalOp(async () => {
@@ -72,145 +70,36 @@ export const mobileNitroPendingDictationStore: PendingDictationStore = {
       const next = existing.filter((entry) => entry.id !== id);
       if (next.length !== existing.length) await writeJournalRecords(next);
     }),
-  deleteAudio: async (audioRef) => {
-    try {
-      getNativeVoice().deleteRecording(audioRef);
-    } catch {
-      // Missing files are already cleaned up.
-    }
-  },
-  hasAudio: async (audioRef) => {
-    if (!audioRef.trim()) return false;
-    try {
-      const bytes = await getNativeVoice().readRecording(audioRef);
-      return bytes.byteLength > 0;
-    } catch {
-      return false;
-    }
-  },
+  deleteAudio: async (audioRef) => getNativeVoice().deleteRecording(audioRef),
+  hasAudio: async (audioRef) =>
+    (await getNativeVoice().listRecordings()).includes(pendingDictationFileName(audioRef)),
 };
 
-function defaultAudioFormat(): PendingDictationAudioFormat {
-  return Platform.OS === "ios" ? "caf-pcm16" : "pcm16";
+/** Deletes recordings the journal does not name, left by an app killed before it saved one. */
+export async function sweepPendingDictationOrphans(): Promise<void> {
+  await enqueueJournalOp(async () => {
+    // A recording that is starting has a file before it has a journal entry.
+    if (whenVoiceSessionReleased()) return;
+    const files = await getNativeVoice().listRecordings();
+    const records = await readJournalRecords();
+    const named = new Set(records.map((record) => pendingDictationFileName(record.audioRef)));
+    for (const file of files) if (!named.has(file)) getNativeVoice().deleteRecording(file);
+  });
 }
 
-export function createMobileNitroDictationTracker() {
-  let activeRecord: PendingDictationRecord | null = null;
+let requestRecovery = () => {};
 
-  return {
-    onRecordingStarted: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot;
-      readonly locale: string;
-    }) => {
-      if (!event.uri) return;
-      const record = createPendingDictationRecord({
-        id: randomUUID(),
-        ownerKey: event.draft.ownerKey,
-        draft: event.draft,
-        audioRef: event.uri,
-        audioFormat: defaultAudioFormat(),
-        locale: event.locale,
-        state: "recording",
-      });
-      activeRecord = record;
-      void mobileNitroPendingDictationStore.save(record);
-    },
-    onPartialTranscript: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot;
-      readonly partialText: string;
-    }) => {
-      if (!activeRecord) return;
-      if (event.uri && activeRecord.audioRef !== event.uri) return;
-      const updated = transitionPendingDictationRecord(activeRecord, {
-        partialText: event.partialText,
-      });
-      activeRecord = updated;
-      void mobileNitroPendingDictationStore.save(updated);
-    },
-    onRecordingFinalized: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot;
-      readonly locale: string;
-      readonly partialText?: string;
-    }) => {
-      const current = activeRecord;
-      if (!current && !event.uri) return;
-      const updated = current
-        ? transitionPendingDictationRecord(current, {
-            state: "pending_transcribe",
-            audioRef: event.uri ?? current.audioRef,
-            locale: event.locale,
-            partialText: event.partialText,
-          })
-        : createPendingDictationRecord({
-            id: randomUUID(),
-            ownerKey: event.draft.ownerKey,
-            draft: event.draft,
-            audioRef: event.uri!,
-            audioFormat: defaultAudioFormat(),
-            locale: event.locale,
-            partialText: event.partialText,
-            state: "pending_transcribe",
-          });
-      activeRecord = updated;
-      void mobileNitroPendingDictationStore.save(updated);
-    },
-    onCommitComplete: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot;
-    }) => {
-      const record = activeRecord;
-      activeRecord = null;
-      // Clear the journal entry ONLY after composer-drafts.json has flushed to disk.
-      void flushComposerDrafts()
-        .catch(() => undefined)
-        .then(async () => {
-          if (record) {
-            await mobileNitroPendingDictationStore.remove(record.id);
-          } else if (event.uri) {
-            const records = await mobileNitroPendingDictationStore.list();
-            for (const entry of records) {
-              if (entry.audioRef === event.uri) {
-                await mobileNitroPendingDictationStore.remove(entry.id);
-              }
-            }
-          }
-        });
-    },
-    onDiscard: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot | null;
-      readonly keepForRecovery: boolean;
-    }) => {
-      const record = activeRecord;
-      if (event.keepForRecovery) {
-        if (record) {
-          const updated = transitionPendingDictationRecord(record, {
-            state: "pending_transcribe",
-            ...(event.uri ? { audioRef: event.uri } : {}),
-          });
-          activeRecord = updated;
-          void mobileNitroPendingDictationStore.save(updated);
-        }
-        return;
-      }
-      activeRecord = null;
-      if (record) {
-        void mobileNitroPendingDictationStore.remove(record.id);
-      } else if (event.uri) {
-        void mobileNitroPendingDictationStore.list().then(async (records) => {
-          for (const entry of records) {
-            if (entry.audioRef === event.uri) {
-              await mobileNitroPendingDictationStore.remove(entry.id);
-            }
-          }
-        });
-      }
-    },
-  };
-}
+export const nitroDictationTracker = createFileDictationTracker({
+  store: nitroPendingDictationStore,
+  newId: randomUUID,
+  // The native side finds the recording in the app's current folder by this name.
+  audioRefFor: pendingDictationFileName,
+  audioFormatFor: () => (Platform.OS === "ios" ? "caf-pcm16" : "pcm16"),
+  getDestination: () =>
+    appAtomRegistry.get(voiceGrantAtom)?.destination ?? { kind: "device" as const },
+  flushDrafts: saveComposerDraftsNow,
+  onReleased: () => requestRecovery(),
+});
 
 function showDictationRecoveredToast(): void {
   clearTimeout(recoveryToastTimer);
@@ -228,86 +117,78 @@ function showDictationRecoveredToast(): void {
   }, RECOVERY_TOAST_MS);
 }
 
-async function transcribeWithOnDeviceSpeech(
+async function transcribeOnDevice(
   record: PendingDictationRecord,
+  signal: AbortSignal,
 ): Promise<RecoverDictationTranscribeResult> {
   const voice = getNativeVoice();
-  const available =
-    Platform.OS === "ios"
-      ? voice.isAppleSpeechAvailable()
-      : await voice.hasOnDeviceSpeech().catch(() => false);
-  if (!available) return { kind: "retryable" };
-
-  const candidates = [
+  if (!(await voice.hasOnDeviceSpeech())) return { kind: "unavailable", surfacePartial: true };
+  const candidates = new Set([
     ...(record.locale && record.locale !== "auto" ? [record.locale] : []),
     ...voice.preferredLocales(),
-  ];
-  let resolvedLocale: string | undefined;
-  for (const candidate of new Set(candidates)) {
-    try {
-      const supported = await voice.prepareAppleSpeech(candidate);
-      if (supported !== undefined) {
-        resolvedLocale = supported;
-        break;
-      }
-    } catch (error) {
-      return { kind: "retryable", error };
-    }
-  }
-  if (!resolvedLocale) return { kind: "permanent" };
-
-  try {
-    const text = await voice.transcribeWithAppleSpeech(record.audioRef, resolvedLocale);
+  ]);
+  for (const candidate of candidates) {
+    const locale = await voice.prepareAppleSpeech(candidate);
+    throwIfVoiceTranscriptionAborted(signal);
+    if (locale === undefined) continue;
+    const text = await voice.transcribeWithAppleSpeech(record.audioRef, locale);
     return text.trim().length > 0 ? { kind: "transcribed", text } : { kind: "empty" };
-  } catch (error) {
-    return { kind: "retryable", error };
   }
+  return { kind: "unavailable", surfacePartial: true };
 }
 
 async function transcribeRecoveredRecord(
   record: PendingDictationRecord,
   signal: AbortSignal,
 ): Promise<RecoverDictationTranscribeResult> {
-  const grant = await readVoiceGrant().catch(() => null);
-  if (!grant) {
-    return transcribeWithOnDeviceSpeech(record);
-  }
-  const route = appAtomRegistry.get(voiceRouteAtom);
-  const transcriber = route?.transcriber ?? null;
-  if (!transcriber) {
-    // Granted environment is offline or still connecting; keep audio intact and retry once connected.
-    return { kind: "retryable" };
-  }
   try {
+    const destination = (await readVoiceGrant())?.destination;
+    if (!destination || !allowsSavedAudio(record.destination, destination)) {
+      return await transcribeOnDevice(record, signal);
+    }
+    const transcriber = appAtomRegistry.get(voiceRouteAtom)?.transcriber;
+    if (!transcriber) {
+      const phase = appAtomRegistry.get(
+        environmentPresentations.presentationAtom(destination.environmentId),
+      )?.connection.phase;
+      return {
+        kind: "unavailable",
+        surfacePartial: phase !== undefined && phase !== "connecting" && phase !== "connected",
+      };
+    }
     const prepared = await transcriber.prepare({ signal });
     const text = await prepared.transcribe(record.audioRef, { signal });
     return text.trim().length > 0 ? { kind: "transcribed", text } : { kind: "empty" };
   } catch (error) {
-    if (isVoiceTranscriptionError(error) && error.code === "unsupported-locale") {
-      return { kind: "permanent", error };
-    }
-    return { kind: "retryable", error };
+    return isVoiceTranscriptionError(error) && error.code === "unsupported-locale"
+      ? { kind: "unavailable", surfacePartial: true }
+      : { kind: "retryable", error };
   }
 }
 
-export async function runPendingDictationRecovery(options?: {
-  readonly coldStart?: boolean;
-}): Promise<void> {
-  const existing = await mobileNitroPendingDictationStore.list();
-  if (existing.length === 0) return;
-
+async function runRecoveryPass({ coldStart }: { readonly coldStart: boolean }) {
+  if (coldStart) {
+    await sweepPendingDictationOrphans().catch((error) =>
+      console.warn("[dictation] could not clean up old recordings", error),
+    );
+  }
+  if ((await nitroPendingDictationStore.list()).length === 0) return null;
   await waitForComposerDraftsLoaded();
   let notified = false;
-  await recoverPendingDictations({
-    store: mobileNitroPendingDictationStore,
-    coldStart: options?.coldStart ?? true,
+  const flushDraft = async () => {
+    await saveComposerDraftsNow();
+    return true;
+  };
+  return await recoverPendingDictations({
+    store: nitroPendingDictationStore,
+    claim: nitroDictationTracker.claim,
     transcribe: (record, { signal }) => transcribeRecoveredRecord(record, signal),
-    readDraftText: (record) => readComposerDraft(record.ownerKey).text,
-    commitDraftText: async (record, text) => {
-      setComposerDraftText(record.ownerKey, text);
-      await flushComposerDrafts();
-      return true;
+    readDraftText: (record) => readLiveDraftText(record.ownerKey),
+    commitDraftText: (record, text, selection) => {
+      commitLiveDraftText(record.ownerKey, text, selection);
+      return flushDraft();
     },
+    flushDraft,
     onRecovered: () => {
       if (notified) return;
       notified = true;
@@ -317,23 +198,28 @@ export async function runPendingDictationRecovery(options?: {
 }
 
 export function installPendingDictationRecovery(): () => void {
-  let disposed = false;
+  const runner = createPendingDictationRecoveryRunner(runRecoveryPass, (error) =>
+    console.warn("[dictation] could not recover saved dictations", error),
+  );
+  let launched = false;
+  const request = () => {
+    if (launched) void runner.request();
+  };
+  requestRecovery = request;
   void whenLaunchSettled().then(() => {
-    if (!disposed) void runPendingDictationRecovery({ coldStart: true });
+    launched = true;
+    request();
   });
-  const unsubRoute = appAtomRegistry.subscribe(voiceRouteAtom, (route) => {
-    if (!disposed && route?.transcriber) {
-      void runPendingDictationRecovery({ coldStart: false });
-    }
+  const unsubscribeRoute = appAtomRegistry.subscribe(voiceRouteAtom, (route) => {
+    if (route?.transcriber) request();
   });
-  const unsubAppState = onAppStateChange((state) => {
-    if (!disposed && state === "active") {
-      void runPendingDictationRecovery({ coldStart: false });
-    }
+  const unsubscribeAppState = onAppStateChange((state) => {
+    if (state === "active") request();
   });
   return () => {
-    disposed = true;
-    unsubRoute();
-    unsubAppState();
+    runner.dispose();
+    requestRecovery = () => {};
+    unsubscribeRoute();
+    unsubscribeAppState();
   };
 }

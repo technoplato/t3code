@@ -2,6 +2,7 @@ export {
   VoiceInputController,
   resolveTranscriptCommit,
   resolveVoiceInputState,
+  whenVoiceSessionReleased,
   MICROPHONE_PERMISSION_ERROR,
   voiceInputBlocksSubmission,
   type TranscriptCommitResult,
@@ -18,29 +19,42 @@ export {
 } from "./controller.ts";
 export {
   DICTATION_RECOVERED_MESSAGE,
+  PENDING_DICTATION_MAX_ATTEMPTS,
   PENDING_DICTATION_SCHEMA_VERSION,
+  PENDING_DICTATION_TTL_MS,
   PendingDictationAudioFormat,
   PendingDictationDraftSnapshot,
   PendingDictationJournal,
   PendingDictationRecord,
   PendingDictationState,
   createPendingDictationRecord,
+  createPendingDictationRecoveryRunner,
   decodePendingDictationJournalJson,
   decodePendingDictationRecord,
   decodePendingDictationRecordJson,
   encodePendingDictationJournalJson,
   encodePendingDictationRecordJson,
+  isNewerPendingDictationJson,
+  markPendingDictationDelivered,
+  markPendingDictationDiscarded,
   mergeRecoveredTranscriptIntoDraft,
   parsePendingDictationOwnerScope,
+  pendingDictationFileName,
   recoverPendingDictations,
   resetPendingDictationRecoveryForTests,
   transitionPendingDictationRecord,
   type PendingDictationRecoveryOutcome,
   type PendingDictationStore,
   type RecoverDictationTranscribeResult,
+  type RecoveredDraftCommit,
   type RecoverPendingDictationsOptions,
   type RecoverPendingDictationsSummary,
 } from "./recovery.ts";
+export {
+  createFileDictationTracker,
+  type FileDictationTracker,
+  type FileDictationTrackerOptions,
+} from "./fileDictationTracker.ts";
 export {
   cancelEnvironmentSpeechModelDownload,
   downloadEnvironmentSpeechModel,
@@ -69,6 +83,7 @@ export {
 } from "./environment.ts";
 export {
   activeAudioChoice,
+  allowsSavedAudio,
   AudioChoice,
   AudioDestination,
   AudioGrant,

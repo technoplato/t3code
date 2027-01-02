@@ -110,7 +110,8 @@ const requestDesktopShutdownAndWait = Effect.fn("desktop.lifecycle.requestShutdo
 
 interface QuitState {
   phase: "running" | "waiting" | "allowed";
-  waitingSinceNanos: bigint;
+  /** Null while the dictation flush, which has its own limit, still runs. */
+  waitingSinceNanos: bigint | null;
 }
 
 // Longer than a backend's stop budget (SIGTERM, 5s grace, SIGKILL, 1s wait),
@@ -118,11 +119,26 @@ interface QuitState {
 // short and orphan it.
 const SHUTDOWN_STALL_THRESHOLD = Duration.seconds(10);
 
-const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShutdown")(function* (
+const startWaitingForShutdown = (quit: QuitState) =>
+  Effect.sync(() => {
+    quit.phase = "waiting";
+    quit.waitingSinceNanos = null;
+  });
+
+// The stall limit covers the backend's stop, so it starts once the flush before it has ended.
+const flushDictationThenStartStallClock = Effect.fn(
+  "desktop.lifecycle.flushDictationThenStartStallClock",
+)(function* (
   quit: QuitState,
+  dictationFlush: DesktopDictationFlush.DesktopDictationFlush["Service"],
+  reason: string,
 ) {
-  quit.phase = "waiting";
-  quit.waitingSinceNanos = yield* Clock.monotonicTimeNanos;
+  yield* dictationFlush.flushActiveDictation.pipe(
+    Effect.catchCause((cause) =>
+      logLifecycleError("failed to flush active dictation before shutdown", { reason, cause }),
+    ),
+  );
+  quit.waitingSinceNanos ??= yield* Clock.monotonicTimeNanos;
 });
 
 // While a quit waits on shutdown, `quitting` makes activation open nothing. If
@@ -132,6 +148,10 @@ const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled
   quit: QuitState,
   source: string,
 ) {
+  if (quit.waitingSinceNanos === null) {
+    yield* logLifecycleInfo("quit already in progress", { source });
+    return;
+  }
   const pendingMs = Number(
     ((yield* Clock.monotonicTimeNanos) - quit.waitingSinceNanos) / 1_000_000n,
   );
@@ -185,11 +205,7 @@ function handleBeforeQuit(
       const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
       if (!wasQuitting) yield* Ref.set(state.quitClosedWindows, true);
       yield* logLifecycleInfo("before-quit received");
-      yield* dictationFlush.flushActiveDictation.pipe(
-        Effect.catchCause((cause) =>
-          logLifecycleError("failed to flush active dictation before quit", { cause }),
-        ),
-      );
+      yield* flushDictationThenStartStallClock(quit, dictationFlush, "before-quit");
       yield* requestDesktopShutdownAndWait(
         electronWindow.destroyAll.pipe(
           Effect.catchCause((cause) =>
@@ -230,14 +246,7 @@ function quitFromSignal(
       if (wasQuitting) return;
       yield* startWaitingForShutdown(quit);
       yield* logLifecycleInfo("process signal received", { signal });
-      yield* dictationFlush.flushActiveDictation.pipe(
-        Effect.catchCause((cause) =>
-          logLifecycleError("failed to flush active dictation on process signal", {
-            signal,
-            cause,
-          }),
-        ),
-      );
+      yield* flushDictationThenStartStallClock(quit, dictationFlush, signal);
       yield* requestDesktopShutdownAndWait();
       quit.phase = "allowed";
       yield* electronApp.quit;
@@ -258,11 +267,7 @@ const make = (
       yield* Effect.yieldNow;
       if (!channelSwitch && quit.phase === "running") yield* startWaitingForShutdown(quit);
       yield* Ref.set(state.quitting, true);
-      yield* dictationFlush.flushActiveDictation.pipe(
-        Effect.catchCause((cause) =>
-          logLifecycleError("failed to flush active dictation before relaunch", { cause }),
-        ),
-      );
+      yield* flushDictationThenStartStallClock(quit, dictationFlush, reason);
       const shutdown = requestDesktopShutdownAndWait();
       yield* channelSwitch ? shutdown.pipe(Effect.timeout(SHUTDOWN_STALL_THRESHOLD)) : shutdown;
       if (environment.isDevelopment && !channelSwitch) {
@@ -409,6 +414,6 @@ export const layer = Layer.effect(
   DesktopLifecycle,
   Effect.gen(function* () {
     const dictationFlush = yield* DesktopDictationFlush.DesktopDictationFlush;
-    return make({ phase: "running", waitingSinceNanos: 0n }, dictationFlush);
+    return make({ phase: "running", waitingSinceNanos: null }, dictationFlush);
   }),
 );

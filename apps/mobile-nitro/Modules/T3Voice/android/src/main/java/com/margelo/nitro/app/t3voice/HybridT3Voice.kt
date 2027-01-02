@@ -24,6 +24,7 @@ import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +36,8 @@ import com.margelo.nitro.renderer.AndroidHost
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
+import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.UUID
@@ -64,22 +67,27 @@ class HybridT3Voice : HybridT3VoiceSpec() {
   @Volatile private var audioRecord: AudioRecord? = null
   @Volatile private var captureThread: Thread? = null
   @Volatile private var askedPermission = false
+  @Volatile private var owner = WeakReference<Activity>(null)
 
   private val lifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = Unit
-    override fun onActivityResumed(activity: Activity) = Unit
+    override fun onActivityResumed(activity: Activity) {
+      // A configuration change replaced the activity that was recording.
+      if (owner.get()?.isDestroyed == true) owner = WeakReference(activity)
+    }
+
     override fun onActivityPaused(activity: Activity) = Unit
     override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
 
     override fun onActivityStopped(activity: Activity) {
-      if (activity.isTaskRoot && activity.isFinishing && !activity.isChangingConfigurations) {
+      if (activity === owner.get() && activity.isFinishing && !activity.isChangingConfigurations) {
         flushForTermination()
       }
     }
 
     override fun onActivityDestroyed(activity: Activity) {
-      if (activity.isTaskRoot && !activity.isChangingConfigurations) {
+      if (activity === owner.get() && !activity.isChangingConfigurations) {
         flushForTermination()
       }
     }
@@ -92,8 +100,17 @@ class HybridT3Voice : HybridT3VoiceSpec() {
     }
   }
 
+  // Private speech stays out of cloud backups.
   private fun pendingDictationsDir(): File =
-    File(AndroidHost.context.filesDir, "pending-dictations").apply { mkdirs() }
+    File(AndroidHost.context.noBackupFilesDir, "pending-dictations").apply { mkdirs() }
+
+  /** Finds a saved recording by its name, whatever folder it was saved under. */
+  private fun recordingFile(path: String): File =
+    if (path.contains('/') && !path.contains("/pending-dictations/")) {
+      File(path)
+    } else {
+      File(pendingDictationsDir(), File(path).name)
+    }
 
   private fun flushForTermination() {
     val activeFile = preparedFile ?: return
@@ -104,21 +121,21 @@ class HybridT3Voice : HybridT3VoiceSpec() {
     if (thread != null && thread !== Thread.currentThread()) {
       runCatching { thread.join(500L) }
     }
-    markJournalRecordPendingTranscribe(activeFile.absolutePath)
+    markJournalRecordPendingTranscribe(activeFile.name)
   }
 
-  private fun markJournalRecordPendingTranscribe(audioPath: String) {
+  private fun markJournalRecordPendingTranscribe(fileName: String) {
     runCatching {
       val journalFile = File(AndroidHost.context.filesDir, "pending-dictations.json")
       if (!journalFile.isFile) return
       val root = JSONObject(journalFile.readText(Charsets.UTF_8))
       val records = root.optJSONArray("records") ?: return
       val nowMs = System.currentTimeMillis()
-      val normalizedTarget = File(audioPath).canonicalPath
       var mutated = false
       for (index in 0 until records.length()) {
         val record = records.optJSONObject(index) ?: continue
-        if (matchesJournalAudioRef(record.optString("audioRef", ""), normalizedTarget)) {
+        val isSameRecording = File(record.optString("audioRef")).name == fileName
+        if (isSameRecording && record.optString("state") != "committed") {
           record.put("state", "pending_transcribe")
           record.put("updatedAtMs", nowMs)
           mutated = true
@@ -127,15 +144,6 @@ class HybridT3Voice : HybridT3VoiceSpec() {
       if (!mutated) return
       writeJournalAtomically(journalFile, root.toString())
     }
-  }
-
-  private fun matchesJournalAudioRef(audioRef: String, normalizedTarget: String): Boolean {
-    if (audioRef.isEmpty()) return false
-    val normalizedRef = runCatching {
-      val raw = if (audioRef.startsWith("file://")) audioRef.removePrefix("file://") else audioRef
-      File(raw).canonicalPath
-    }.getOrDefault(audioRef)
-    return normalizedRef == normalizedTarget
   }
 
   private fun writeJournalAtomically(journalFile: File, content: String) {
@@ -262,13 +270,14 @@ class HybridT3Voice : HybridT3VoiceSpec() {
       AudioFormat.CHANNEL_IN_MONO,
       AudioFormat.ENCODING_PCM_16BIT,
     )
-    val bufferSize = maxOf(minBuffer, SAMPLE_RATE * 2 / 4)
+    val bufferSize = maxOf(minBuffer, BYTES_PER_SECOND / 4)
     val recorder = AudioRecord(
       MediaRecorder.AudioSource.VOICE_RECOGNITION,
       SAMPLE_RATE,
       AudioFormat.CHANNEL_IN_MONO,
       AudioFormat.ENCODING_PCM_16BIT,
-      bufferSize,
+      // Holds the audio that arrives while a slow disk syncs.
+      maxOf(bufferSize, BYTES_PER_SECOND * 2),
     )
     if (recorder.state != AudioRecord.STATE_INITIALIZED) {
       recorder.release()
@@ -284,6 +293,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
       }
     }
     audioRecord = recorder
+    owner = WeakReference(activity)
     recording.set(true)
     bytesWritten.set(0L)
     latestMeteringDb = -160.0
@@ -304,14 +314,16 @@ class HybridT3Voice : HybridT3VoiceSpec() {
             bytesWritten.addAndGet(read.toLong())
             unflushedBytes += read.toLong()
             if (unflushedBytes >= FLUSH_INTERVAL_BYTES) {
-              output.flush()
+              output.fd.sync()
               unflushedBytes = 0L
             }
             latestMeteringDb = computeDecibels(buffer, read)
           }
-          output.flush()
+          output.fd.sync()
         }
-      } catch (_: Throwable) {
+      } catch (error: Throwable) {
+        // JavaScript sees the recording end and transcribes what was written.
+        Log.w("T3Voice", "The recording stopped early", error)
         recording.set(false)
       } finally {
         runCatching { recorder.stop() }
@@ -349,13 +361,19 @@ class HybridT3Voice : HybridT3VoiceSpec() {
   }
 
   override fun deleteRecording(path: String) {
-    runCatching { File(path).delete() }
+    val file = recordingFile(path)
+    check(!file.exists() || file.delete()) { "Could not delete the recording" }
+  }
+
+  override fun listRecordings(): Promise<Array<String>> = Promise.async {
+    val files = checkNotNull(pendingDictationsDir().listFiles()) { "Could not read the recordings" }
+    files.filter { it.isFile && it.length() > 0L }.map { it.name }.toTypedArray()
   }
 
   override fun decodeRecording(path: String): Promise<ArrayBuffer> = readRecording(path)
 
   override fun readRecording(path: String): Promise<ArrayBuffer> = Promise.async {
-    val file = File(path)
+    val file = recordingFile(path)
     if (!file.exists()) throw IllegalArgumentException("Recording file does not exist")
     val rawBytes = file.readBytes()
     // Trim a trailing odd byte if the process was killed mid-16-bit PCM sample.
@@ -438,13 +456,21 @@ class HybridT3Voice : HybridT3VoiceSpec() {
           SpeechRecognizer.createOnDeviceSpeechRecognizer(AndroidHost.context)
         }.getOrNull()
         if (recognizer == null) {
-          if (cont.isActive) cont.resume(null)
+          if (cont.isActive) {
+            cont.resumeWithException(IllegalStateException("On-device SpeechRecognizer unavailable"))
+          }
           return@post
         }
 
         fun finish(result: String?) {
           mainHandler.post { runCatching { recognizer.destroy() } }
           if (cont.isActive) cont.resume(result)
+        }
+
+        // Null means the language has no model. Anything that may work later is an error instead.
+        fun fail(message: String) {
+          mainHandler.post { runCatching { recognizer.destroy() } }
+          if (cont.isActive) cont.resumeWithException(IllegalStateException(message))
         }
 
         recognizer.checkRecognitionSupport(
@@ -476,8 +502,8 @@ class HybridT3Voice : HybridT3VoiceSpec() {
                   object : ModelDownloadListener {
                     override fun onProgress(completedPercent: Int) = Unit
                     override fun onSuccess() = finish(matchedSupported)
-                    override fun onScheduled() = finish(null)
-                    override fun onError(error: Int) = finish(null)
+                    override fun onScheduled() = fail("The speech model is still downloading")
+                    override fun onError(error: Int) = fail("The speech model download failed (code $error)")
                   },
                 )
               } else {
@@ -486,9 +512,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
               }
             }
 
-            override fun onError(error: Int) {
-              finish(null)
-            }
+            override fun onError(error: Int) = fail("Speech support check failed (code $error)")
           },
         )
       }
@@ -499,7 +523,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !isAppleSpeechAvailable()) {
       throw UnsupportedOperationException("On-device speech recognition requires Android 13 or later")
     }
-    val file = File(path)
+    val file = recordingFile(path)
     if (!file.exists() || file.length() == 0L) {
       throw IllegalArgumentException("Recording file is empty or missing")
     }
@@ -513,22 +537,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
       try {
         FileInputStream(file).use { input ->
           ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { output ->
-            val header = ByteArray(4)
-            val readHeader = input.read(header)
-            if (readHeader == 4 && header[0] == 'R'.code.toByte() && header[1] == 'I'.code.toByte() &&
-              header[2] == 'F'.code.toByte() && header[3] == 'F'.code.toByte()
-            ) {
-              // Skip the remaining 40 bytes of a 44-byte WAV header if present.
-              var remaining = 40L
-              while (remaining > 0) {
-                val skipped = input.skip(remaining)
-                if (skipped <= 0) break
-                remaining -= skipped
-              }
-            } else if (readHeader > 0) {
-              output.write(header, 0, readHeader)
-            }
-            input.copyTo(output, bufferSize = 8192)
+            copyPcm(input, output)
             output.flush()
           }
         }
@@ -574,7 +583,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
         val timeoutRunnable = Runnable {
           fail(IllegalStateException("Speech transcription timed out"))
         }
-        mainHandler.postDelayed(timeoutRunnable, 60_000L)
+        mainHandler.postDelayed(timeoutRunnable, 60_000L + file.length() * 1_000L / BYTES_PER_SECOND)
 
         recognizer.setRecognitionListener(object : RecognitionListener {
           override fun onReadyForSpeech(params: Bundle?) = Unit
@@ -650,6 +659,22 @@ class HybridT3Voice : HybridT3VoiceSpec() {
     }
   }
 
+  /** Copies whole 16-bit samples: a process killed mid-sample leaves an odd byte at the end. */
+  private fun copyPcm(input: FileInputStream, output: OutputStream) {
+    val header = ByteArray(4)
+    val isWav = input.read(header) == header.size && header.contentEquals("RIFF".toByteArray())
+    val start = if (isWav) WAV_HEADER_BYTES else 0L
+    input.channel.position(start)
+    var remaining = (input.channel.size() - start) / 2L * 2L
+    val buffer = ByteArray(8192)
+    while (remaining > 0L) {
+      val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+      if (read <= 0) break
+      output.write(buffer, 0, read)
+      remaining -= read
+    }
+  }
+
   private fun matchLocale(requested: String, candidates: List<String>): String? {
     if (candidates.isEmpty()) return null
     val normalized = requested.replace('_', '-').lowercase(Locale.ROOT)
@@ -699,6 +724,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
     private const val SAMPLE_RATE = 16_000
     private const val HAS_SPEECH_TIMEOUT_MS = 3_000L
     private const val BYTES_PER_SECOND = SAMPLE_RATE * 2
+    private const val WAV_HEADER_BYTES = 44L
     private const val FLUSH_INTERVAL_BYTES = BYTES_PER_SECOND * 3L / 2L
     private val permissionSeq = AtomicInteger(0)
 

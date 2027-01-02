@@ -44,6 +44,7 @@ internal class LiveVoiceRecorder(
   private var inputSelection: Job? = null
   private var inputCanceled = false
   private var inferenceStarted = false
+
   @Volatile private var useLivePipe = true
   val uri: String? get() = capture?.file?.let { Uri.fromFile(it).toString() }
 
@@ -210,46 +211,28 @@ internal class LiveVoiceRecorder(
   fun flushForTermination() {
     val active = capture ?: return
     if (!active.isRecording && !active.hasStarted) return
-    val activeUri = Uri.fromFile(active.file).toString()
     active.abort()
     pipe?.close()
-    markPendingManifestsForTermination(activeUri, active.file)
+    markPendingManifestsForTermination(active.file)
   }
 
-  private fun markPendingManifestsForTermination(audioUri: String, audioFile: File) {
+  private fun markPendingManifestsForTermination(audioFile: File) {
     runCatching {
       val dir = File(context.filesDir, "pending-dictations")
       val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return
-      val targetCanonical = runCatching { audioFile.canonicalPath }
-        .getOrDefault(audioFile.absolutePath)
-      val nowMs = System.currentTimeMillis()
-      files.forEach { manifest ->
-        markManifestForTermination(dir, manifest, audioUri, targetCanonical, nowMs)
-      }
+      files.forEach { manifest -> markManifestForTermination(dir, manifest, audioFile.name) }
     }
   }
 
-  private fun markManifestForTermination(
-    dir: File,
-    manifest: File,
-    audioUri: String,
-    targetCanonical: String,
-    nowMs: Long
-  ) {
+  private fun markManifestForTermination(dir: File, manifest: File, audioFileName: String) {
     val json = runCatching { JSONObject(manifest.readText(Charsets.UTF_8)) }.getOrNull() ?: return
-    val ref = json.optString("audioRef", "")
-    val refPath = resolveManifestAudioPath(ref)
-    if (ref.isEmpty() || (ref != audioUri && refPath != targetCanonical)) return
-    json.put("state", "pending_transcribe")
-    json.put("updatedAtMs", nowMs)
-    writeManifestAtomically(dir, manifest, json.toString())
+    val isSameRecording = File(json.optString("audioRef")).name == audioFileName
+    if (isSameRecording && json.optString("state") != "committed") {
+      json.put("state", "pending_transcribe")
+      json.put("updatedAtMs", System.currentTimeMillis())
+      writeManifestAtomically(dir, manifest, json.toString())
+    }
   }
-
-  private fun resolveManifestAudioPath(ref: String): String = runCatching {
-    val parsed = Uri.parse(ref)
-    val raw = if (parsed.scheme == "file") parsed.path ?: ref else ref
-    File(raw).canonicalPath
-  }.getOrDefault(ref)
 
   private fun writeManifestAtomically(dir: File, manifest: File, content: String) {
     val temp = File(dir, "${manifest.name}.tmp.${System.nanoTime()}")

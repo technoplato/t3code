@@ -38,11 +38,13 @@ import {
 } from "./browserVoiceInput";
 import {
   createWebDictationDurability,
+  requestWebDictationRecovery,
   type WebDictationDurabilityHandle,
 } from "./pendingDictations";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
   bindAudioGrant,
+  readActiveAudioChoice,
   readCleanupGrant,
   readRawAudioChoice,
   useRawAudioChoice,
@@ -165,6 +167,13 @@ export class VoiceInputSession {
     const hasAudioConsent = key.grantId ? bindAudioGrant(key.grantId) : () => false;
     this.durability = createWebDictationDurability({
       isPersistentTarget: () => Boolean(this.target?.persistent && !this.target.attachRecording),
+      getDestination: () => {
+        const choice = readActiveAudioChoice();
+        return choice && choice !== "off" && choice.id === key.grantId
+          ? choice.destination
+          : undefined;
+      },
+      onReleased: () => void requestWebDictationRecovery(),
     });
     let recordingPreferences:
       | {
@@ -462,7 +471,7 @@ export class VoiceInputSession {
     await this.durability.flushNow();
   }
 
-  /** Synchronously checkpoints active dictation metadata during `pagehide` / `beforeunload`. */
+  /** Synchronously checkpoints active dictation metadata during `pagehide`. */
   checkpointSync(): void {
     if (this.disposed || this.target?.attachRecording) return;
     const phase = this.controller.currentState.phase;
@@ -474,6 +483,12 @@ export class VoiceInputSession {
   cancel(): void {
     this.pendingSubmission = null;
     this.controller.cancel();
+  }
+
+  /** Stops without the user having asked to, so what was recorded waits for recovery. */
+  interrupt(): void {
+    this.pendingSubmission = null;
+    void this.controller.destinationChanged();
   }
 
   skipPostProcessing(): void {
@@ -714,7 +729,7 @@ export async function flushActiveVoiceInputSessionsForQuit(): Promise<void> {
   await Promise.allSettled(active.map((session) => session.flushForTermination()));
 }
 
-/** Synchronously checkpoints any active dictation sessions during Web `pagehide`/`beforeunload`. */
+/** Synchronously checkpoints any active dictation sessions during Web `pagehide`. */
 export function checkpointActiveVoiceInputSessionsSync(): void {
   for (const session of sessions.keys()) {
     session.checkpointSync();

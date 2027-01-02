@@ -142,7 +142,7 @@ internal class LivePcmCapture(
         stream.write(buffer, 0, count)
         unflushedBytes += count
         if (unflushedBytes >= 48000L) {
-          stream.flush()
+          stream.fd.sync()
           unflushedBytes = 0L
         }
         // Keep draining the microphone while inference starts or applies backpressure.
@@ -160,7 +160,7 @@ internal class LivePcmCapture(
         }
         metering = if (peak == 0) -160.0 else 20 * log10(peak / 32768.0)
       }
-      stream.flush()
+      stream.fd.sync()
     }
   }
 

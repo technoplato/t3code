@@ -1,17 +1,20 @@
 import {
   DICTATION_RECOVERED_MESSAGE,
-  createPendingDictationRecord,
+  VoiceTranscriptionError,
+  allowsSavedAudio,
+  createFileDictationTracker,
+  createPendingDictationRecoveryRunner,
   decodePendingDictationRecordJson,
   encodePendingDictationRecordJson,
+  isNewerPendingDictationJson,
+  pendingDictationFileName,
   recoverPendingDictations,
-  transitionPendingDictationRecord,
+  whenVoiceSessionReleased,
   type PendingDictationAudioFormat,
   type PendingDictationRecord,
   type PendingDictationStore,
   type RecoverDictationTranscribeResult,
-  type VoiceDraftSnapshot,
   type VoiceTranscriber,
-  VoiceTranscriptionError,
 } from "@t3tools/client-runtime/voice-input";
 import * as Atom from "effect/reactivity/Atom";
 import * as Schema from "effect/Schema";
@@ -22,13 +25,14 @@ import { writeFileAtomically } from "../../lib/atomic-file";
 import { whenLaunchSettled } from "../../lib/launchSettled";
 import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentPresentations } from "../../state/presentation";
 import {
   flushComposerDrafts,
   getComposerDraftSnapshot,
   setComposerDraftText,
   waitForComposerDraftsLoaded,
 } from "../../state/use-composer-drafts";
-import { voiceRouteAtom } from "./voiceDestination";
+import { voiceGrantAtom, voiceRouteAtom } from "./voiceDestination";
 import { readVoiceGrant } from "./voiceGrantStorage";
 
 const PENDING_DICTATIONS_DIRECTORY = "pending-dictations";
@@ -75,6 +79,21 @@ async function getManifestFile(id: string) {
   return new File(await getPendingDictationsDirectory(), manifestFileName(id));
 }
 
+/** Android 11 and older record with Expo's recorder, which keeps its files in another folder. */
+const isOutsidePendingDirectory = (ref: string) =>
+  ref.includes("/") && !ref.includes(`/${PENDING_DICTATIONS_DIRECTORY}/`);
+
+export const pendingDictationAudioRef = (uri: string) =>
+  isOutsidePendingDirectory(uri) ? uri : pendingDictationFileName(uri);
+
+/** Finds the recording in the app's current folder, whatever folder it was saved under. */
+async function resolveAudioFile(audioRef: string) {
+  const { File } = await import("expo-file-system");
+  return isOutsidePendingDirectory(audioRef)
+    ? new File(audioRef)
+    : new File(await getPendingDictationsDirectory(), pendingDictationFileName(audioRef));
+}
+
 function audioFormatForUri(uri: string): PendingDictationAudioFormat {
   const lower = uri.toLowerCase();
   if (lower.endsWith(".caf")) return "caf-pcm16";
@@ -100,12 +119,10 @@ export const mobilePendingDictationStore: PendingDictationStore = {
       const records: PendingDictationRecord[] = [];
       for (const entry of directory.list()) {
         if (!(entry instanceof File) || !entry.name.endsWith(".json")) continue;
-        try {
-          const decoded = decodePendingDictationRecordJson(await entry.text());
-          if (decoded) records.push(decoded);
-        } catch {
-          // Ignore malformed manifest files.
-        }
+        // One unreadable manifest must not hide the other dictations.
+        const raw = await entry.text().catch(() => null);
+        const decoded = raw === null ? null : decodePendingDictationRecordJson(raw);
+        if (decoded) records.push(decoded);
       }
       return records;
     }),
@@ -120,194 +137,127 @@ export const mobilePendingDictationStore: PendingDictationStore = {
       if (file.exists) file.delete();
     }),
   deleteAudio: async (audioRef) => {
-    if (!audioRef.trim()) return;
-    try {
-      const { File } = await import("expo-file-system");
-      const file = new File(audioRef);
-      if (file.exists) file.delete();
-    } catch {
-      // Missing files are already cleaned up.
-    }
+    const file = await resolveAudioFile(audioRef);
+    if (file.exists) file.delete();
   },
   hasAudio: async (audioRef) => {
-    if (!audioRef.trim()) return false;
-    try {
-      const { File } = await import("expo-file-system");
-      const file = new File(audioRef);
-      return file.exists && (file.size ?? 0) > 0;
-    } catch {
-      return false;
-    }
+    const file = await resolveAudioFile(audioRef);
+    return file.exists && (file.size ?? 0) > 0;
   },
 };
 
-export function createMobileDictationTracker() {
-  let activeRecord: PendingDictationRecord | null = null;
+/** Deletes what no manifest names: recordings cut off before one was saved, and broken files. */
+export async function sweepPendingDictationOrphans(): Promise<void> {
+  await enqueueStoreOp(async () => {
+    const { File } = await import("expo-file-system");
+    const directory = await getPendingDictationsDirectory();
+    // A recording that is starting has a file before it has a manifest.
+    if (whenVoiceSessionReleased()) return;
+    const files = directory.list().filter((entry) => entry instanceof File);
+    const unused = new Map(files.map((file) => [file.name, file]));
+    for (const file of files) {
+      if (!file.name.endsWith(".json")) continue;
+      const raw = await file.text();
+      // Its audio is unknown to this version, so nothing here is safe to delete.
+      if (isNewerPendingDictationJson(raw)) return;
+      const record = decodePendingDictationRecordJson(raw);
+      if (!record) continue;
+      unused.delete(file.name);
+      unused.delete(pendingDictationFileName(record.audioRef));
+    }
+    for (const file of unused.values()) if (file.exists) file.delete();
+  });
+}
 
-  return {
-    onRecordingStarted: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot;
-      readonly locale: string;
-    }) => {
-      if (!event.uri) return;
-      const record = createPendingDictationRecord({
-        id: uuidv4(),
-        ownerKey: event.draft.ownerKey,
-        draft: event.draft,
-        audioRef: event.uri,
-        audioFormat: audioFormatForUri(event.uri),
-        locale: event.locale,
-        state: "recording",
-      });
-      activeRecord = record;
-      void mobilePendingDictationStore.save(record).catch(() => undefined);
-    },
-    onPartialTranscript: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot;
-      readonly partialText: string;
-    }) => {
-      if (!activeRecord) return;
-      if (event.uri && activeRecord.audioRef !== event.uri) return;
-      const updated = transitionPendingDictationRecord(activeRecord, {
-        partialText: event.partialText,
-      });
-      activeRecord = updated;
-      void mobilePendingDictationStore.save(updated).catch(() => undefined);
-    },
-    onRecordingFinalized: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot;
-      readonly locale: string;
-      readonly partialText?: string;
-    }) => {
-      const current = activeRecord;
-      if (!current && !event.uri) return;
-      const updated = current
-        ? transitionPendingDictationRecord(current, {
-            state: "pending_transcribe",
-            audioRef: event.uri ?? current.audioRef,
-            locale: event.locale,
-            partialText: event.partialText,
-          })
-        : createPendingDictationRecord({
-            id: uuidv4(),
-            ownerKey: event.draft.ownerKey,
-            draft: event.draft,
-            audioRef: event.uri!,
-            audioFormat: audioFormatForUri(event.uri!),
-            locale: event.locale,
-            partialText: event.partialText,
-            state: "pending_transcribe",
-          });
-      activeRecord = updated;
-      void mobilePendingDictationStore.save(updated).catch(() => undefined);
-    },
-    onCommitComplete: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot;
-    }) => {
-      const record = activeRecord;
-      activeRecord = null;
-      // Clear the manifest ONLY after composer-drafts.json has safely flushed to disk.
-      void flushComposerDrafts()
-        .catch(() => undefined)
-        .then(async () => {
-          if (record) {
-            await mobilePendingDictationStore.remove(record.id);
-          } else if (event.uri) {
-            const records = await mobilePendingDictationStore.list();
-            for (const entry of records) {
-              if (entry.audioRef === event.uri) {
-                await mobilePendingDictationStore.remove(entry.id);
-              }
-            }
-          }
-        });
-    },
-    onDiscard: (event: {
-      readonly uri: string | null;
-      readonly draft: VoiceDraftSnapshot | null;
-      readonly keepForRecovery: boolean;
-    }) => {
-      const record = activeRecord;
-      if (event.keepForRecovery) {
-        if (record) {
-          const updated = transitionPendingDictationRecord(record, {
-            state: "pending_transcribe",
-            ...(event.uri ? { audioRef: event.uri } : {}),
-          });
-          activeRecord = updated;
-          void mobilePendingDictationStore.save(updated).catch(() => undefined);
-        }
-        return;
-      }
-      activeRecord = null;
-      if (record) {
-        void mobilePendingDictationStore.remove(record.id).catch(() => undefined);
-      } else if (event.uri) {
-        void mobilePendingDictationStore
-          .list()
-          .then(async (records) => {
-            for (const entry of records) {
-              if (entry.audioRef === event.uri) {
-                await mobilePendingDictationStore.remove(entry.id);
-              }
-            }
-          })
-          .catch(() => undefined);
-      }
-    },
-  };
+let requestRecovery = () => {};
+
+export const mobileDictationTracker = createFileDictationTracker({
+  store: mobilePendingDictationStore,
+  newId: uuidv4,
+  audioRefFor: pendingDictationAudioRef,
+  audioFormatFor: audioFormatForUri,
+  getDestination: () =>
+    appAtomRegistry.get(voiceGrantAtom)?.destination ?? { kind: "device" as const },
+  flushDrafts: flushComposerDrafts,
+  onReleased: () => requestRecovery(),
+});
+
+type ReadLocalTranscriber = () => VoiceTranscriber | null | "checking";
+
+/** The transcriber this recording may use: where it was going to when recorded, or this device. */
+async function transcriberFor(
+  record: PendingDictationRecord,
+  readLocalTranscriber: ReadLocalTranscriber,
+): Promise<
+  VoiceTranscriber | Extract<RecoverDictationTranscribeResult, { readonly kind: "unavailable" }>
+> {
+  const destination = (await readVoiceGrant())?.destination;
+  if (destination && allowsSavedAudio(record.destination, destination)) {
+    const transcriber = appAtomRegistry.get(voiceRouteAtom)?.transcriber;
+    if (transcriber) return transcriber;
+    const phase = appAtomRegistry.get(
+      environmentPresentations.presentationAtom(destination.environmentId),
+    )?.connection.phase;
+    return {
+      kind: "unavailable",
+      surfacePartial: phase !== undefined && phase !== "connecting" && phase !== "connected",
+    };
+  }
+  const local = readLocalTranscriber();
+  if (local === "checking") return { kind: "unavailable", surfacePartial: false };
+  return local ?? { kind: "unavailable", surfacePartial: true };
+}
+
+function nativeErrorCode(error: VoiceTranscriptionError): unknown {
+  const { cause } = error;
+  return typeof cause === "object" && cause !== null && "code" in cause ? cause.code : undefined;
 }
 
 async function transcribeRecoveredRecord(
   record: PendingDictationRecord,
   signal: AbortSignal,
-  readLocalTranscriber: () => VoiceTranscriber | null | "checking",
+  readLocalTranscriber: ReadLocalTranscriber,
 ): Promise<RecoverDictationTranscribeResult> {
-  const grant = await readVoiceGrant().catch(() => null);
-  let transcriber = null;
-  if (grant) {
-    transcriber = appAtomRegistry.get(voiceRouteAtom)?.transcriber ?? null;
-  } else {
-    const local = readLocalTranscriber();
-    if (local === "checking") return { kind: "retryable" };
-    transcriber = local;
-  }
-  if (!transcriber) {
-    return { kind: "retryable" };
-  }
+  const transcriber = await transcriberFor(record, readLocalTranscriber);
+  if ("kind" in transcriber) return transcriber;
   try {
+    const file = await resolveAudioFile(record.audioRef);
     const prepared = await transcriber.prepare({ signal });
-    const text = await prepared.transcribe(record.audioRef, { signal });
+    const text = await prepared.transcribe(file.uri, { signal });
     return text.trim().length > 0 ? { kind: "transcribed", text } : { kind: "empty" };
   } catch (error) {
-    if (isVoiceTranscriptionError(error) && error.code === "unsupported-locale") {
-      return { kind: "permanent", error };
+    if (isVoiceTranscriptionError(error)) {
+      if (error.code === "unsupported-locale") return { kind: "unavailable", surfacePartial: true };
+      if (nativeErrorCode(error) === "no-speech") return { kind: "empty" };
     }
     return { kind: "retryable", error };
   }
 }
 
-export async function runMobilePendingDictationRecovery(options: {
-  readonly readLocalTranscriber: () => VoiceTranscriber | null | "checking";
-  readonly coldStart?: boolean;
-}): Promise<void> {
-  const existing = await mobilePendingDictationStore.list().catch(() => []);
-  if (existing.length === 0) return;
-
+async function runMobileRecoveryPass(
+  coldStart: boolean,
+  readLocalTranscriber: ReadLocalTranscriber,
+) {
+  if (coldStart) {
+    await sweepPendingDictationOrphans().catch((error) =>
+      console.warn("[dictation] could not clean up old recordings", error),
+    );
+  }
+  if ((await mobilePendingDictationStore.list()).length === 0) return null;
   await waitForComposerDraftsLoaded();
   let notified = false;
-  await recoverPendingDictations({
+  return await recoverPendingDictations({
     store: mobilePendingDictationStore,
-    coldStart: options.coldStart ?? true,
+    claim: mobileDictationTracker.claim,
     transcribe: (record, { signal }) =>
-      transcribeRecoveredRecord(record, signal, options.readLocalTranscriber),
+      transcribeRecoveredRecord(record, signal, readLocalTranscriber),
     readDraftText: (record) => getComposerDraftSnapshot(record.ownerKey).text,
     commitDraftText: async (record, text) => {
       setComposerDraftText(record.ownerKey, text);
+      await flushComposerDrafts();
+      return true;
+    },
+    flushDraft: async () => {
       await flushComposerDrafts();
       return true;
     },
@@ -322,33 +272,33 @@ export async function runMobilePendingDictationRecovery(options: {
 export function installPendingDictationRecovery(
   localTranscriberAtom: Atom.Atom<VoiceTranscriber | null | "checking">,
 ): () => void {
-  let disposed = false;
   const readLocalTranscriber = () => appAtomRegistry.get(localTranscriberAtom);
+  const runner = createPendingDictationRecoveryRunner(
+    ({ coldStart }) => runMobileRecoveryPass(coldStart, readLocalTranscriber),
+    (error) => console.warn("[dictation] could not recover saved dictations", error),
+  );
+  let launched = false;
+  const request = () => {
+    if (launched) void runner.request();
+  };
+  requestRecovery = request;
   void whenLaunchSettled().then(() => {
-    if (!disposed) {
-      void runMobilePendingDictationRecovery({ readLocalTranscriber, coldStart: true });
-    }
+    launched = true;
+    request();
   });
-  const unsubRoute = appAtomRegistry.subscribe(voiceRouteAtom, (route) => {
-    if (!disposed && route?.transcriber) {
-      void runMobilePendingDictationRecovery({ readLocalTranscriber, coldStart: false });
-    }
-  });
-  const unsubLocal = appAtomRegistry.subscribe(localTranscriberAtom, (transcriber) => {
-    if (!disposed && transcriber && transcriber !== "checking") {
-      void runMobilePendingDictationRecovery({ readLocalTranscriber, coldStart: false });
-    }
-  });
-  const unsubActive = subscribeAppActive(() => {
-    if (!disposed) {
-      void runMobilePendingDictationRecovery({ readLocalTranscriber, coldStart: false });
-    }
-  });
+  const unsubscribes = [
+    appAtomRegistry.subscribe(voiceRouteAtom, (route) => {
+      if (route?.transcriber) request();
+    }),
+    appAtomRegistry.subscribe(localTranscriberAtom, (transcriber) => {
+      if (transcriber && transcriber !== "checking") request();
+    }),
+    subscribeAppActive(request),
+  ];
   return () => {
-    disposed = true;
-    unsubRoute();
-    unsubLocal();
-    unsubActive();
+    runner.dispose();
+    requestRecovery = () => {};
+    for (const unsubscribe of unsubscribes) unsubscribe();
   };
 }
 
