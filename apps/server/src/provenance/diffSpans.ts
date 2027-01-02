@@ -1,6 +1,7 @@
 import type { Span } from "@t3tools/contracts/provenance";
 
 const HUNK_HEADER_REGEX = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+const COMBINED_HUNK_HEADER_REGEX = /^@{3,}(?: -\d+(?:,\d+)?)+ \+(\d+)(?:,(\d+))? @{3,}/;
 
 function unquoteGitPath(raw: string): string {
   const trimmed = raw.trim();
@@ -204,6 +205,20 @@ export function parseUnifiedZeroDiffSpans(diffOutput: string): ReadonlyArray<Spa
       continue;
     }
 
+    if (line.startsWith("diff --cc ") || line.startsWith("diff --combined ")) {
+      finalizeCurrentFile();
+      const rawPath = line.startsWith("diff --cc ")
+        ? line.slice("diff --cc ".length)
+        : line.slice("diff --combined ".length);
+      const parsedPath = unquoteGitPath(rawPath);
+      currentOldPath = parsedPath;
+      currentNewPath = parsedPath;
+      currentSectionSawSpan = false;
+      currentSectionHasHeader = true;
+      inFileHeader = true;
+      continue;
+    }
+
     // Only parse file headers before the first hunk of each file so added lines starting with
     // `++ ` (rendered as `+++ `) or removed lines starting with `-- ` (`--- `) inside hunk bodies
     // can never hijack the current file path.
@@ -248,13 +263,16 @@ export function parseUnifiedZeroDiffSpans(diffOutput: string): ReadonlyArray<Spa
     }
 
     const match = HUNK_HEADER_REGEX.exec(line);
-    if (!match) continue;
+    const combinedMatch = match ? null : COMBINED_HUNK_HEADER_REGEX.exec(line);
+    if (!match && !combinedMatch) continue;
     inFileHeader = false;
     const target = currentNewPath ?? currentOldPath;
     if (target === null) continue;
 
-    const newStart = Number.parseInt(match[3]!, 10);
-    const newCount = match[4] === undefined ? 1 : Number.parseInt(match[4], 10);
+    const rawStart = match ? match[3]! : combinedMatch![1]!;
+    const rawCount = match ? match[4] : combinedMatch![2];
+    const newStart = Number.parseInt(rawStart, 10);
+    const newCount = rawCount === undefined ? 1 : Number.parseInt(rawCount, 10);
     if (!Number.isFinite(newStart) || !Number.isFinite(newCount)) continue;
 
     if (newCount === 0) {

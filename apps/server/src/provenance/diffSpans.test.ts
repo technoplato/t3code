@@ -109,6 +109,41 @@ describe("diffSpans", () => {
     ]);
   });
 
+  it("parses remerge and combined (--cc) merge conflict diffs", () => {
+    const remergeDiff = [
+      "diff --git a/src/conflict.ts b/src/conflict.ts",
+      "remerge CONFLICT (content): Merge conflict in src/conflict.ts",
+      "index 1111111..2222222 100644",
+      "--- a/src/conflict.ts",
+      "+++ b/src/conflict.ts",
+      "@@ -2,5 +2 @@ line1",
+      "-<<<<<<< HEAD",
+      "-ours",
+      "-=======",
+      "-theirs",
+      "->>>>>>> feat",
+      "+resolved",
+    ].join("\n");
+    expect(parseUnifiedZeroDiffSpans(remergeDiff)).toEqual([
+      { path: "src/conflict.ts", startLine: 2, endLine: 2 },
+    ]);
+
+    const combinedDiff = [
+      "diff --cc src/fallback.ts",
+      "index 1111111,2222222..3333333",
+      "--- a/src/fallback.ts",
+      "+++ b/src/fallback.ts",
+      "@@@ -4,1 -4,1 +4,2 @@@",
+      "- ours",
+      " -theirs",
+      "++resolved1",
+      "++resolved2",
+    ].join("\n");
+    expect(parseUnifiedZeroDiffSpans(combinedDiff)).toEqual([
+      { path: "src/fallback.ts", startLine: 4, endLine: 5 },
+    ]);
+  });
+
   it("merges adjacent/overlapping spans and matches exact file and line queries", () => {
     const merged = mergeAndSortSpans([
       { path: "./src/app.ts", startLine: 20, endLine: 25 },

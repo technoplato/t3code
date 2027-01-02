@@ -1123,4 +1123,545 @@ describe("ProvenanceService", () => {
         assert.notInclude(turn2!.tandemMoments[0]!.excerpt, "Voice context for ASK 1.");
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
+
+  it.live(
+    "clean cherry-picks (with or without -x) preserve worker provenance and never credit the cherry-picking agent",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const service = yield* ProvenanceService.ProvenanceService;
+
+        const repoDir = yield* initTempRepo;
+        const worktreeParent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-prov-cp-wt-" });
+        const workerDirRaw = path.join(worktreeParent, "worker");
+        yield* git(repoDir, ["worktree", "add", "-b", "worker-cp", workerDirRaw]);
+        const workerDir = yield* fs.realPath(workerDirRaw);
+
+        const workerThreadId = ThreadId.make("thread-r3-cp-worker");
+        const captainThreadId = ThreadId.make("thread-r3-cp-captain");
+
+        // Worker authors two commits: w1 (to be cherry-picked without -x) and w2 (with -x).
+        const workerBaseSha = (yield* git(workerDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const workerBaseRef = CheckpointRef.make("refs/t3/test/r3-cp-w-base");
+        yield* git(workerDir, ["update-ref", workerBaseRef, workerBaseSha]);
+
+        yield* fs.writeFileString(path.join(workerDir, "w1.ts"), "export const w1 = 1;\n");
+        yield* git(workerDir, ["add", "w1.ts"]);
+        yield* git(workerDir, ["commit", "-m", "feat: worker w1"]);
+        const w1Sha = (yield* git(workerDir, ["rev-parse", "HEAD"])).stdout.trim();
+
+        yield* fs.writeFileString(path.join(workerDir, "w2.ts"), "export const w2 = 2;\n");
+        yield* git(workerDir, ["add", "w2.ts"]);
+        yield* git(workerDir, ["commit", "-m", "feat: worker w2"]);
+        const w2Sha = (yield* git(workerDir, ["rev-parse", "HEAD"])).stdout.trim();
+
+        const workerEndRef = CheckpointRef.make("refs/t3/test/r3-cp-w-end");
+        yield* createCheckpointRef(workerDir, workerEndRef, w2Sha);
+        const now = yield* DateTime.now;
+        const workerTurn = yield* service.recordTurn({
+          threadId: workerThreadId,
+          runId: RunId.make("run-r3-cp-worker"),
+          scopeId: "scope-worker",
+          cwd: workerDir,
+          checkpointRef: workerEndRef,
+          baselineRef: workerBaseRef,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.subtract(now, { seconds: 5 }),
+          completedAt: now,
+        });
+        assert.isNotNull(workerTurn);
+
+        // Separate human branch with a human-authored commit (zero T3 provenance).
+        const humanDirRaw = path.join(worktreeParent, "human");
+        yield* git(repoDir, ["worktree", "add", "-b", "human-cp", humanDirRaw]);
+        const humanDir = yield* fs.realPath(humanDirRaw);
+        yield* fs.writeFileString(path.join(humanDir, "human.ts"), "export const h = 1;\n");
+        yield* git(humanDir, ["add", "human.ts"]);
+        yield* git(humanDir, ["commit", "-m", "feat: human commit"]);
+        const humanSha = (yield* git(humanDir, ["rev-parse", "HEAD"])).stdout.trim();
+
+        // Captain cleanly cherry-picks w1 (no -x), w2 (-x), and humanSha onto main.
+        const mainBaseSha = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const mainBaseRef = CheckpointRef.make("refs/t3/test/r3-cp-main-base");
+        yield* git(repoDir, ["update-ref", mainBaseRef, mainBaseSha]);
+
+        yield* git(repoDir, ["cherry-pick", w1Sha]);
+        yield* git(repoDir, ["cherry-pick", "-x", w2Sha]);
+        yield* git(repoDir, ["cherry-pick", humanSha]);
+
+        const mainHead = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const mainEndRef = CheckpointRef.make("refs/t3/test/r3-cp-main-end");
+        yield* createCheckpointRef(repoDir, mainEndRef, mainHead);
+
+        const captainTurn = yield* service.recordTurn({
+          threadId: captainThreadId,
+          runId: RunId.make("run-r3-cp-captain"),
+          scopeId: "scope-captain",
+          cwd: repoDir,
+          checkpointRef: mainEndRef,
+          baselineRef: mainBaseRef,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.subtract(now, { seconds: 2 }),
+          completedAt: DateTime.add(now, { seconds: 1 }),
+        });
+        assert.isNull(captainTurn);
+
+        const blameW1 = yield* service.lookup({ cwd: repoDir, relativePath: "w1.ts", line: 1 });
+        assert.strictEqual(blameW1.entries.length, 1);
+        assert.strictEqual(blameW1.entries[0]!.threadId, workerThreadId);
+
+        const blameW2 = yield* service.lookup({ cwd: repoDir, relativePath: "w2.ts", line: 1 });
+        assert.strictEqual(blameW2.entries.length, 1);
+        assert.strictEqual(blameW2.entries[0]!.threadId, workerThreadId);
+
+        const blameHuman = yield* service.lookup({
+          cwd: repoDir,
+          relativePath: "human.ts",
+          line: 1,
+        });
+        assert.deepStrictEqual(blameHuman.entries, []);
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "branch switch and hard reset never claim differing files from another branch or poison later human commits",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const vcs = yield* VcsProcess.VcsProcess;
+        const service = yield* ProvenanceService.ProvenanceService;
+
+        const repoDir = yield* initTempRepo;
+        const agentThreadId = ThreadId.make("thread-r3-switch-agent");
+
+        // Create an older diverged branch (`other-old`) whose commit is well outside turn window.
+        yield* git(repoDir, ["checkout", "-b", "other-old"]);
+        yield* fs.writeFileString(path.join(repoDir, "other-old.ts"), "export const old = 1;\n");
+        yield* git(repoDir, ["add", "other-old.ts"]);
+        yield* vcs.run({
+          operation: "ProvenanceService.test.oldCommit",
+          command: "git",
+          args: ["commit", "-m", "feat: older branch commit"],
+          cwd: repoDir,
+          env: {
+            GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
+            GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
+          },
+        });
+
+        // Create a recent diverged branch (`other-recent`) committed in the same second.
+        yield* git(repoDir, ["checkout", "main"]);
+        yield* git(repoDir, ["checkout", "-b", "other-recent"]);
+        yield* fs.writeFileString(path.join(repoDir, "other-recent.ts"), "export const r = 1;\n");
+        yield* git(repoDir, ["add", "other-recent.ts"]);
+        yield* git(repoDir, ["commit", "-m", "feat: recent branch commit"]);
+
+        // Back on main: add a main-only commit so main is not an ancestor of either other branch.
+        yield* git(repoDir, ["checkout", "main"]);
+        yield* fs.writeFileString(path.join(repoDir, "main-only.ts"), "export const m = 1;\n");
+        yield* git(repoDir, ["add", "main-only.ts"]);
+        yield* git(repoDir, ["commit", "-m", "feat: main commit"]);
+
+        const now = yield* DateTime.now;
+
+        // Case A: Agent runs ONLY `git checkout other-old` (old commit outside time window).
+        const baseA = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const baseRefA = CheckpointRef.make("refs/t3/test/r3-switch-base-a");
+        yield* git(repoDir, ["update-ref", baseRefA, baseA]);
+        yield* git(repoDir, ["checkout", "other-old"]);
+        const headA = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const endRefA = CheckpointRef.make("refs/t3/test/r3-switch-end-a");
+        yield* createCheckpointRef(repoDir, endRefA, headA);
+
+        const turnA = yield* service.recordTurn({
+          threadId: agentThreadId,
+          runId: RunId.make("run-r3-switch-a"),
+          scopeId: "scope-switch",
+          cwd: repoDir,
+          checkpointRef: endRefA,
+          baselineRef: baseRefA,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.subtract(now, { seconds: 2 }),
+          completedAt: now,
+        });
+        assert.isNull(turnA);
+
+        // Later human commits an edit to `other-old.ts`: MUST NOT be credited to the agent.
+        yield* fs.writeFileString(path.join(repoDir, "other-old.ts"), "export const old = 2;\n");
+        yield* git(repoDir, ["add", "other-old.ts"]);
+        yield* git(repoDir, ["commit", "-m", "fix: human edit on other-old"]);
+        const humanShaA = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const bindA = yield* service.bindCommit({ cwd: repoDir, commitSha: humanShaA });
+        assert.isFalse(bindA.bound);
+        const blameA = yield* service.lookup({
+          cwd: repoDir,
+          relativePath: "other-old.ts",
+          line: 1,
+        });
+        assert.deepStrictEqual(blameA.entries, []);
+
+        // Case B: Agent runs ONLY `git reset --hard other-recent` (same-second branch commit).
+        yield* git(repoDir, ["checkout", "main"]);
+        const baseB = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const baseRefB = CheckpointRef.make("refs/t3/test/r3-switch-base-b");
+        yield* git(repoDir, ["update-ref", baseRefB, baseB]);
+        yield* git(repoDir, ["reset", "--hard", "other-recent"]);
+        const headB = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const endRefB = CheckpointRef.make("refs/t3/test/r3-switch-end-b");
+        yield* createCheckpointRef(repoDir, endRefB, headB);
+
+        const turnB = yield* service.recordTurn({
+          threadId: agentThreadId,
+          runId: RunId.make("run-r3-switch-b"),
+          scopeId: "scope-switch",
+          cwd: repoDir,
+          checkpointRef: endRefB,
+          baselineRef: baseRefB,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.subtract(now, { seconds: 2 }),
+          completedAt: DateTime.add(now, { seconds: 1 }),
+        });
+        assert.isNull(turnB);
+
+        yield* fs.writeFileString(path.join(repoDir, "other-recent.ts"), "export const r = 2;\n");
+        yield* git(repoDir, ["add", "other-recent.ts"]);
+        yield* git(repoDir, ["commit", "-m", "fix: human edit on other-recent"]);
+        const humanShaB = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const bindB = yield* service.bindCommit({ cwd: repoDir, commitSha: humanShaB });
+        assert.isFalse(bindB.bound);
+        const blameB = yield* service.lookup({
+          cwd: repoDir,
+          relativePath: "other-recent.ts",
+          line: 1,
+        });
+        assert.deepStrictEqual(blameB.entries, []);
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "conflict-resolved merge binds to the merge commit via remerge diff without poisoning later human edits",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const vcs = yield* VcsProcess.VcsProcess;
+        const service = yield* ProvenanceService.ProvenanceService;
+
+        const repoDir = yield* initTempRepo;
+        const mergerThreadId = ThreadId.make("thread-r3-conflict-merger");
+
+        yield* fs.writeFileString(
+          path.join(repoDir, "conflict.ts"),
+          "export const a = 1;\nexport const b = 'base';\nexport const c = 3;\n",
+        );
+        yield* git(repoDir, ["add", "conflict.ts"]);
+        yield* git(repoDir, ["commit", "-m", "feat: seed conflict file"]);
+
+        yield* git(repoDir, ["checkout", "-b", "feat-conflict"]);
+        yield* fs.writeFileString(
+          path.join(repoDir, "conflict.ts"),
+          "export const a = 1;\nexport const b = 'feat';\nexport const c = 3;\n",
+        );
+        yield* fs.writeFileString(
+          path.join(repoDir, "clean-from-feat.ts"),
+          "export const clean = true;\n",
+        );
+        yield* git(repoDir, ["add", "conflict.ts", "clean-from-feat.ts"]);
+        yield* git(repoDir, ["commit", "-m", "feat: feature side"]);
+
+        yield* git(repoDir, ["checkout", "main"]);
+        yield* fs.writeFileString(
+          path.join(repoDir, "conflict.ts"),
+          "export const a = 1;\nexport const b = 'main';\nexport const c = 3;\n",
+        );
+        yield* git(repoDir, ["add", "conflict.ts"]);
+        yield* git(repoDir, ["commit", "-m", "feat: main side"]);
+
+        const baseSha = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const baseRef = CheckpointRef.make("refs/t3/test/r3-merge-base");
+        yield* git(repoDir, ["update-ref", baseRef, baseSha]);
+
+        // Merge conflicts on conflict.ts; agent resolves conflict and commits the merge.
+        const mergeAttempt = yield* vcs.run({
+          operation: "ProvenanceService.test.mergeConflict",
+          command: "git",
+          args: ["merge", "feat-conflict"],
+          cwd: repoDir,
+          allowNonZeroExit: true,
+        });
+        assert.notStrictEqual(mergeAttempt.exitCode, 0);
+
+        yield* fs.writeFileString(
+          path.join(repoDir, "conflict.ts"),
+          "export const a = 1;\nexport const b = 'main+feat';\nexport const c = 3;\n",
+        );
+        yield* git(repoDir, ["add", "conflict.ts"]);
+        yield* git(repoDir, ["commit", "-m", "merge: resolve conflict.ts"]);
+        const mergeSha = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const endRef = CheckpointRef.make("refs/t3/test/r3-merge-end");
+        yield* createCheckpointRef(repoDir, endRef, mergeSha);
+
+        const now = yield* DateTime.now;
+        const mergeTurn = yield* service.recordTurn({
+          threadId: mergerThreadId,
+          runId: RunId.make("run-r3-merge"),
+          scopeId: "scope-merge",
+          cwd: repoDir,
+          checkpointRef: endRef,
+          baselineRef: baseRef,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.subtract(now, { seconds: 3 }),
+          completedAt: now,
+        });
+        assert.isNotNull(mergeTurn);
+        assert.strictEqual(mergeTurn!.commitSha, mergeSha);
+
+        // Re-binding the merge commit directly also reports bound=true and keeps MERGER.
+        const rebind = yield* service.bindCommit({ cwd: repoDir, commitSha: mergeSha });
+        assert.isTrue(rebind.bound);
+        assert.strictEqual(rebind.entry?.threadId, mergerThreadId);
+
+        // Resolved conflict line blames to MERGER; cleanly merged file is NOT credited to MERGER.
+        const blameResolved = yield* service.lookup({
+          cwd: repoDir,
+          relativePath: "conflict.ts",
+          line: 2,
+        });
+        assert.strictEqual(blameResolved.entries.length, 1);
+        assert.strictEqual(blameResolved.entries[0]!.threadId, mergerThreadId);
+
+        const blameClean = yield* service.lookup({
+          cwd: repoDir,
+          relativePath: "clean-from-feat.ts",
+          line: 1,
+        });
+        assert.deepStrictEqual(blameClean.entries, []);
+
+        // Later human edit to another line of conflict.ts MUST NOT inherit MERGER's turn.
+        yield* fs.writeFileString(
+          path.join(repoDir, "conflict.ts"),
+          "export const a = 1;\nexport const b = 'main+feat';\nexport const c = 99;\n",
+        );
+        yield* git(repoDir, ["add", "conflict.ts"]);
+        yield* git(repoDir, ["commit", "-m", "fix: human updates c"]);
+        const humanSha = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const humanBind = yield* service.bindCommit({ cwd: repoDir, commitSha: humanSha });
+        assert.isFalse(humanBind.bound);
+
+        const blameHumanLine = yield* service.lookup({
+          cwd: repoDir,
+          relativePath: "conflict.ts",
+          line: 3,
+        });
+        assert.deepStrictEqual(blameHumanLine.entries, []);
+
+        const blameResolvedAfter = yield* service.lookup({
+          cwd: repoDir,
+          relativePath: "conflict.ts",
+          line: 2,
+        });
+        assert.strictEqual(blameResolvedAfter.entries.length, 1);
+        assert.strictEqual(blameResolvedAfter.entries[0]!.threadId, mergerThreadId);
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "delegatedCompletion and notification wakes do not shift a child's parent prompt cutoff to unrelated newer asks",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* ProvenanceService.ProvenanceService;
+
+        const repoDir = yield* initTempRepo;
+        const recordingsDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-prov-wake-" });
+        const recStartMs = Date.parse("2027-01-02T05:00:00.000Z");
+        const recFolder = path.join(recordingsDir, "657 — 2027-01-02 — wake");
+        yield* fs.makeDirectory(recFolder, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(recFolder, "meta.json"),
+          JSON.stringify({
+            id: "657-0000-0000-0000-000000000001",
+            title: "Recording 657",
+            startedAtMs: recStartMs,
+            updatedAtMs: recStartMs + 3_600_000,
+            durationSeconds: 3600,
+          }),
+        );
+        yield* fs.writeFileString(
+          path.join(recFolder, "transcript.jsonl"),
+          [
+            JSON.stringify({
+              id: "sec-wake-ask1",
+              start: 295,
+              atMs: recStartMs + 295_000, // 05:04:55Z (ASK 1)
+              isFinal: true,
+              speaker: 18,
+              speakerLabel: "🎩",
+              text: "Voice context for original ASK 1.",
+            }),
+            JSON.stringify({
+              id: "sec-wake-ask2",
+              start: 595,
+              atMs: recStartMs + 595_000, // 05:09:55Z (unrelated ASK 2)
+              isFinal: true,
+              speaker: 18,
+              speakerLabel: "🎩",
+              text: "Voice context for unrelated ASK 2.",
+            }),
+          ].join("\n"),
+        );
+
+        const parentId = ThreadId.make("thread-r3-wake-parent");
+        const childId = ThreadId.make("thread-r3-wake-child");
+
+        const insertThread = (
+          id: ThreadId,
+          title: string,
+          createdBy: "user" | "agent",
+          createdAt: string,
+          parentThreadId: ThreadId | null,
+        ) =>
+          sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, provider, runtime_mode, interaction_mode,
+              created_at, updated_at, payload_json
+            ) VALUES (
+              ${id}, 'proj-1', ${title}, 'antigravity', 'full-access', 'default',
+              ${createdAt}, ${createdAt},
+              ${JSON.stringify({
+                id,
+                title,
+                createdBy,
+                captain:
+                  parentThreadId === null ? { promotedAt: createdAt, kind: "project" } : null,
+                lineage: { parentThreadId, rootThreadId: parentId },
+              })}
+            )
+          `;
+        yield* insertThread(parentId, "captain", "user", "2027-01-02T05:00:00.000Z", null);
+        yield* insertThread(childId, "worker", "agent", "2027-01-02T05:06:00.000Z", parentId);
+
+        const insertMsg = (
+          id: string,
+          threadId: ThreadId,
+          createdAt: string,
+          payload: Record<string, unknown>,
+        ) =>
+          sql`
+            INSERT INTO orchestration_v2_projection_messages (
+              message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+            ) VALUES (
+              ${id}, ${threadId}, NULL, NULL, 'user', 0, ${createdAt}, ${createdAt},
+              ${JSON.stringify({ id, role: "user", createdAt, ...payload })}
+            )
+          `;
+
+        // Parent receives ASK 1 -> delegates to child -> later receives unrelated ASK 2.
+        yield* insertMsg("m-w-ask1", parentId, "2027-01-02T05:05:00.000Z", {
+          createdBy: "user",
+          text: "ASK 1: original work",
+        });
+        yield* insertMsg("m-w-child1", childId, "2027-01-02T05:06:00.000Z", {
+          createdBy: "agent",
+          text: "Implement ASK 1",
+        });
+        yield* insertMsg("m-w-ask2", parentId, "2027-01-02T05:10:00.000Z", {
+          createdBy: "user",
+          text: "ASK 2: unrelated question",
+        });
+
+        // Child is woken after ASK 2 by a helper's delegatedCompletion and a PR notification.
+        const delegatedWakeId = MessageId.make("m-w-delegated-wake");
+        yield* insertMsg(delegatedWakeId, childId, "2027-01-02T05:11:00.000Z", {
+          createdBy: "system",
+          text: "Delegated task finished",
+          delegatedCompletion: {
+            parentRunId: "run-child-1",
+            generation: 1,
+            taskIds: ["task-helper-1"],
+          },
+        });
+        const notifWakeId = MessageId.make("m-w-notif-wake");
+        yield* insertMsg(notifWakeId, childId, "2027-01-02T05:12:00.000Z", {
+          createdBy: "system",
+          text: "Pull request checks passed",
+          notification: { kind: "pull_request", pullRequestNumber: 42 },
+        });
+
+        const baseSha = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const baseRef = CheckpointRef.make("refs/t3/test/r3-wake-base");
+        yield* git(repoDir, ["update-ref", baseRef, baseSha]);
+        yield* fs.writeFileString(path.join(repoDir, "wake.ts"), "export const w = 1;\n");
+        yield* git(repoDir, ["add", "wake.ts"]);
+        const turnRef = CheckpointRef.make("refs/t3/test/r3-wake-turn");
+        yield* createCheckpointRef(repoDir, turnRef, baseSha);
+
+        // 1. Triggered by delegatedCompletion message ID.
+        const turnDelegated = yield* service.recordTurn({
+          threadId: childId,
+          runId: RunId.make("run-r3-wake-delegated"),
+          scopeId: "scope-wake",
+          cwd: repoDir,
+          checkpointRef: turnRef,
+          baselineRef: baseRef,
+          userMessageId: delegatedWakeId,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.makeUnsafe("2027-01-02T05:11:05.000Z"),
+          completedAt: DateTime.makeUnsafe("2027-01-02T05:11:30.000Z"),
+          recordingsDir,
+        });
+        assert.isNotNull(turnDelegated);
+        assert.strictEqual(turnDelegated!.promptText, "ASK 1: original work");
+        assert.strictEqual(turnDelegated!.tandemMoments.length, 1);
+        assert.include(
+          turnDelegated!.tandemMoments[0]!.excerpt,
+          "Voice context for original ASK 1.",
+        );
+
+        // 2. Triggered by notification message ID.
+        const turnNotif = yield* service.recordTurn({
+          threadId: childId,
+          runId: RunId.make("run-r3-wake-notif"),
+          scopeId: "scope-wake",
+          cwd: repoDir,
+          checkpointRef: turnRef,
+          baselineRef: baseRef,
+          userMessageId: notifWakeId,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.makeUnsafe("2027-01-02T05:12:05.000Z"),
+          completedAt: DateTime.makeUnsafe("2027-01-02T05:12:30.000Z"),
+          recordingsDir,
+        });
+        assert.isNotNull(turnNotif);
+        assert.strictEqual(turnNotif!.promptText, "ASK 1: original work");
+
+        // 3. Fallback SQL trigger lookup when userMessageId is omitted.
+        const turnFallback = yield* service.recordTurn({
+          threadId: childId,
+          runId: RunId.make("run-r3-wake-fallback"),
+          scopeId: "scope-wake",
+          cwd: repoDir,
+          checkpointRef: turnRef,
+          baselineRef: baseRef,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.makeUnsafe("2027-01-02T05:12:40.000Z"),
+          completedAt: DateTime.makeUnsafe("2027-01-02T05:12:55.000Z"),
+          recordingsDir,
+        });
+        assert.isNotNull(turnFallback);
+        assert.strictEqual(turnFallback!.promptText, "ASK 1: original work");
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
 });

@@ -33,10 +33,10 @@ const REDACTED_THREAD_ID = ThreadId.make("redacted");
 const SHELL_SHEBANG_REGEX =
   /^#!\s*(?:\/(?:usr\/)?bin\/(?:sh|bash|dash|zsh|ksh)|\/usr\/bin\/env\s+(?:-S\s+)?(?:sh|bash|dash|zsh|ksh))(?:\s|$)/;
 const CHERRY_PICK_TRAILER_REGEX = /\(cherry picked from commit ([0-9a-fA-F]{7,40})\)/gi;
-// Matches GitVcsDriver.REF_MOVE_REFLOG_SUBJECT: ref moves that point HEAD at existing commits
-// rather than authoring a new commit in this checkout.
+// Matches ref moves and clean cherry-picks that import existing commits rather than authoring new
+// edits (conflicted cherry-picks log `commit (cherry-pick):` and remain authored).
 const REF_MOVE_REFLOG_SUBJECT =
-  /^(?:$|(?:checkout|reset|branch|clone|fetch)\b|[^:]*\((?:start|finish|abort|reset)\): |(?:merge|pull|rebase|cherry-pick)\b[^()]*: fast-forward$)/i;
+  /^(?:$|(?:checkout|reset|branch|clone|fetch)\b|[^:]*\((?:start|finish|abort|reset)\): |cherry-pick:|(?:merge|pull|rebase)\b[^()]*: fast-forward$)/i;
 
 const decodeNote = Schema.decodeUnknownOption(NoteJson);
 const encodeFullNote = Schema.encodeSync(FullNoteJson);
@@ -516,32 +516,94 @@ export const resolveCommitInfo = Effect.fn("Provenance.resolveCommitInfo")(funct
   const commitSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: input.ref });
   if (commitSha === null) return null;
 
-  const subjectResult = yield* runGit({
-    operation: "Provenance.resolveCommitSubject",
+  const metaResult = yield* runGit({
+    operation: "Provenance.resolveCommitMeta",
     cwd: input.cwd,
-    args: ["show", "-s", "--format=%s", commitSha],
+    args: ["-c", "log.showSignature=false", "show", "-s", "--format=%P%n%s", commitSha],
   });
-  const subject = subjectResult.exitCode === 0 ? subjectResult.stdout.trim() : "";
+  let subject = "";
+  let isMerge = false;
+  if (metaResult.exitCode === 0) {
+    const newlineIdx = metaResult.stdout.indexOf("\n");
+    const parentsRaw = newlineIdx === -1 ? "" : metaResult.stdout.slice(0, newlineIdx).trim();
+    const rawSubject =
+      newlineIdx === -1 ? metaResult.stdout : metaResult.stdout.slice(newlineIdx + 1);
+    subject = rawSubject.trim();
+    const parents = parentsRaw.length === 0 ? [] : parentsRaw.split(/\s+/);
+    isMerge = parents.length >= 2;
+  }
 
-  const diffResult = yield* runGit({
-    operation: "Provenance.resolveCommitDiffSpans",
-    cwd: input.cwd,
-    args: [
-      "-c",
-      "diff.relative=false",
-      "diff-tree",
-      "--no-commit-id",
-      "-r",
-      "--root",
-      "-p",
-      "--unified=0",
-      "--no-color",
-      "--no-ext-diff",
-      "--no-textconv",
-      commitSha,
-    ],
-  });
-  const fileRanges = diffResult.exitCode === 0 ? parseUnifiedZeroDiffSpans(diffResult.stdout) : [];
+  let diffOutput = "";
+  if (isMerge) {
+    // Clean merges yield empty remerge output; conflict-resolved merges yield only resolved hunks.
+    const remerge = yield* runGit({
+      operation: "Provenance.resolveMergeDiffSpans",
+      cwd: input.cwd,
+      args: [
+        "-c",
+        "diff.relative=false",
+        "-c",
+        "log.showSignature=false",
+        "show",
+        "--format=",
+        "--diff-merges=remerge",
+        "--unified=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        commitSha,
+      ],
+    });
+    if (remerge.exitCode === 0) {
+      diffOutput = remerge.stdout;
+    } else {
+      const combined = yield* runGit({
+        operation: "Provenance.resolveMergeDiffSpansCc",
+        cwd: input.cwd,
+        args: [
+          "-c",
+          "diff.relative=false",
+          "-c",
+          "log.showSignature=false",
+          "show",
+          "--format=",
+          "--cc",
+          "--unified=0",
+          "--no-color",
+          "--no-ext-diff",
+          "--no-textconv",
+          commitSha,
+        ],
+      });
+      if (combined.exitCode === 0) {
+        diffOutput = combined.stdout;
+      }
+    }
+  } else {
+    const diffResult = yield* runGit({
+      operation: "Provenance.resolveCommitDiffSpans",
+      cwd: input.cwd,
+      args: [
+        "-c",
+        "diff.relative=false",
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "--root",
+        "-p",
+        "--unified=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        commitSha,
+      ],
+    });
+    if (diffResult.exitCode === 0) {
+      diffOutput = diffResult.stdout;
+    }
+  }
+
+  const fileRanges = parseUnifiedZeroDiffSpans(diffOutput);
   const patchId =
     input.includePatchId && fileRanges.length > 0
       ? yield* computeCommitPatchId({ cwd: input.cwd, commitSha })
@@ -657,15 +719,41 @@ export const inspectTurnGitAuthorship = Effect.fn("Provenance.inspectTurnGitAuth
     }
 
     let baselineHeadSha: string | null = null;
+    let baselineMovedAway = false;
+    const baselineStopShas = new Set<string>();
     if (input.baselineRef !== null) {
-      for (const candidate of [input.baselineRef, `${input.baselineRef}^1`]) {
-        const candidateSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: candidate }).pipe(
+      const baseSha0 = yield* resolveCommitShaRef({ cwd: input.cwd, ref: input.baselineRef }).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (baseSha0 === headSha) {
+        return { headMoved: false, authoredCommits: [], authoredPaths: null };
+      }
+      const baseParentRef = `${input.baselineRef}^1`;
+      const baseSha1 = yield* resolveCommitShaRef({ cwd: input.cwd, ref: baseParentRef }).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (baseSha1 === headSha) {
+        // Distinguish a synthetic checkpoint commit (`baseSha0` has parent `headSha`, HEAD never
+        // moved) from `git reset --hard HEAD~1` where `HEAD@{1}` was literally `baseSha0`.
+        const prevHeadSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: "HEAD@{1}" }).pipe(
           Effect.orElseSucceed(() => null),
         );
-        if (candidateSha === null) continue;
-        if (candidateSha === headSha) {
+        if (prevHeadSha === null || baseSha0 === null || prevHeadSha !== baseSha0) {
           return { headMoved: false, authoredCommits: [], authoredPaths: null };
         }
+      }
+
+      if (baseSha0 !== null) {
+        baselineMovedAway = true;
+        baselineStopShas.add(baseSha0.toLowerCase());
+      }
+      if (baseSha1 !== null && baseSha1 !== headSha) {
+        baselineMovedAway = true;
+        baselineStopShas.add(baseSha1.toLowerCase());
+      }
+
+      for (const candidateSha of [baseSha0, baseSha1 === headSha ? null : baseSha1]) {
+        if (candidateSha === null) continue;
         const isAncestor = yield* runGit({
           operation: "Provenance.isBaselineAncestor",
           cwd: input.cwd,
@@ -745,58 +833,59 @@ export const inspectTurnGitAuthorship = Effect.fn("Provenance.inspectTurnGitAuth
       }
     }
 
-    if (candidates.length === 0) {
+    if (candidates.length === 0 && !baselineMovedAway) {
       return { headMoved: false, authoredCommits: [], authoredPaths: null };
-    }
-
-    // Only commits explicitly created in THIS checkout's HEAD reflog (excluding ref moves such as
-    // `pull: Fast-forward`, `merge ...: Fast-forward`, `checkout`, `reset`) count as created here.
-    const reflogResult = yield* runGit({
-      operation: "Provenance.readHeadReflog",
-      cwd: input.cwd,
-      args: [
-        "-c",
-        "log.showSignature=false",
-        "log",
-        "--walk-reflogs",
-        "-n",
-        "100",
-        "--format=%H %gs",
-        "HEAD",
-      ],
-    }).pipe(Effect.orElseSucceed(() => null));
-
-    const createdInThisCheckout = new Set<string>();
-    const baselineLower = baselineHeadSha?.toLowerCase() ?? null;
-    if (reflogResult && reflogResult.exitCode === 0) {
-      for (const line of reflogResult.stdout.split(/\r?\n/)) {
-        const trimmed = line.trim();
-        if (trimmed.length === 0) continue;
-        const spaceIdx = trimmed.indexOf(" ");
-        const sha = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
-        const subject = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
-        if (!/^[0-9a-f]{40}$/.test(sha)) continue;
-        if (baselineLower !== null && sha === baselineLower) break;
-        if (!REF_MOVE_REFLOG_SUBJECT.test(subject)) {
-          createdInThisCheckout.add(sha);
-        }
-      }
     }
 
     const authoredCommits: string[] = [];
     const authoredPaths = new Set<string>();
-    for (const candidate of candidates) {
-      if (!createdInThisCheckout.has(candidate.sha)) continue;
-      const isMerge = candidate.parentCount >= 2;
-      const paths = yield* listCommitAuthoredPaths({
+    if (candidates.length > 0) {
+      // Only commits explicitly created in THIS checkout's HEAD reflog (excluding ref moves and
+      // clean cherry-picks) count as authored here.
+      const reflogResult = yield* runGit({
+        operation: "Provenance.readHeadReflog",
         cwd: input.cwd,
-        commitSha: candidate.sha,
-        isMerge,
-      });
-      if (paths.size === 0) continue;
-      authoredCommits.push(candidate.sha);
-      for (const filePath of paths) {
-        authoredPaths.add(filePath);
+        args: [
+          "-c",
+          "log.showSignature=false",
+          "log",
+          "--walk-reflogs",
+          "-n",
+          "100",
+          "--format=%H %gs",
+          "HEAD",
+        ],
+      }).pipe(Effect.orElseSucceed(() => null));
+
+      const createdInThisCheckout = new Set<string>();
+      if (reflogResult && reflogResult.exitCode === 0) {
+        for (const line of reflogResult.stdout.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed.length === 0) continue;
+          const spaceIdx = trimmed.indexOf(" ");
+          const sha = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
+          const subject = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
+          if (!/^[0-9a-f]{40}$/.test(sha)) continue;
+          if (baselineStopShas.has(sha)) break;
+          if (!REF_MOVE_REFLOG_SUBJECT.test(subject)) {
+            createdInThisCheckout.add(sha);
+          }
+        }
+      }
+
+      for (const candidate of candidates) {
+        if (!createdInThisCheckout.has(candidate.sha)) continue;
+        const isMerge = candidate.parentCount >= 2;
+        const paths = yield* listCommitAuthoredPaths({
+          cwd: input.cwd,
+          commitSha: candidate.sha,
+          isMerge,
+        });
+        if (paths.size === 0) continue;
+        authoredCommits.push(candidate.sha);
+        for (const filePath of paths) {
+          authoredPaths.add(filePath);
+        }
       }
     }
 

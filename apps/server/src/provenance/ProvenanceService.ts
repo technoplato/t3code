@@ -84,7 +84,16 @@ const MessageRowPayloadSchema = Schema.Struct({
   text: Schema.optional(Schema.String),
   createdBy: Schema.optional(Schema.Literals(["user", "agent", "system"])),
   createdAt: Schema.optional(Schema.String),
+  delegatedCompletion: Schema.optional(Schema.Unknown),
+  notification: Schema.optional(Schema.Unknown),
 });
+
+function isWakeOnlyMessage(payload: Schema.Schema.Type<typeof MessageRowPayloadSchema>): boolean {
+  return (
+    (payload.delegatedCompletion !== undefined && payload.delegatedCompletion !== null) ||
+    (payload.notification !== undefined && payload.notification !== null)
+  );
+}
 
 const CheckpointRefRowPayloadSchema = Schema.Struct({
   ref: Schema.optional(Schema.String),
@@ -375,7 +384,11 @@ const make = Effect.gen(function* () {
         directPromptRow = directRows[0] ?? null;
         if (directPromptRow !== null && directPromptRow.thread_id === input.threadId) {
           const decodedDirect = decodeMessagePayload(directPromptRow.payload_json);
-          if (decodedDirect._tag === "Some" && decodedDirect.value.createdBy !== "user") {
+          if (
+            decodedDirect._tag === "Some" &&
+            decodedDirect.value.createdBy !== "user" &&
+            !isWakeOnlyMessage(decodedDirect.value)
+          ) {
             leafAgentTriggerAtIso = decodedDirect.value.createdAt ?? directPromptRow.created_at;
           }
         }
@@ -472,6 +485,8 @@ const make = Effect.gen(function* () {
               AND role = 'user'
               AND json_valid(payload_json)
               AND json_extract(payload_json, '$.createdBy') != 'user'
+              AND json_extract(payload_json, '$.delegatedCompletion') IS NULL
+              AND json_extract(payload_json, '$.notification') IS NULL
               AND created_at <= ${cursorCutoffIso}
             ORDER BY created_at DESC, message_id DESC
             LIMIT 1
@@ -528,7 +543,7 @@ const make = Effect.gen(function* () {
         const direct = directPromptRow;
         const decoded = decodeMessagePayload(direct.payload_json);
         const text = decoded._tag === "Some" ? (decoded.value.text?.trim() ?? "") : "";
-        if (decoded._tag === "Some" && text.length > 0) {
+        if (decoded._tag === "Some" && text.length > 0 && !isWakeOnlyMessage(decoded.value)) {
           const directThreadId = ThreadId.make(direct.thread_id);
           const promptEntry: Prompt = {
             messageId: MessageId.make(direct.message_id),
@@ -561,6 +576,8 @@ const make = Effect.gen(function* () {
             AND json_valid(payload_json)
             AND json_extract(payload_json, '$.createdBy') = 'user'
             AND json_extract(payload_json, '$.scheduledTaskId') IS NULL
+            AND json_extract(payload_json, '$.delegatedCompletion') IS NULL
+            AND json_extract(payload_json, '$.notification') IS NULL
             AND created_at <= ${node.cutoffIso}
           ORDER BY created_at DESC, message_id DESC
           LIMIT 5
@@ -594,6 +611,9 @@ const make = Effect.gen(function* () {
             FROM orchestration_v2_projection_messages
             WHERE thread_id = ${node.threadId}
               AND role = 'user'
+              AND json_valid(payload_json)
+              AND json_extract(payload_json, '$.delegatedCompletion') IS NULL
+              AND json_extract(payload_json, '$.notification') IS NULL
               AND created_at <= ${node.cutoffIso}
             ORDER BY created_at DESC, message_id DESC
             LIMIT 3
