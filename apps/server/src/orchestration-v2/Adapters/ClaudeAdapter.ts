@@ -1030,12 +1030,17 @@ export function makeClaudeProcessMarkerReader(options: {
     );
   };
 
-  const isCachedDetachedPid =
+  // Treats both explicitly opted-out PIDs and PIDs left uncached by transient read errors as
+  // spared so `stop` never kills a process whose opt-out status could not be confirmed.
+  const isDetachedOrUnreadablePid =
     (rowByPid: ReadonlyMap<number, ClaudeProcessRow>) => (pid: number) => {
       const row = rowByPid.get(pid);
       if (row === undefined) return false;
       const cached = cachedProcessMarkers.get(pid);
-      return cached !== undefined && sameClaudeProcessIdentity(cached, row) && cached.detachedJob;
+      if (cached === undefined || !sameClaudeProcessIdentity(cached, row)) {
+        return true;
+      }
+      return cached.detachedJob;
     };
 
   const readMarked = <E>(
@@ -1052,7 +1057,7 @@ export function makeClaudeProcessMarkerReader(options: {
     const rowByPid = new Map(rows.map((row) => [row.pid, row] as const));
     return populateCache(rowByPid, pids, readOptions).pipe(
       Effect.flatMap(() => {
-        const isDetachedPid = isCachedDetachedPid(rowByPid);
+        const isSparedPid = isDetachedOrUnreadablePid(rowByPid);
         const markedPids = new Set<number>();
         for (const pid of pids) {
           const row = rowByPid.get(pid);
@@ -1062,7 +1067,7 @@ export function makeClaudeProcessMarkerReader(options: {
             cached !== undefined &&
             sameClaudeProcessIdentity(cached, row) &&
             cached.markers.has(marker) &&
-            !hasDetachedJobAncestor(row, rowByPid, isDetachedPid)
+            !hasDetachedJobAncestor(row, rowByPid, isSparedPid)
           ) {
             markedPids.add(pid);
           }
@@ -1090,8 +1095,8 @@ export function makeClaudeProcessMarkerReader(options: {
       readOptions,
     ).pipe(
       Effect.map(() => {
-        const isDetachedPid = isCachedDetachedPid(rowByPid);
-        return rows.filter((row) => !hasDetachedJobAncestor(row, rowByPid, isDetachedPid));
+        const isSparedPid = isDetachedOrUnreadablePid(rowByPid);
+        return rows.filter((row) => !hasDetachedJobAncestor(row, rowByPid, isSparedPid));
       }),
     );
   };
@@ -2497,10 +2502,11 @@ export const makeClaudeQueryRunner = (
         ),
       );
     };
+    // Fail safe on macOS `ps -E` errors so an unreadable batch never kills opted-out jobs.
     const withoutDetachedJobs = (rows: ReadonlyArray<ClaudeProcessRow>) =>
       processMarkers
         .filterNotDetached(rows, { ignoreReadErrors: true })
-        .pipe(Effect.orElseSucceed(() => rows));
+        .pipe(Effect.orElseSucceed(() => []));
     const trackDescendants = (cliPid: number, marker: string) => {
       const tracker = descendantPoll.track(cliPid);
       const work = () => {

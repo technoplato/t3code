@@ -179,31 +179,71 @@ export function isMacApp(executable: string): boolean {
   return /\.app\/Contents\/MacOS\/[^/]+$/i.test(executable) && !/\.framework\//i.test(executable);
 }
 
-type MacProcessTable = ReadonlyMap<number, { readonly ppid: number; readonly startedAt: number }>;
+type MacProcessEntry = {
+  readonly ppid: number;
+  readonly startedAt: number;
+  readonly pgid?: number | undefined;
+  readonly comm?: string | undefined;
+};
+type MacProcessTable = ReadonlyMap<number, MacProcessEntry>;
+type MacPsRow = {
+  readonly ppid: number;
+  readonly pgid: number;
+  readonly startedAt: number;
+  readonly comm: string;
+};
+type MacPsTable = ReadonlyMap<number, MacPsRow>;
 
-/** Parses the C-locale, UTC output of `ps -o pid=,ppid=,lstart=`. */
-function parseMacProcessTable(table: string): MacProcessTable {
-  const rows = new Map<number, { readonly ppid: number; readonly startedAt: number }>();
+const MAC_PS_ROW_PATTERN =
+  /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s*(.*)$/;
+
+/** Parses the C-locale, UTC output of `ps -o pid=,ppid=,pgid=,lstart=,comm=`. */
+function parseMacProcessTable(table: string): MacPsTable {
+  const rows = new Map<number, MacPsRow>();
   for (const line of table.split("\n")) {
-    const [pid, ppid, ...started] = line.trim().split(/\s+/);
-    const startedAt = Date.parse(`${started.join(" ")} GMT`);
-    if (!Number.isNaN(startedAt)) rows.set(Number(pid), { ppid: Number(ppid), startedAt });
+    const match = MAC_PS_ROW_PATTERN.exec(line);
+    if (match === null) continue;
+    const pid = Number(match[1]);
+    const ppid = Number(match[2]);
+    const pgid = Number(match[3]);
+    const startedAt = Date.parse(`${match[4]} GMT`);
+    if (
+      Number.isInteger(pid) &&
+      pid > 0 &&
+      Number.isInteger(ppid) &&
+      ppid >= 0 &&
+      Number.isInteger(pgid) &&
+      pgid >= 0 &&
+      !Number.isNaN(startedAt)
+    ) {
+      rows.set(pid, { ppid, pgid, startedAt, comm: match[5]!.trimEnd() });
+    }
   }
   return rows;
 }
 
-/** A process and its ancestors, up to the one launchd runs. */
-function macLineage(table: MacProcessTable, pid: number): ReadonlyArray<number> {
+const EMPTY_PID_SET: ReadonlySet<number> = new Set();
+
+/** A process and its ancestors, stopping before `launchd` or any boundary PID in `stopAt`. */
+function macLineage(
+  table: MacProcessTable,
+  pid: number,
+  stopAt: ReadonlySet<number> = EMPTY_PID_SET,
+): ReadonlyArray<number> {
   const lineage = [pid];
   for (;;) {
     const parent = table.get(lineage.at(-1)!)?.ppid;
-    if (parent === undefined || parent === 1 || !table.has(parent) || lineage.includes(parent))
+    if (
+      parent === undefined ||
+      parent === 1 ||
+      stopAt.has(parent) ||
+      !table.has(parent) ||
+      lineage.includes(parent)
+    )
       return lineage;
     lineage.push(parent);
   }
 }
-
-const EMPTY_PID_SET: ReadonlySet<number> = new Set();
 
 /**
  * Processes of every launchd-rooted tree started since `since`, excluding lineages passing through
@@ -226,29 +266,61 @@ export function macTreesStartedSince(
 }
 
 /**
- * The marked processes to stop, with the children they started. An app the agent opened stays,
- * with everything under it, even when a job launched it and still waits for it. So does any process
- * opted out with `T3CODE_DETACHED_JOB=1` (and its subtree), or a process whose executable, or an
- * ancestor's, cannot be read.
+ * Marked processes to stop (or count as live jobs) with their children. Spares `.app` bundles,
+ * `T3CODE_DETACHED_JOB=1` subtrees, and unreadable executables; `stopAt` bounds ancestor walks.
  */
 export function selectMacJobs(
   table: MacProcessTable,
   marked: ReadonlyArray<number>,
   executables: ReadonlyMap<number, string>,
   detachedJobs: ReadonlySet<number> = EMPTY_PID_SET,
+  stopAt: ReadonlySet<number> = EMPTY_PID_SET,
 ): ReadonlyArray<number> {
   const isJob = (pid: number) => {
     if (detachedJobs.has(pid)) return false;
     const executable = executables.get(pid);
     return executable !== undefined && !isMacApp(executable);
   };
-  const jobs = new Set(marked.filter((pid) => macLineage(table, pid).every(isJob)));
+  const jobs = new Set(marked.filter((pid) => macLineage(table, pid, stopAt).every(isJob)));
   // SIP hides the environment of Apple's own tools, such as a `/bin/sleep` a job waits on.
   const children = Map.groupBy(table, ([, row]) => row.ppid);
   for (const parent of jobs) {
     for (const [pid] of children.get(parent) ?? []) if (isJob(pid)) jobs.add(pid);
   }
   return [...jobs];
+}
+
+/**
+ * Descendants of a live agent process split into same-pgid helpers (such as stdio MCP servers)
+ * and separate-pgid background jobs that would end with the session.
+ */
+function macAgentDescendantJobs(
+  table: MacPsTable,
+  agentPid: number,
+): { readonly candidates: ReadonlyArray<number>; readonly helperPids: ReadonlySet<number> } {
+  const agentRow = table.get(agentPid);
+  if (agentRow === undefined) {
+    return { candidates: [], helperPids: EMPTY_PID_SET };
+  }
+  const agentPgid = agentRow.pgid;
+  const children = Map.groupBy(table, ([, row]) => row.ppid);
+  const candidates: Array<number> = [];
+  const helperPids = new Set<number>();
+  const seen = new Set<number>([agentPid]);
+  const pending = [agentPid];
+  for (let parent = pending.pop(); parent !== undefined; parent = pending.pop()) {
+    for (const [pid, row] of children.get(parent) ?? []) {
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      pending.push(pid);
+      if (row.pgid === agentPgid) {
+        helperPids.add(pid);
+      } else {
+        candidates.push(pid);
+      }
+    }
+  }
+  return { candidates, helperPids };
 }
 
 const makeMac = Effect.gen(function* () {
@@ -263,23 +335,28 @@ const makeMac = Effect.gen(function* () {
   const ended = new Map<string, number>();
   let passScheduled = false;
 
-  // Launch environment (`KERN_PROCARGS2`) is immutable for a process's lifetime, so caching by
-  // `(pid, startedAt)` lets concurrent idle-eviction probes and repeated sweeps skip redundant
-  // `sysctl` syscalls for unchanged processes.
+  // `execve()` keeps `(pid, lstart)` while replacing `comm` and `KERN_PROCARGS2`, so `hasJobs`
+  // keys cached launches by `(startedAt, comm)` and `reapMacJobs` always reads fresh.
   const cachedLaunches = new Map<
     number,
     {
       readonly startedAt: number;
-      readonly launch: MacProcessEnvironment.MacProcessLaunch | undefined;
+      readonly comm: string;
+      readonly launch: MacProcessEnvironment.MacProcessLaunch;
     }
   >();
+  const sameMacLaunchIdentity = (
+    cached: { readonly startedAt: number; readonly comm: string },
+    row: MacPsRow,
+  ) => cached.startedAt === row.startedAt && cached.comm === row.comm;
   const tableReadLock = Semaphore.makeUnsafe(1);
   const launchReadLock = Semaphore.makeUnsafe(1);
-  let waitingTable: Deferred.Deferred<Option.Option<MacProcessTable | undefined>> | null = null;
+  let waitingTable: Deferred.Deferred<Option.Option<MacPsTable | undefined>> | null = null;
 
-  const pruneCachedLaunches = (table: MacProcessTable) => {
+  const pruneCachedLaunches = (table: MacPsTable) => {
     for (const [pid, cached] of cachedLaunches) {
-      if (table.get(pid)?.startedAt !== cached.startedAt) {
+      const live = table.get(pid);
+      if (live === undefined || !sameMacLaunchIdentity(cached, live)) {
         cachedLaunches.delete(pid);
       }
     }
@@ -293,7 +370,7 @@ const makeMac = Effect.gen(function* () {
       ),
     ).pipe(Effect.map((parts) => new Map(parts.flatMap((part) => [...part]))));
 
-  const readCachedLaunches = (table: MacProcessTable, pids: ReadonlyArray<number>) => {
+  const readCachedLaunches = (table: MacPsTable, pids: ReadonlyArray<number>) => {
     if (pids.length === 0) {
       return Effect.succeed(new Map<number, MacProcessEnvironment.MacProcessLaunch>());
     }
@@ -302,7 +379,7 @@ const makeMac = Effect.gen(function* () {
         const row = table.get(pid);
         if (row === undefined) return false;
         const cached = cachedLaunches.get(pid);
-        return cached === undefined || cached.startedAt !== row.startedAt;
+        return cached === undefined || !sameMacLaunchIdentity(cached, row);
       });
     const collectCached = () => {
       const result = new Map<number, MacProcessEnvironment.MacProcessLaunch>();
@@ -310,11 +387,7 @@ const makeMac = Effect.gen(function* () {
         const row = table.get(pid);
         if (row === undefined) continue;
         const cached = cachedLaunches.get(pid);
-        if (
-          cached !== undefined &&
-          cached.startedAt === row.startedAt &&
-          cached.launch !== undefined
-        ) {
+        if (cached !== undefined && sameMacLaunchIdentity(cached, row)) {
           result.set(pid, cached.launch);
         }
       }
@@ -325,18 +398,26 @@ const makeMac = Effect.gen(function* () {
       return launchReadLock.withPermits(1)(
         Effect.gen(function* () {
           const missing = findUncached();
+          const result = collectCached();
           if (missing.length > 0) {
             const fresh = yield* readLaunches(missing);
             for (const pid of missing) {
               const row = table.get(pid);
-              if (row === undefined) continue;
-              cachedLaunches.set(pid, {
-                startedAt: row.startedAt,
-                launch: fresh.get(pid),
-              });
+              const launch = fresh.get(pid);
+              // Never cache transient `sysctl` failures or overwrite a newer `startedAt`.
+              if (row === undefined || launch === undefined) continue;
+              result.set(pid, launch);
+              const existing = cachedLaunches.get(pid);
+              if (existing === undefined || existing.startedAt <= row.startedAt) {
+                cachedLaunches.set(pid, {
+                  startedAt: row.startedAt,
+                  comm: row.comm,
+                  launch,
+                });
+              }
             }
           }
-          return collectCached();
+          return result;
         }),
       );
     });
@@ -353,7 +434,7 @@ const makeMac = Effect.gen(function* () {
   const listProcesses = runner
     .run({
       command: "/bin/ps",
-      args: ["-x", "-o", "pid=,ppid=,lstart="],
+      args: ["-x", "-o", "pid=,ppid=,pgid=,lstart=,comm="],
       env: { LC_ALL: "C", TZ: "UTC0" },
       timeout: "5 seconds",
     })
@@ -369,10 +450,9 @@ const makeMac = Effect.gen(function* () {
   );
 
   // Two-slot linearizable waiting-batch single-flight across concurrent `hasJobs` probes:
-  // callers share a `ps` read only if it has not started yet. Clearing `waitingTable` inside
-  // `tableReadLock` strictly before `listProcessesAndPrune` runs guarantees late callers see a
-  // post-arrival table rather than a snapshot captured before a newly detached job spawned.
-  const readCoalescedProcessTable: Effect.Effect<MacProcessTable | undefined> = Effect.suspend(() =>
+  // callers share a `ps` read only if it has not started yet, and clearing `waitingTable` inside
+  // `tableReadLock` before `ps` runs ensures late callers see a post-arrival snapshot.
+  const readCoalescedProcessTable: Effect.Effect<MacPsTable | undefined> = Effect.suspend(() =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         const existing = waitingTable;
@@ -381,7 +461,7 @@ const makeMac = Effect.gen(function* () {
           if (Option.isSome(joined)) return joined.value;
           return yield* restore(readCoalescedProcessTable);
         }
-        const flight = Deferred.makeUnsafe<Option.Option<MacProcessTable | undefined>>();
+        const flight = Deferred.makeUnsafe<Option.Option<MacPsTable | undefined>>();
         waitingTable = flight;
         const exit = yield* Effect.exit(
           restore(
@@ -418,6 +498,7 @@ const makeMac = Effect.gen(function* () {
     candidates: ReadonlyArray<number>,
     launches: ReadonlyMap<number, MacProcessEnvironment.MacProcessLaunch>,
     matchesUnit: (unit: string) => boolean,
+    stopAt: ReadonlySet<number> = EMPTY_PID_SET,
   ) => {
     const marked = candidates.filter((pid) => {
       const unit = launches.get(pid)?.value;
@@ -430,7 +511,7 @@ const makeMac = Effect.gen(function* () {
       executables.set(pid, launch.executable);
       if (launch.detachedJob) detachedJobs.add(pid);
     }
-    return selectMacJobs(table, marked, executables, detachedJobs);
+    return selectMacJobs(table, marked, executables, detachedJobs, stopAt);
   };
 
   const reap = Effect.fn("agentScope.reapMacJobs")(function* (
@@ -443,7 +524,8 @@ const makeMac = Effect.gen(function* () {
     // `lstart` has whole seconds.
     const since = Math.min(...units.values()) - 1000;
     const candidates = macTreesStartedSince(table, since, new Set([process.pid]));
-    const launches = yield* readCachedLaunches(table, candidates);
+    // Always read `KERN_PROCARGS2` fresh before signaling: `execve()` can replace envp in place.
+    const launches = yield* readLaunches(candidates);
     const jobs = selectLaunchedJobs(table, candidates, launches, (value) => units.has(value));
     if (jobs.length === 0) return;
 
@@ -516,10 +598,25 @@ const makeMac = Effect.gen(function* () {
       const excluded = new Set<number>(
         unitPid === undefined ? [process.pid] : [process.pid, unitPid],
       );
-      const candidates = macTreesStartedSince(table, since, excluded);
+      const launchdCandidates = macTreesStartedSince(table, since, excluded);
+      const agentDescendants =
+        unitPid === undefined
+          ? { candidates: [], helperPids: EMPTY_PID_SET }
+          : macAgentDescendantJobs(table, unitPid);
+      const candidates =
+        agentDescendants.candidates.length === 0
+          ? launchdCandidates
+          : [...new Set([...launchdCandidates, ...agentDescendants.candidates])];
       if (candidates.length === 0) return false;
       const launches = yield* readCachedLaunches(table, candidates);
-      return selectLaunchedJobs(table, candidates, launches, (value) => value === unit).length > 0;
+      const stopAt =
+        unitPid === undefined
+          ? EMPTY_PID_SET
+          : new Set<number>([process.pid, unitPid, ...agentDescendants.helperPids]);
+      return (
+        selectLaunchedJobs(table, candidates, launches, (value) => value === unit, stopAt).length >
+        0
+      );
     }),
     // Returns at once: closing a session never waits for the process table.
     stop: Effect.fn("AgentScope.stop")(function* (unit) {

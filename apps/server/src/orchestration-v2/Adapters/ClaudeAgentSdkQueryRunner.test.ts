@@ -548,7 +548,7 @@ function fakeClaudeCli(script: string): string {
   return cli;
 }
 
-const openFakeCli = (cli: string) =>
+const openFakeCli = (cli: string, options?: { readonly env?: NodeJS.ProcessEnv }) =>
   Effect.gen(function* () {
     const runner = yield* ClaudeAgentSdkQueryRunner;
     return yield* runner.open({
@@ -560,6 +560,7 @@ const openFakeCli = (cli: string) =>
         tools: [],
         permissionMode: "default",
         pathToClaudeCodeExecutable: cli,
+        ...(options?.env === undefined ? {} : { env: options.env }),
       },
     });
   });
@@ -1373,6 +1374,77 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     );
 
     it.effect(
+      "fails safe on macOS ps -E errors and Linux transient /proc errors while treating Linux ESRCH as permanent",
+      () =>
+        Effect.gen(function* () {
+          // macOS: unexpected `ps -E` exit status fails filterNotDetached so callers fail safe.
+          const failingMacReader = makeClaudeProcessMarkerReader({
+            platform: "darwin",
+            readProcEnviron: () => Effect.succeed(""),
+            runMacPsEnv: () => Effect.succeed(psRunOutput("", 2)),
+          });
+          const macRows = [processRow(7300, 1, 10)];
+          assert.isTrue(
+            Exit.isFailure(
+              yield* failingMacReader
+                .filterNotDetached(macRows, { ignoreReadErrors: true })
+                .pipe(Effect.exit),
+            ),
+          );
+
+          // Linux: transient Busy error spares the unreadable PID and its descendant when
+          // `ignoreReadErrors` is true, while ESRCH is cached as permanent empty markers.
+          const esrchAttempts = { count: 0 };
+          const linuxReader = makeClaudeProcessMarkerReader({
+            platform: "linux",
+            readProcEnviron: (pid) =>
+              Effect.suspend(() => {
+                if (pid === 7400) {
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Busy",
+                      module: "FileSystem",
+                      method: "readFileString",
+                      pathOrDescriptor: `/proc/${pid}/environ`,
+                    }),
+                  );
+                }
+                if (pid === 7402) {
+                  esrchAttempts.count += 1;
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Unknown",
+                      module: "FileSystem",
+                      method: "readFileString",
+                      pathOrDescriptor: `/proc/${pid}/environ`,
+                      cause: Object.assign(new Error("no such process"), { code: "ESRCH" }),
+                    }),
+                  );
+                }
+                return Effect.succeed("PATH=/usr/bin\0T3CODE_CLAUDE_CLI=cli-1\0");
+              }),
+            runMacPsEnv: () => Effect.succeed(psRunOutput("", 0)),
+          });
+          const linuxRows = [
+            processRow(7400, 1, 10), // transient Busy error -> spared
+            processRow(7401, 7400, 10), // child of transiently unreadable parent -> spared
+            processRow(7402, 1, 10), // exited mid-read (ESRCH) -> cached as empty, not spared
+            processRow(7403, 1, 10), // readable unmarked process -> returned
+          ];
+          const safeToStop = yield* linuxReader.filterNotDetached(linuxRows, {
+            ignoreReadErrors: true,
+          });
+          assert.deepStrictEqual(
+            safeToStop.map((r) => r.pid),
+            [7402, 7403],
+          );
+          // Second read reuses cached ESRCH outcome without re-reading /proc/7402/environ.
+          yield* linuxReader.filterNotDetached([linuxRows[2]!]);
+          assert.strictEqual(esrchAttempts.count, 1);
+        }),
+    );
+
+    it.effect(
       "does not poison Linux marker cache on transient /proc errors while caching NotFound and PermissionDenied",
       () =>
         Effect.gen(function* () {
@@ -1750,7 +1822,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       const cli = fakeClaudeCli(
         [
           'dir=$(dirname "$0")',
-          `printf '%s %s' "$${PortScanner.AGENT_THREAD_ENV}" "$CLAUDE_CODE_TASK_LIST_ID" > "$dir/thread"`,
+          `printf '%s %s %s' "$${PortScanner.AGENT_THREAD_ENV}" "$CLAUDE_CODE_TASK_LIST_ID" "\${T3CODE_DETACHED_JOB:-unset}" > "$dir/thread"`,
           "cat > /dev/null",
         ].join("\n"),
       );
@@ -1766,8 +1838,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           .once("end", () => resolve(thread));
       });
 
-      const session = yield* openFakeCli(cli);
-      assert.equal(yield* Effect.promise(() => threadRead), "thread-fake-cli thread-fake-cli");
+      const session = yield* openFakeCli(cli, {
+        env: { ...process.env, T3CODE_DETACHED_JOB: "1" },
+      });
+      assert.equal(
+        yield* Effect.promise(() => threadRead),
+        "thread-fake-cli thread-fake-cli unset",
+      );
       assert.equal(runningAgents, 1);
       yield* session.close;
       yield* Effect.promise(() => agentReleased);

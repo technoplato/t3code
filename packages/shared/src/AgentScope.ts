@@ -173,9 +173,9 @@ export const AgentScopeThreadId = Context.Reference<string | undefined>(
 export const AGENT_OOM_SCORE_ADJ = 300;
 
 /**
- * Launch-environment variable that opts a process (and its descendants) out of T3's detached-job
- * tracking and reaping when set to `"1"`, so intentionally session-independent jobs survive idle
- * eviction, Stop, and server restarts without pinning idle agent processes in memory.
+ * Launch-environment variable opting a process (and its descendants) out of macOS `agentScope`
+ * and Claude detached-job tracking/reaping when `"1"`. Linux systemd scopes and Windows job
+ * objects do not inspect this variable (use `systemd-run --user --scope` on Linux).
  */
 export const AGENT_DETACHED_JOB_ENV = "T3CODE_DETACHED_JOB";
 export const AGENT_DETACHED_JOB_OPT_OUT = `${AGENT_DETACHED_JOB_ENV}=1`;
