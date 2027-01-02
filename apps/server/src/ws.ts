@@ -5599,7 +5599,8 @@ export const layer = Layer.unwrap(
                   }),
                   Option.match(provenance, {
                     onNone: () => Layer.empty,
-                    onSome: (service) => Layer.succeed(ProvenanceService.ProvenanceService, service),
+                    onSome: (service) =>
+                      Layer.succeed(ProvenanceService.ProvenanceService, service),
                   }),
                 ),
               ),
