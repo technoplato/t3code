@@ -1248,9 +1248,11 @@ const setupDelegation = (options?: {
     const a = yield* makeLaptop(database, offers);
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection, {
-      ...(options?.parentHidden === true ? { hidden: true } : {}),
-    });
+    yield* seedParent(
+      a,
+      options?.parentModelSelection,
+      options?.parentHidden === true ? { hidden: true } : undefined,
+    );
     return { thread, b, offers, database, a };
   });
 
@@ -2834,19 +2836,28 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
 );
 
-it.effect("hidden parent forwards hidden: true to a capable peer and refuses an older peer", () =>
+it.effect("a hidden parent forwards hidden: true to a capable peer", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const capable = yield* setupDelegation({ parentHidden: true });
-      const delegated = yield* delegateToBox(capable.a);
-      expect(delegated.remoteChild.threadId).toBe(yield* Ref.get(capable.thread.launched));
-      expect((yield* Ref.get(capable.thread.launchedWith))?.hidden).toBe(true);
+      const { thread, a } = yield* setupDelegation({ parentHidden: true });
+      const delegated = yield* delegateToBox(a);
+      expect(delegated.remoteChild.threadId).toBe(yield* Ref.get(thread.launched));
+      expect((yield* Ref.get(thread.launchedWith))?.hidden).toBe(true);
+      yield* Ref.set(thread.status, "completed");
+      yield* Deferred.succeed(thread.finished, undefined);
+      expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "completed" });
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
-      const older = yield* setupDelegation({
+it.effect("a hidden parent refuses delegating to an older peer without hidden support", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { thread, a } = yield* setupDelegation({
         parentHidden: true,
         box: { descriptor: olderBox },
       });
-      const refused = yield* older.a.call("delegate_task", {
+      const refused = yield* a.call("delegate_task", {
         task: "Audit quietly on older box.",
         target: {
           environmentId: olderBox.environmentId,
@@ -2858,7 +2869,7 @@ it.effect("hidden parent forwards hidden: true to a capable peer and refuses an 
       });
       expect(refused.isError).toBe(true);
       expect(JSON.stringify(refused.content)).toContain("does not support hidden threads");
-      expect(yield* Ref.get(older.thread.launched)).toBeNull();
+      expect(yield* Ref.get(thread.launched)).toBeNull();
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

@@ -98,7 +98,10 @@ export function createArchivedThreadSnapshotsAtomFamily<E>(options: {
       // unarchives a thread; the thread is live again and no longer belongs here.
       const shown = (
         environmentId: EnvironmentId,
-        thread: { readonly id: ThreadId; readonly lineage: { readonly hidden?: boolean } },
+        thread: {
+          readonly id: ThreadId;
+          readonly lineage: { readonly hidden?: boolean | undefined };
+        },
       ) => {
         if (thread.lineage.hidden === true) return false;
         const key = threadKey({ environmentId, threadId: thread.id });
