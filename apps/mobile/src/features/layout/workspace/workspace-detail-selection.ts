@@ -109,6 +109,53 @@ function pushOntoShownDetail(
   };
 }
 
+export type IosHistoryThreadNavigationAction =
+  | { readonly type: "POP"; readonly payload: { readonly count: number } }
+  | {
+      readonly type: "PUSH";
+      readonly payload: { readonly name: "Thread"; readonly params: RootParams["Thread"] };
+    }
+  | {
+      readonly type: "REPLACE";
+      readonly payload: { readonly name: "Thread"; readonly params: RootParams["Thread"] };
+    };
+
+/**
+ * Resolves the iOS stack action when hopping to a thread from History while another thread is
+ * open: pops directly back to an existing live instance of that thread instead of stacking
+ * duplicates, otherwise replaces the History modal (or pushes from the back menu) so swipe-back
+ * returns to the previous chat.
+ */
+export function resolveIosHistoryThreadAction(
+  state: { readonly index?: number; readonly routes: readonly RouteLike[] } | undefined,
+  params: RootParams["Thread"],
+  mode: "push" | "replaceModal",
+): IosHistoryThreadNavigationAction | null {
+  const routes = state?.routes ?? [];
+  const topIndex =
+    state?.index !== undefined && state.index >= 0 && state.index < routes.length
+      ? state.index
+      : routes.length - 1;
+  const activeRoutes = topIndex >= 0 ? routes.slice(0, topIndex + 1) : [];
+  const target: WorkspaceDetail = { name: "Thread", params };
+  let existingIndex = -1;
+  for (let i = activeRoutes.length - 1; i >= 0; i -= 1) {
+    const route = activeRoutes[i];
+    if (route !== undefined && route.key !== nativelyPoppingRoute && showsDetail(route, target)) {
+      existingIndex = i;
+      break;
+    }
+  }
+  if (existingIndex >= 0) {
+    const popCount = activeRoutes.length - 1 - existingIndex;
+    return popCount > 0 ? { type: "POP", payload: { count: popCount } } : null;
+  }
+  return {
+    type: mode === "replaceModal" ? "REPLACE" : "PUSH",
+    payload: { name: "Thread", params },
+  };
+}
+
 /** Root stack router overrides that handle `selectWorkspaceDetail` and repeated detail pushes. */
 export function workspaceDetailRouter<Action extends NavigationAction>(
   original: Router<StackNavigationState<ParamListBase>, Action>,

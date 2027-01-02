@@ -142,7 +142,12 @@ import {
   SYNCING_SHOW_DELAY_MS,
 } from "@t3tools/client-runtime/state/shell";
 import { resolveLatestMergeBackRun } from "@t3tools/client-runtime/state/thread-workflows";
-import { threadEnvironment, unconfirmedEnvironmentAtom } from "../../state/threads";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
+import {
+  environmentThreadShells,
+  threadEnvironment,
+  unconfirmedEnvironmentAtom,
+} from "../../state/threads";
 import { threadErrorText, type ThreadSyncError } from "@t3tools/client-runtime/state/threads";
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useProjects, useSideChats } from "../../state/entities";
@@ -172,6 +177,7 @@ import {
 import { ThreadHeader } from "./ThreadHeader";
 import { useThreadHeaderTitleMenu } from "./useThreadHeaderTitleMenu";
 import { useThreadHistoryAction, useThreadHistoryMenu } from "./useThreadHistoryMenu";
+import { isExcludedFromThreadHistoryShell } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { useRecordMobileThreadVisit } from "../../state/thread-navigation-history";
 import { resumeThread } from "@t3tools/client-runtime/state/resume-thread";
 import {
@@ -1677,7 +1683,12 @@ function ThreadRouteContent(
     });
   }
   const activityMenu: AppBarMenu | null = activityItems.length
-    ? { title: gt`More actions`, icon: "ellipsis", items: activityItems }
+    ? {
+        title: gt`More actions`,
+        icon: "ellipsis",
+        separateBackground: false,
+        items: activityItems,
+      }
     : null;
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
@@ -1688,9 +1699,16 @@ function ThreadRouteContent(
     />
   ) : null;
   const isFocused = useIsFocused();
-  const isSubagentThread = selectedThread?.lineage.relationshipToParent === "subagent";
+  const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
+  const isHiddenThread =
+    selectedThread !== null &&
+    hiddenThreadKeys.has(
+      threadKey({ environmentId: selectedThread.environmentId, threadId: selectedThread.id }),
+    );
+  const isExcludedFromHistory =
+    selectedThread !== null && isExcludedFromThreadHistoryShell(selectedThread);
   useRecordMobileThreadVisit(
-    selectedThread === null || isSubagentThread
+    selectedThread === null || isExcludedFromHistory || isHiddenThread
       ? null
       : {
           environmentId: selectedThread.environmentId,

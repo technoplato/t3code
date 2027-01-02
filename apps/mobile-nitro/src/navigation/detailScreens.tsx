@@ -46,6 +46,7 @@ import { LinkedThreadScreen } from "../features/thread/LinkedThreadScreen.tsx";
 import { McpAppScreen } from "../features/thread/McpApp.tsx";
 import { ThreadAgentsScreen } from "../features/thread/ThreadAgentsScreen.tsx";
 import { ThreadBackgroundWorkScreen } from "../features/thread/ThreadBackgroundWorkScreen.tsx";
+import { ThreadHistoryScreen } from "../features/thread/ThreadHistoryScreen.tsx";
 import { NativeChildWorkSheet } from "../features/thread/NativeChildWorkSheet.tsx";
 import { ThreadGuestShareScreen } from "../features/thread/ThreadGuestShareScreen.tsx";
 import { ThreadHandoffSheet } from "../features/thread/ThreadHandoffSheet.tsx";
@@ -276,6 +277,13 @@ export function detailScreens(m: MessageResolver) {
         name="ThreadAgents"
         component={ThreadAgentsScreen}
         options={{ title: m(msg("Agents")) }}
+      />
+      <DetailStack.Screen
+        name="ThreadHistory"
+        component={ThreadHistoryScreen}
+        options={{
+          title: m(msg({ context: "button that lists recently opened threads" })`History`),
+        }}
       />
       <DetailStack.Screen
         name="ThreadBackgroundWork"

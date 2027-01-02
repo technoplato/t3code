@@ -160,4 +160,62 @@ describe("planNitroNavigationBarTrailing", () => {
       "terminal-new",
     ]);
   });
+
+  it("pins History directly on 390pt iPhone (1 or 2 leading) and 360dp Android while folding at 320pt or 1.35x", () => {
+    const actions = [
+      { id: "history", title: "History", systemImage: "clock.arrow.circlepath" },
+      { id: "files", title: "Files", systemImage: "folder" },
+    ];
+    for (const leadingCount of [1, 2]) {
+      const ios = planNitroNavigationBarTrailing({
+        os: "ios",
+        barWidth: 390,
+        leadingCount,
+        reservedTrailingCount: 0,
+        hasTitle: true,
+        forceOverflowAll: false,
+        fontScale: 1,
+        actions,
+        menus: threadMenus(),
+        menusFirst: false,
+        androidMenuButtons: false,
+        moreActionsTitle: "More actions",
+      });
+      expect(ios.effectiveActions.map((action) => action.id)).toEqual(["history"]);
+      expect(ios.effectiveMenuTitle).toBe("More actions");
+    }
+
+    const slideOver = planNitroNavigationBarTrailing({
+      os: "ios",
+      barWidth: 320,
+      leadingCount: 1,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      fontScale: 1,
+      actions,
+      menus: threadMenus(),
+      menusFirst: false,
+      androidMenuButtons: false,
+      moreActionsTitle: "More actions",
+    });
+    expect(slideOver.effectiveActions).toEqual([]);
+    expect(slideOver.effectiveMenuItems[0]?.id).toBe(`${OVERFLOW_ACTION_PREFIX}history`);
+
+    const android = planNitroNavigationBarTrailing({
+      os: "android",
+      barWidth: 360,
+      leadingCount: 1,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      fontScale: 1,
+      actions,
+      menus: threadMenus(),
+      menusFirst: false,
+      androidMenuButtons: false,
+      moreActionsTitle: "More actions",
+    });
+    expect(android.effectiveActions.map((action) => action.id)).toEqual(["history"]);
+  });
 });

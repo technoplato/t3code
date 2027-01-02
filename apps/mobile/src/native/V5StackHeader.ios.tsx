@@ -12,6 +12,7 @@ import {
   useAdaptiveWorkspaceLayout,
   useWorkspacePaneState,
 } from "../features/layout/adaptive-workspace-context";
+import { IOS_HEADER_SLOT_METRICS } from "@t3tools/client-runtime/header-layout";
 import {
   computePreferredTitleMenuWidth,
   resolveIosBarWidth,
@@ -360,9 +361,16 @@ export function V5StackHeader(props: {
   const leadingButtonCount =
     (props.canGoBack && options.headerBackVisible !== false ? 1 : 0) +
     leading.filter((item) => item.type !== "spacer").length;
-  const trailingButtonCount =
-    (searchButton ? 1 : 0) +
-    trailing.filter((item) => item.type !== "spacer" && item.id !== "dismiss-keyboard").length;
+  const trailingItems = trailing.filter(
+    (item): item is Extract<HeaderItem, { type: "item" }> =>
+      item.type === "item" && item.id !== "dismiss-keyboard",
+  );
+  const trailingButtonCount = (searchButton ? 1 : 0) + trailingItems.length;
+  const trailingSharesPill =
+    !searchButton &&
+    trailingItems.length >= 2 &&
+    !trailing.some((item) => item.type === "spacer") &&
+    trailingItems.every((item) => item.hidesSharedBackground !== true);
   const fixedSpacerWidth = [...leading, ...trailing].reduce(
     (width, item) => width + (item.type === "spacer" && item.sizing === "fixed" ? item.width : 0),
     0,
@@ -371,6 +379,9 @@ export function V5StackHeader(props: {
     barWidth: titleBarWidth,
     leadingCount: leadingButtonCount,
     trailingCount: trailingButtonCount,
+    ...(trailingSharesPill
+      ? { trailingSlotWidth: IOS_HEADER_SLOT_METRICS.pinnedTrailingSlotWidth }
+      : {}),
     fixedSpacerWidth,
   });
   const resolvedTitleMenu = options.unstable_headerTitleMenu ?? options.headerTitleMenu;

@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { isListedThreadLineage } from "@t3tools/contracts/orchestrationV2";
 import {
   THREAD_NAVIGATION_HISTORY_LIMIT,
   ThreadNavigationHistory,
@@ -24,16 +25,26 @@ function isSameThread(left: ScopedThreadRef, right: ScopedThreadRef): boolean {
   return left.environmentId === right.environmentId && left.threadId === right.threadId;
 }
 
-function isSubagentThreadId(threadId: string): boolean {
+export function isSubagentThreadId(threadId: string): boolean {
   return threadId.startsWith("thread:subagent:") || threadId.startsWith("thread:delegated-task:");
 }
 
-function isSubagentThreadShell(
+export function isExcludedFromThreadHistoryShell(
   shell: Pick<EnvironmentThreadShell, "id"> & {
-    readonly lineage?: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> | undefined;
+    readonly hidden?: boolean | undefined;
+    readonly lineage?:
+      | Pick<
+          EnvironmentThreadShell["lineage"],
+          "relationshipToParent" | "sideChat" | "workflowStep"
+        >
+      | undefined;
   },
 ): boolean {
-  return shell.lineage?.relationshipToParent === "subagent" || isSubagentThreadId(shell.id);
+  return (
+    shell.hidden === true ||
+    (shell.lineage !== undefined && !isListedThreadLineage(shell.lineage)) ||
+    isSubagentThreadId(shell.id)
+  );
 }
 
 /** Moves the thread to the top, most recent first. */
@@ -73,10 +84,12 @@ export function withoutThreadVisit(
  */
 export function mergeThreadNavigationHistories(
   histories: ReadonlyArray<ReadonlyArray<ThreadVisit>>,
+  options?: { readonly limit?: number | null },
 ): ReadonlyArray<ThreadVisit> {
   const byKey = new Map<string, ThreadVisit>();
   for (const list of histories) {
     for (const entry of list) {
+      if (isSubagentThreadId(entry.threadId)) continue;
       const key = threadKey(entry);
       const existing = byKey.get(key);
       if (existing === undefined || entry.visitedAt > existing.visitedAt) {
@@ -84,9 +97,9 @@ export function mergeThreadNavigationHistories(
       }
     }
   }
-  return [...byKey.values()]
-    .sort((left, right) => right.visitedAt - left.visitedAt)
-    .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);
+  const sorted = [...byKey.values()].sort((left, right) => right.visitedAt - left.visitedAt);
+  if (options?.limit === null) return sorted;
+  return sorted.slice(0, options?.limit ?? THREAD_NAVIGATION_HISTORY_LIMIT);
 }
 
 /**
@@ -100,16 +113,31 @@ export function shellOpensToThreadVisits(
       EnvironmentThreadShell,
       "environmentId" | "id" | "projectId" | "title" | "archivedAt" | "deletedAt" | "opens"
     > & {
+      readonly hidden?: boolean | undefined;
       readonly lineage?:
-        | Pick<EnvironmentThreadShell["lineage"], "relationshipToParent">
+        | Pick<
+            EnvironmentThreadShell["lineage"],
+            "relationshipToParent" | "sideChat" | "workflowStep"
+          >
         | undefined;
     }
   >,
+  options?: {
+    readonly hiddenThreadKeys?: ReadonlySet<string>;
+    readonly limit?: number | null;
+  },
 ): ReadonlyArray<ThreadVisit> {
   const visits: ThreadVisit[] = [];
   for (const shell of shells) {
     if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
-    if (isSubagentThreadShell(shell)) continue;
+    if (isExcludedFromThreadHistoryShell(shell)) continue;
+    if (
+      options?.hiddenThreadKeys?.has(
+        threadKey({ environmentId: shell.environmentId, threadId: shell.id }),
+      )
+    ) {
+      continue;
+    }
     const openedAt = shell.opens?.openedAt;
     if (typeof openedAt !== "number" || !Number.isFinite(openedAt) || openedAt <= 0) continue;
     visits.push({
@@ -120,9 +148,9 @@ export function shellOpensToThreadVisits(
       visitedAt: openedAt,
     });
   }
-  return visits
-    .sort((left, right) => right.visitedAt - left.visitedAt)
-    .slice(0, THREAD_NAVIGATION_HISTORY_LIMIT);
+  const sorted = visits.sort((left, right) => right.visitedAt - left.visitedAt);
+  if (options?.limit === null) return sorted;
+  return sorted.slice(0, options?.limit ?? THREAD_NAVIGATION_HISTORY_LIMIT);
 }
 
 export type ThreadHistorySortOrder = "visited" | "last_user_message" | "created_at";
@@ -138,7 +166,13 @@ export type ThreadHistoryRowShell = Pick<
       "opens" | "createdAt" | "latestUserAuthoredMessageAt" | "latestUserMessageAt"
     >
   > & {
-    readonly lineage?: Pick<EnvironmentThreadShell["lineage"], "relationshipToParent"> | undefined;
+    readonly hidden?: boolean | undefined;
+    readonly lineage?:
+      | Pick<
+          EnvironmentThreadShell["lineage"],
+          "relationshipToParent" | "sideChat" | "workflowStep"
+        >
+      | undefined;
   };
 
 export type ThreadHistoryRow<TShell extends ThreadHistoryRowShell = ThreadHistoryRowShell> =
@@ -198,7 +232,7 @@ export function resolveThreadHistoryRows<
       continue;
     }
     if (shell.deletedAt !== null || shell.archivedAt !== null) continue;
-    if (isSubagentThreadShell(shell)) continue;
+    if (isExcludedFromThreadHistoryShell(shell)) continue;
     rows.push({
       ...entry,
       projectId: shell.projectId,
@@ -217,7 +251,7 @@ export function resolveThreadHistoryRows<
         shell !== undefined &&
         shell.deletedAt === null &&
         shell.archivedAt === null &&
-        !isSubagentThreadShell(shell)
+        !isExcludedFromThreadHistoryShell(shell)
       ) {
         rows.push({
           environmentId: shell.environmentId,

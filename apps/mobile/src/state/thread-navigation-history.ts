@@ -3,6 +3,7 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
+  isSubagentThreadId,
   mergeThreadNavigationHistories,
   withoutThreadVisit,
   withThreadVisit,
@@ -101,6 +102,7 @@ export function recordMobileThreadVisit(
   visit: ThreadVisitDetails,
   options?: { readonly refreshTimestamp?: boolean },
 ): void {
+  if (isSubagentThreadId(visit.threadId)) return;
   const now = Date.now();
   const nextLocalHistory = withThreadVisit(
     readLocalMobileThreadNavigationHistory(),

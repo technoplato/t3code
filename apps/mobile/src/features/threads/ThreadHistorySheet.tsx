@@ -1,6 +1,5 @@
 import type { MenuAction } from "@react-native-menu/menu";
 import {
-  StackActions,
   useNavigation,
   useNavigationState,
   type StaticScreenProps,
@@ -11,6 +10,7 @@ import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
   countThreadHistoryFilterMatches,
   filterThreadHistoryItems,
+  isExcludedFromThreadHistoryShell,
   type ThreadHistoryFilterKey,
   type ThreadHistorySortOrder,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
@@ -49,6 +49,7 @@ import {
   startOpeningDetail,
   useSelectWorkspaceDetail,
 } from "../layout/workspace/useSelectWorkspaceDetail";
+import { resolveIosHistoryThreadAction } from "../layout/workspace/workspace-detail-selection";
 import { recordMobileThreadVisit } from "../../state/thread-navigation-history";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import {
@@ -1208,7 +1209,7 @@ export function ThreadHistorySheet({
     }
     const key = threadKey(ref);
     const selectedShell = shellsByKey.get(key);
-    if (selectedShell && selectedShell.lineage.relationshipToParent !== "subagent") {
+    if (selectedShell && !isExcludedFromThreadHistoryShell(selectedShell)) {
       recordMobileThreadVisit(
         {
           environmentId: selectedShell.environmentId,
@@ -1236,10 +1237,18 @@ export function ThreadHistorySheet({
       environmentId: String(ref.environmentId),
       threadId: String(ref.threadId),
     };
-    // Stack directly over the active thread on iOS so Back / swipe-back returns to the first chat.
+    // Stack directly over the active thread on iOS so Back / swipe-back returns to the previous
+    // chat, popping back to an existing instance instead of stacking duplicate copies.
     if (currentThread !== null && Platform.OS === "ios") {
       startOpeningDetail({ name: "Thread", params: targetParams });
-      navigation.dispatch(StackActions.replace("Thread", targetParams));
+      const action = resolveIosHistoryThreadAction(
+        navigation.getState(),
+        targetParams,
+        "replaceModal",
+      );
+      if (action !== null) {
+        navigation.dispatch(action);
+      }
       return;
     }
     selectDetail({

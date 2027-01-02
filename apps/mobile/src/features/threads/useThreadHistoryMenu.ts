@@ -1,11 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
-import { StackActions, useNavigation } from "@react-navigation/native";
+import { useNavigation } from "@react-navigation/native";
 import { Platform } from "react-native";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { resolveProjectDisplayTitle } from "@t3tools/client-runtime/state/project-grouping";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
+  isExcludedFromThreadHistoryShell,
   mergeThreadNavigationHistories,
   resolveThreadHistoryRows,
   shellOpensToThreadVisits,
@@ -35,6 +36,7 @@ import {
   startOpeningDetail,
   useSelectWorkspaceDetail,
 } from "../layout/workspace/useSelectWorkspaceDetail";
+import { resolveIosHistoryThreadAction } from "../layout/workspace/workspace-detail-selection";
 import {
   buildMobileThreadHistoryRows,
   buildThreadHistoryMenuItems,
@@ -91,14 +93,17 @@ function useThreadHistoryData(
     );
   }
 
-  const history = mergeThreadNavigationHistories([
-    localHistory,
-    ...Array.from(
-      serverConfigs.values(),
-      (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
-    ),
-    shellOpensToThreadVisits(shells),
-  ]);
+  const history = mergeThreadNavigationHistories(
+    [
+      localHistory,
+      ...Array.from(
+        serverConfigs.values(),
+        (config) => config.settings.threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
+      ),
+      shellOpensToThreadVisits(shells, { hiddenThreadKeys, limit: null }),
+    ],
+    { limit: null },
+  );
 
   const visibleRows = resolveThreadHistoryRows({
     history,
@@ -234,7 +239,7 @@ export function useThreadHistoryMenu(currentThread: ScopedThreadRef | null = nul
           (candidate) =>
             candidate.environmentId === ref.environmentId && candidate.id === ref.threadId,
         );
-        if (selectedShell && selectedShell.lineage.relationshipToParent !== "subagent") {
+        if (selectedShell && !isExcludedFromThreadHistoryShell(selectedShell)) {
           recordMobileThreadVisit(
             {
               environmentId: selectedShell.environmentId,
@@ -267,7 +272,10 @@ export function useThreadHistoryMenu(currentThread: ScopedThreadRef | null = nul
         };
         if (currentThread !== null && Platform.OS === "ios") {
           startOpeningDetail({ name: "Thread", params: targetParams });
-          navigation.dispatch(StackActions.push("Thread", targetParams));
+          const action = resolveIosHistoryThreadAction(navigation.getState(), targetParams, "push");
+          if (action !== null) {
+            navigation.dispatch(action);
+          }
           return;
         }
         selectDetail({

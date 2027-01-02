@@ -236,6 +236,7 @@ export function ThreadHeader(props: {
             icon: "desktopcomputer" as const,
             subtitle: serverConfig.environment.label,
             overflowOnly: true,
+            separateBackground: false,
             disabled: !canOperate,
             onPress: async () => {
               if (!props.cwd || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))

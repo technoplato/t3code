@@ -2,6 +2,7 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
+  isSubagentThreadId,
   mergeThreadNavigationHistories,
   resolveThreadHistoryRows,
   shellOpensToThreadVisits,
@@ -108,6 +109,7 @@ export function recordThreadVisit(
   visit: ThreadVisitDetails,
   options?: { readonly refreshTimestamp?: boolean },
 ): void {
+  if (isSubagentThreadId(visit.threadId)) return;
   let updatedHistory: ReadonlyArray<ThreadVisit> | null = null;
   const now = Date.now();
   writeLocalStorageValue(

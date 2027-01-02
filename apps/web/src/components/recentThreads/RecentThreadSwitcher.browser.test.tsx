@@ -34,7 +34,12 @@ import { environmentThreadShells } from "~/state/threads";
 import { act, fakeTimers, render } from "../../../test/render";
 import { sidebarProviderEntriesAtom } from "../Sidebar";
 import { RecentThreadSwitcher } from "./RecentThreadSwitcher";
-import { readThreadVisits } from "./recentThreadVisitsStore";
+import { readThreadVisits, resetThreadVisitsForTests } from "./recentThreadVisitsStore";
+import {
+  THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
+  ThreadNavigationHistory,
+} from "../../threadNavigationHistory";
+import { removeLocalStorageItem, setLocalStorageItem } from "../../hooks/useLocalStorage";
 
 const ENVIRONMENT_ID = EnvironmentId.make("environment-render");
 const PROJECT_ID = ProjectId.make("project-render");
@@ -63,7 +68,13 @@ const PROJECT = scopeProject(ENVIRONMENT_ID, {
   updatedAt: "2026-03-17T19:12:28.000Z",
 });
 
-function threadShell(name: string) {
+function threadShell(
+  name: string,
+  overrides?: {
+    readonly relationshipToParent?: "fork" | "subagent" | null;
+    readonly sideChat?: boolean;
+  },
+) {
   const id = ThreadId.make(name);
   return scopeThreadShell(ENVIRONMENT_ID, {
     id,
@@ -76,7 +87,13 @@ function threadShell(name: string) {
     branch: "main",
     worktreePath: null,
     activeProviderThreadId: null,
-    lineage: { rootThreadId: id, parentThreadId: null, relationshipToParent: null },
+    lineage: {
+      rootThreadId: id,
+      parentThreadId:
+        overrides?.relationshipToParent === "subagent" ? ThreadId.make("thread-a") : null,
+      relationshipToParent: overrides?.relationshipToParent ?? null,
+      ...(overrides?.sideChat === true ? { sideChat: true } : {}),
+    },
     forkedFrom: null,
     createdBy: "user",
     creationSource: "web",
@@ -102,7 +119,9 @@ function threadShell(name: string) {
 const threadA = threadShell("thread-a");
 const threadB = threadShell("thread-b");
 const threadC = threadShell("thread-c");
-const ALL_THREADS = [threadA, threadB, threadC] as const;
+const threadUnvisited = threadShell("thread-unvisited");
+const threadSubagent = threadShell("thread-subagent", { relationshipToParent: "subagent" });
+const ALL_THREADS = [threadA, threadB, threadC, threadUnvisited, threadSubagent] as const;
 
 const pathOf = (thread: { readonly id: string }) => `/${ENVIRONMENT_ID}/${thread.id}`;
 const threadKeyOf = (thread: { readonly id: ThreadId }) =>
@@ -176,7 +195,7 @@ function createTestRouter(onStash: () => void) {
   });
 }
 
-function createTestRegistry() {
+function createTestRegistry(threads: ReadonlyArray<ReturnType<typeof threadShell>> = ALL_THREADS) {
   const atoms: Array<Atom.Atom<unknown>> = [];
   const seed = <A,>(atom: Atom.Atom<A>, value: A) => {
     atoms.push(atom);
@@ -185,9 +204,9 @@ function createTestRegistry() {
   const registry = AtomRegistry.make({
     initialValues: [
       seed(primaryServerKeybindingsAtom, TEST_KEYBINDINGS),
-      seed(environmentThreadShells.visibleThreadShellsAtom, ALL_THREADS),
-      seed(environmentThreadShells.liveNavigationThreadShellsAtom, ALL_THREADS),
-      ...ALL_THREADS.map((thread) =>
+      seed(environmentThreadShells.visibleThreadShellsAtom, threads),
+      seed(environmentThreadShells.liveNavigationThreadShellsAtom, threads),
+      ...threads.map((thread) =>
         seed(
           environmentThreadShells.quietThreadShellAtom(
             scopeThreadRef(thread.environmentId, thread.id),
@@ -212,6 +231,8 @@ function createTestRegistry() {
 
 /** Visits A, B and C in turn, then focuses C's composer. */
 async function renderAfterVisitingThreeThreads() {
+  resetThreadVisitsForTests();
+  removeLocalStorageItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY);
   const onStash = vi.fn();
   const registry = createTestRegistry();
   const router = createTestRouter(onStash);
@@ -401,4 +422,100 @@ it("taps back to an unsent draft with text", async () => {
   act(() => drafts.setPrompt(draftId, ""));
   await userEvent.keyboard("{Control>}{Tab}{/Control}");
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(pathOf(threadC)));
+});
+
+it("prioritizes window visits, excludes unloaded/subagent, and purges stale entries", async () => {
+  resetThreadVisitsForTests();
+  removeLocalStorageItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY);
+  // Seed a synced visit from another device (threadB, far in the future to simulate clock skew),
+  // an unloaded thread from an unpaired environment, and a stale subagent entry.
+  setLocalStorageItem(
+    THREAD_NAVIGATION_HISTORY_STORAGE_KEY,
+    [
+      {
+        environmentId: ENVIRONMENT_ID,
+        threadId: threadB.id,
+        projectId: PROJECT_ID,
+        title: threadB.title,
+        visitedAt: Date.parse("2099-01-01T00:01:00.000Z"),
+      },
+      {
+        environmentId: EnvironmentId.make("environment-offline"),
+        threadId: ThreadId.make("thread-unloaded"),
+        projectId: PROJECT_ID,
+        title: "Offline thread",
+        visitedAt: Date.parse("2099-01-01T00:03:00.000Z"),
+      },
+      {
+        environmentId: ENVIRONMENT_ID,
+        threadId: threadSubagent.id,
+        projectId: PROJECT_ID,
+        title: threadSubagent.title,
+        visitedAt: Date.parse("2099-01-01T00:02:00.000Z"),
+      },
+    ],
+    ThreadNavigationHistory,
+  );
+
+  const onStash = vi.fn();
+  const registry = createTestRegistry();
+  const router = createTestRouter(onStash);
+  await router.load();
+  await using _cleanup = {
+    async [Symbol.asyncDispose]() {
+      removeLocalStorageItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY);
+      resetThreadVisitsForTests();
+      registry.dispose();
+    },
+  };
+  await using _screen = await render(
+    <RegistryContext value={registry}>
+      <RouterProvider router={router} />
+    </RegistryContext>,
+    {
+      // Test provides its own router with thread and /settings redirect routes.
+      router: false,
+    },
+  );
+  await expect.element(page.getByText(`Answer 0 for ${threadA.id}.`)).toBeVisible();
+
+  // Visit threadC in this window, then a subagent (must not enter history), then return to threadA.
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: threadC.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${threadC.id}.`)).toBeVisible();
+
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: threadSubagent.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${threadSubagent.id}.`)).toBeVisible();
+
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: threadA.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${threadA.id}.`)).toBeVisible();
+
+  // Window visits (threadA, threadC) come before cross-device synced threadB even though threadB
+  // has a newer timestamp; unvisited, unloaded, and subagent entries are excluded.
+  await userEvent.keyboard("{Control>}{Tab}{Tab}");
+  await expect.element(recentThreads()).toBeVisible();
+  const options = recentThreads().getByRole("option");
+  await expect.element(options).toHaveLength(3);
+  await expect.element(options.nth(0)).toHaveAccessibleName(/Thread thread-a/);
+  await expect.element(options.nth(1)).toHaveAccessibleName(/Thread thread-c/);
+  await expect.element(options.nth(2)).toHaveAccessibleName(/Thread thread-b/);
+  await userEvent.keyboard("{Escape}{/Control}");
+
+  // The stale subagent visit was purged from localStorage when its excluded shell was observed.
+  const storedRaw = window.localStorage.getItem(THREAD_NAVIGATION_HISTORY_STORAGE_KEY) ?? "";
+  expect(storedRaw).not.toContain(threadSubagent.id);
 });

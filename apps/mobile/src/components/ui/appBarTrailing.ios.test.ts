@@ -87,6 +87,53 @@ describe("resolveIosAppBarTrailing", () => {
     },
   );
 
+  it.each([390, 402, 440])(
+    "keeps pinned History directly visible even with 2 leading buttons (threadBelow / split) on %ipt bar",
+    (barWidth) => {
+      const { actions, menus } = threadBarInputs();
+      const result = resolveIosAppBarTrailing({
+        actions,
+        menus,
+        barWidth,
+        leadingCount: 2,
+        reservedTrailingCount: 0,
+        hasTitle: true,
+        forceOverflowAll: false,
+        moreActionsTitle: "More actions",
+        resolveIcon,
+      });
+
+      expect(result.visibleActions.map((item) => item.identifier)).toEqual(["thread-history"]);
+      expect(result.visibleMenus.map((menu) => menu.identifier)).toEqual(["app-bar-more-actions"]);
+      expect(result.visibleMenus[0]?.items.map((item) => item.id)).toEqual([
+        "thread-artifacts",
+        "thread-files",
+        "thread-git",
+        "thread-terminal",
+      ]);
+    },
+  );
+
+  it("falls back to 56pt trailing slots when any item does not share the glass pill", () => {
+    const { actions, menus } = threadBarInputs();
+    const separatedActions = actions.map((item, idx) =>
+      idx === 1 ? { ...item, separateBackground: true } : item,
+    );
+    const result = resolveIosAppBarTrailing({
+      actions: separatedActions,
+      menus,
+      barWidth: 390,
+      leadingCount: 2,
+      reservedTrailingCount: 0,
+      hasTitle: true,
+      forceOverflowAll: false,
+      moreActionsTitle: "More actions",
+      resolveIcon,
+    });
+    expect(result.visibleActions).toEqual([]);
+    expect(result.visibleMenus.map((menu) => menu.identifier)).toEqual(["app-bar-more-actions"]);
+  });
+
   it("unpacks extra controls progressively as horizontal room grows and drops overflow once all fit", () => {
     const { actions, menus } = threadBarInputs();
 
@@ -322,5 +369,15 @@ describe("resolveIosBarWidth and computePreferredTitleMenuWidth", () => {
         trailingCount: 2,
       }),
     ).toBe(186);
+
+    // 390pt iPhone with 2 leading buttons (threadBelow) + 2 shared-pill trailing buttons (44pt each)
+    expect(
+      computePreferredTitleMenuWidth({
+        barWidth: 390,
+        leadingCount: 2,
+        trailingCount: 2,
+        trailingSlotWidth: 44,
+      }),
+    ).toBe(150);
   });
 });

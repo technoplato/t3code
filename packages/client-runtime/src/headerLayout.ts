@@ -102,6 +102,8 @@ export const IOS_HEADER_SLOT_METRICS = {
   chromeOverheadWidth: 56,
   leadingSlotWidth: 48,
   trailingSlotWidth: 56,
+  /** Width per button inside a shared iOS Liquid Glass pill (no inter-pill gap). */
+  pinnedTrailingSlotWidth: 44,
   minTitleWidth: 176,
   minPinnedTitleWidth: 148,
   titleMenuMinWidth: 140,
@@ -135,6 +137,11 @@ export interface ResolveHeaderTrailingSlotsInput {
   readonly minPinnedTitleWidth?: number | undefined;
   /** Width of one trailing button slot. */
   readonly trailingSlotWidth: number;
+  /**
+   * Width of one slot when evaluating whether pinned high-priority actions fit beside the overflow
+   * button (e.g. 44pt inside a shared iOS Liquid Glass pill). Defaults to `trailingSlotWidth`.
+   */
+  readonly pinnedTrailingSlotWidth?: number | undefined;
   /** Fixed trailing controls rendered outside overflow (e.g. confirm, close inspector, search/filter). */
   readonly reservedTrailingCount: number;
   /** Whether the bar displays a title (when false, title width is not reserved). */
@@ -214,14 +221,18 @@ export function resolveHeaderTrailingSlots(
   const basePinnedFloor = input.minPinnedTitleWidth ?? Math.round(input.minTitleWidth * 0.84);
   const scaledMinPinnedTitleWidth = input.hasTitle ? basePinnedFloor * clampedFontScale : 0;
   const slotWidth = Math.max(1, input.trailingSlotWidth);
+  const pinnedSlotWidth = Math.max(1, input.pinnedTrailingSlotWidth ?? slotWidth);
   const nonTrailingOverhead = input.chromeOverheadWidth + Math.max(0, input.leadingWidth);
 
-  const slotsAtMinTitle =
-    Math.floor((input.barWidth - nonTrailingOverhead - scaledMinTitleWidth) / slotWidth) -
-    reservedTrailingCount;
-  const slotsAtPinnedFloor =
-    Math.floor((input.barWidth - nonTrailingOverhead - scaledMinPinnedTitleWidth) / slotWidth) -
-    reservedTrailingCount;
+  const reservedTrailingWidth = reservedTrailingCount * slotWidth;
+  const slotsAtMinTitle = Math.floor(
+    (input.barWidth - nonTrailingOverhead - reservedTrailingWidth - scaledMinTitleWidth) /
+      slotWidth,
+  );
+  const slotsAtPinnedFloor = Math.floor(
+    (input.barWidth - nonTrailingOverhead - reservedTrailingWidth - scaledMinPinnedTitleWidth) /
+      pinnedSlotWidth,
+  );
 
   // Never wrap a single non-explicit item inside an ellipsis menu (saves zero slots).
   if (explicitOverflowCount === 0 && totalCandidates <= 1) {
@@ -315,6 +326,7 @@ export interface PartitionHeaderTrailingItemsInput<
   readonly minTitleWidth: number;
   readonly minPinnedTitleWidth?: number | undefined;
   readonly trailingSlotWidth: number;
+  readonly pinnedTrailingSlotWidth?: number | undefined;
   readonly reservedTrailingCount: number;
   readonly hasTitle: boolean;
   readonly forceOverflowAll: boolean;
@@ -356,6 +368,9 @@ export function partitionHeaderTrailingItems<
       ? {}
       : { minPinnedTitleWidth: input.minPinnedTitleWidth }),
     trailingSlotWidth: input.trailingSlotWidth,
+    ...(input.pinnedTrailingSlotWidth === undefined
+      ? {}
+      : { pinnedTrailingSlotWidth: input.pinnedTrailingSlotWidth }),
     reservedTrailingCount: input.reservedTrailingCount,
     hasTitle: input.hasTitle,
     pinnedCount: pinnedActions.length,
