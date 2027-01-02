@@ -10,10 +10,12 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   CLIENT_VIEW_GESTURE_REPORT_INTERVAL_MS,
   CLIENT_VIEW_REPORT_DELAY_MS,
+  type ClientViewChange,
   type ClientViewContent,
   clientActivityIdentity,
   clientViewConnection,
   clientViewSelection,
+  createClientViewController,
   makeClientViewTracker,
   visibleViewItems,
 } from "./clientView.ts";
@@ -264,5 +266,75 @@ describe("makeClientViewTracker", () => {
     h.tracker.recordGesture();
     h.advance(CLIENT_VIEW_GESTURE_REPORT_INTERVAL_MS);
     expect(h.changes()).toBe(changes + 1);
+  });
+
+  it("tracks visible alongside focused, flushes refresh synchronously, and flags immediate transitions", () => {
+    let nowMs = 5_000;
+    let pending: { readonly dueAtMs: number; readonly run: () => void } | null = null;
+    let focused = true;
+    let visible = true;
+    const events: Array<ClientViewChange> = [];
+    const controller = createClientViewController({ windowId: () => "win-shared" });
+    const removeListener = controller.onChange((change) => events.push(change));
+    const detach = controller.attach({
+      nowMs: () => nowMs,
+      setTimer: (run, delayMs) => {
+        const timer = { dueAtMs: nowMs + delayMs, run };
+        pending = timer;
+        return () => {
+          if (pending === timer) pending = null;
+        };
+      },
+      readFocused: () => focused,
+      readVisible: () => visible,
+    });
+    const advance = (ms: number) => {
+      const end = nowMs + ms;
+      while (pending !== null && pending.dueAtMs <= end) {
+        const next = pending;
+        pending = null;
+        nowMs = next.dueAtMs;
+        next.run();
+      }
+      nowMs = end;
+    };
+
+    const stopViewing = controller.viewThread({ environmentId: OWNER, threadId: THREAD }, () => ({
+      items: [{ id: "message-1", from: 0, to: 1 }],
+    }));
+    advance(0);
+    expect(events).toEqual([{ immediate: true }]);
+    expect(controller.viewFor(OWNER)).toMatchObject({
+      windowId: "win-shared",
+      focused: true,
+      visible: true,
+      threadId: THREAD,
+    });
+
+    // Blur while still visible (Mac split-screen or iOS inactive) flushes synchronously and immediately.
+    focused = false;
+    controller.refresh();
+    expect(controller.viewFor(OWNER)).toMatchObject({ focused: false, visible: true });
+    expect(events.at(-1)).toEqual({ immediate: true });
+
+    // Hiding the window/app while already unfocused flips visible=false synchronously and immediately.
+    visible = false;
+    controller.refresh();
+    expect(controller.viewFor(OWNER)).toMatchObject({ focused: false, visible: false });
+    expect(events.at(-1)).toEqual({ immediate: true });
+
+    // Scroll/gesture updates alone are NOT immediate.
+    advance(1_000);
+    controller.recordGesture();
+    advance(CLIENT_VIEW_GESTURE_REPORT_INTERVAL_MS);
+    expect(events.at(-1)).toEqual({ immediate: false });
+
+    stopViewing();
+    advance(0);
+    expect(controller.viewFor(OWNER)).toBeUndefined();
+    expect(events.at(-1)).toEqual({ immediate: true });
+
+    detach();
+    removeListener();
   });
 });

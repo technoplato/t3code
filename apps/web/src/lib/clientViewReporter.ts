@@ -1,4 +1,5 @@
 import {
+  type ClientViewChange,
   type ClientViewContent,
   clientViewSelection,
   type ClientViewTarget,
@@ -10,6 +11,7 @@ import {
 import type { ClientView } from "@t3tools/contracts/background";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
+import { isWindowInView, subscribeWindowInView } from "./documentActivity";
 import { randomUUID } from "./utils";
 
 const WINDOW_ID_STORAGE_KEY = "t3.clientView.windowId";
@@ -93,20 +95,28 @@ export function clientViewFor(environmentId: EnvironmentId): ClientView | undefi
 /** Watches this window's input and scrolling; `onChange` runs when `clientViewFor` has news. */
 export function observeClientView(options: {
   readonly nowMs: () => number;
-  readonly onChange: () => void;
+  readonly onChange: (change: ClientViewChange) => void;
 }): () => void {
+  const readVisible = () => {
+    const doc = window.document ?? document;
+    if (doc.visibilityState === undefined) return true;
+    return window.document ? isWindowInView(window) : doc.visibilityState === "visible";
+  };
   const tracker = makeClientViewTracker({
     windowId: getWindowId,
     nowMs: options.nowMs,
     setTimer: (run, delayMs) => {
-      const timer = window.setTimeout(run, delayMs);
-      return () => window.clearTimeout(timer);
+      const setTimer = window.setTimeout ?? globalThis.setTimeout;
+      const clearTimer = window.clearTimeout ?? globalThis.clearTimeout;
+      const timer = setTimer(run, delayMs);
+      return () => clearTimer(timer);
     },
     readContent: () => {
       const scrollNode = viewed?.getScrollNode();
       return scrollNode ? readTimelineView(scrollNode) : { items: [] };
     },
     readFocused: () => document.hasFocus(),
+    readVisible,
     onChange: options.onChange,
   });
   active = tracker;
@@ -129,6 +139,12 @@ export function observeClientView(options: {
   const onScroll = (event: Event) => {
     if (viewed?.getScrollNode()?.contains(event.target as Node | null)) tracker.touch();
   };
+  const stopWatchingWindowVisibility = window.document
+    ? subscribeWindowInView(tracker.refresh, window)
+    : (() => {
+        document.addEventListener("visibilitychange", tracker.refresh);
+        return () => document.removeEventListener("visibilitychange", tracker.refresh);
+      })();
   window.addEventListener("pointerdown", onPointer, passive);
   window.addEventListener("wheel", onPointer, passive);
   window.addEventListener("touchstart", onPointer, passive);
@@ -136,7 +152,6 @@ export function observeClientView(options: {
   window.addEventListener("resize", tracker.touch);
   window.addEventListener("focus", tracker.refresh);
   window.addEventListener("blur", tracker.refresh);
-  document.addEventListener("visibilitychange", tracker.refresh);
   document.addEventListener("selectionchange", onSelectionChange);
   document.addEventListener("scroll", onScroll, captured);
 
@@ -148,7 +163,7 @@ export function observeClientView(options: {
     window.removeEventListener("resize", tracker.touch);
     window.removeEventListener("focus", tracker.refresh);
     window.removeEventListener("blur", tracker.refresh);
-    document.removeEventListener("visibilitychange", tracker.refresh);
+    stopWatchingWindowVisibility();
     document.removeEventListener("selectionchange", onSelectionChange);
     document.removeEventListener("scroll", onScroll, captured);
     tracker.dispose();

@@ -4,6 +4,7 @@ import type {
   ClientActivityReportInput,
   ClientActivityVoiceInput,
 } from "@t3tools/contracts/background";
+import type { ClientViewActivityController, ClientViewOverlays } from "../clientView.ts";
 import type { ConnectionTarget } from "../connection/model.ts";
 import { setBackgroundUse } from "../connection/backgroundUse.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
@@ -11,6 +12,7 @@ import type { VoiceInputPhase } from "../voice-input/controller.ts";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -82,6 +84,7 @@ function reportFingerprint(report: ClientActivityReportInput): string {
     report.recentlyInteracted,
     report.appState,
     report.scopes,
+    report.view ?? null,
     report.voiceInput ?? null,
   ]);
 }
@@ -221,7 +224,14 @@ export function makeBackgroundActivity<R>(options: {
   readonly appState: AppStateSource;
   readonly identity?: (target: ConnectionTarget | undefined) => ClientActivityIdentity;
   readonly voiceInput?: VoiceInputActivitySource;
+  readonly clientView?: ClientViewActivityController;
+  readonly clientViewWindowId?: string | (() => string);
+  readonly clientViewOverlays?: ClientViewOverlays;
+  readonly reportIntervalMs?: number;
+  readonly leaseTtlMs?: number;
 }) {
+  const reportIntervalMs = options.reportIntervalMs ?? REPORT_INTERVAL_MS;
+  const leaseTtlMs = options.leaseTtlMs ?? LEASE_TTL_MS;
   interface RetainedScope {
     readonly environmentId: EnvironmentId;
     readonly scope: BackgroundScope;
@@ -297,8 +307,11 @@ export function makeBackgroundActivity<R>(options: {
   const layerReporter = Layer.effectDiscard(
     Effect.gen(function* () {
       const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+      const clock = yield* Clock.Clock;
       const layerScope = yield* Effect.scope;
+      const runSyncInScope = Effect.runSyncWith(yield* Effect.context<never>());
       const getClientId = yield* Effect.cached(options.clientId);
+      yield* getClientId;
       const reportRequests = yield* Queue.sliding<void>(1);
       const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
       // Android pauses JS timers in the background, so a debounced report would wait for the
@@ -557,7 +570,9 @@ export function makeBackgroundActivity<R>(options: {
             const attemptLifecycleVersion = lifecycleVersion;
             const attemptReassertEpoch = reassertEpochByEnvironment.get(environmentId) ?? 0;
             const currentAppState = appState;
+            const active = currentAppState === "active";
             const foreground = isForeground(currentAppState);
+            const view = options.clientView?.viewFor(environmentId);
             const voiceInput = readActiveVoiceInput();
             const voiceActive = voiceInput !== undefined;
             if (attemptIsRetry && !foreground && !voiceActive) {
@@ -571,13 +586,14 @@ export function makeBackgroundActivity<R>(options: {
               clientId,
               clientKind: options.clientKind,
               visible: foreground,
-              focused: foreground,
+              focused: active,
               recentlyInteracted: foreground,
               appState: normalizeAppState(currentAppState),
               scopes: [...BASELINE_SCOPES, ...retainedScopes(environmentId)],
-              ttlMs: LEASE_TTL_MS,
+              ttlMs: leaseTtlMs,
               observedAt: DateTime.makeUnsafe(observedAtMs),
               ...(identity === undefined ? {} : { identity }),
+              ...(view === undefined ? {} : { view }),
               ...(voiceInput === undefined ? {} : { voiceInput }),
             };
             const fingerprint = reportFingerprint(payload);
@@ -713,15 +729,66 @@ export function makeBackgroundActivity<R>(options: {
       yield* Effect.acquireRelease(
         Effect.sync(() => {
           const removeScopeListener = onRetainedScopesChange(scheduleCurrentStateReport);
-          const removeAppStateListener = options.appState.onChange((nextState) => {
-            const changed = isForeground(appState) !== isForeground(nextState);
-            appState = nextState;
-            if (!changed) return;
-            lifecycleVersion += 1;
-            if (!isForeground(nextState) && !isVoiceInputActive()) {
-              cancelAllPendingRetries();
+          const removeViewListener = options.clientView?.onChange((change) => {
+            if (change.immediate) {
+              requestImmediateReport();
+            } else {
+              scheduleCurrentStateReport();
             }
-            scheduleCurrentStateReport();
+          });
+          const detachClientView = options.clientView?.attach({
+            ...(options.clientViewWindowId === undefined
+              ? {}
+              : { windowId: options.clientViewWindowId }),
+            nowMs: () => clock.currentTimeMillisUnsafe(),
+            setTimer: (run, delayMs) => {
+              let cancelled = false;
+              const wait = Effect.sleep(Duration.millis(Math.max(1, delayMs)));
+              const timerFiber = runSyncInScope(
+                wait.pipe(
+                  Effect.andThen(
+                    Effect.sync(() => {
+                      if (!cancelled) run();
+                    }),
+                  ),
+                  Effect.ignoreCause,
+                  Effect.forkIn(layerScope, { startImmediately: true }),
+                ),
+              );
+              return () => {
+                cancelled = true;
+                timerFiber.interruptUnsafe();
+              };
+            },
+            readFocused: () => appState === "active",
+            readVisible: () => isForeground(appState),
+            ...(options.clientViewOverlays === undefined
+              ? {}
+              : { overlays: options.clientViewOverlays }),
+          });
+          const removeAppStateListener = options.appState.onChange((nextState) => {
+            const previousNormalized = normalizeAppState(appState);
+            const nextNormalized = normalizeAppState(nextState);
+            if (previousNormalized === nextNormalized) return;
+            const foregroundChanged =
+              isForeground(previousNormalized) !== isForeground(nextNormalized);
+            appState = nextNormalized;
+            if (foregroundChanged) {
+              lifecycleVersion += 1;
+              if (!isForeground(nextNormalized) && !isVoiceInputActive()) {
+                cancelAllPendingRetries();
+              }
+            }
+            options.clientView?.refresh();
+            if (
+              nextNormalized === "background" ||
+              nextNormalized === "inactive" ||
+              nextNormalized === "active"
+            ) {
+              requestImmediateReport();
+            } else {
+              scheduleCurrentStateReport();
+            }
           });
           const removeVoiceListener = options.voiceInput?.onChange(() => {
             const nextFingerprint = voiceInputActivityFingerprint(options.voiceInput?.current());
@@ -740,6 +807,8 @@ export function makeBackgroundActivity<R>(options: {
               setBackgroundUse("voice-input", []);
             }
             removeScopeListener();
+            detachClientView?.();
+            removeViewListener?.();
             removeAppStateListener();
             removeVoiceListener?.();
           };
@@ -768,7 +837,7 @@ export function makeBackgroundActivity<R>(options: {
       );
       yield* Effect.sync(() => {
         if (isForeground(appState)) requestReport();
-      }).pipe(Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)), Effect.forkScoped);
+      }).pipe(Effect.repeat(Schedule.spaced(`${reportIntervalMs} millis`)), Effect.forkScoped);
       if (options.voiceInput !== undefined) {
         yield* Effect.sync(() => {
           if (isVoiceInputActive()) requestImmediateReport();

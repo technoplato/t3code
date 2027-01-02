@@ -88,7 +88,9 @@ import { THREAD_SCROLL_SYNC_DEBOUNCE_MS } from "@t3tools/client-runtime/state/th
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isExcludedFromThreadHistoryShell } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CLIENT_VIEW_MAX_ITEMS, type ClientViewItem } from "@t3tools/contracts/background";
 import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
+import type { ClientViewOverlays } from "@t3tools/client-runtime/client-view";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
 import { isProviderNativeSubagentThread } from "@t3tools/contracts/orchestrationV2";
@@ -123,8 +125,15 @@ import {
   View,
 } from "nitro-ui-renderer";
 
+import {
+  recordNitroClientViewGesture,
+  touchNitroClientView,
+  viewNitroThread,
+} from "../../connection/backgroundActivity.ts";
 import { type MessageResolver, m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
 import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
+import { activeNavigationRouteAtom } from "../../navigation/rootNavigation.ts";
+import { isPresentedRoute } from "../../navigation/routePresentations.ts";
 import { reviewPrompt } from "../appStore/reviewPrompt.ts";
 import {
   SplitInspector,
@@ -725,6 +734,39 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
     void visitThread(threadRef);
   }, [shellReadyForVisit, threadRef]);
 
+  useEffect(() => {
+    if (inspectorPreview !== undefined || !focused) return;
+    const overlays: ClientViewOverlays = {
+      covered: () => {
+        const name = appAtomRegistry.get(activeNavigationRouteAtom).name;
+        return name !== null && isPresentedRoute(name);
+      },
+      onChange: (listener) =>
+        appAtomRegistry.subscribe(activeNavigationRouteAtom, () => listener()),
+    };
+    return viewNitroThread(
+      threadRef,
+      () => {
+        const rows = timelineBridgeRef.current?.readRows() ?? [];
+        const current = scrollStateRef.current;
+        const start = Math.trunc(current.visibleStartIndex);
+        const end = Math.trunc(current.visibleEndIndex);
+        if (start < 0 || end < start) return { items: [] };
+        const seen = new Set<string>();
+        const items: Array<ClientViewItem> = [];
+        for (let idx = start; idx <= end; idx += 1) {
+          const id = rows[idx]?.itemId;
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          items.push({ id, from: 0, to: 1 });
+          if (items.length === CLIENT_VIEW_MAX_ITEMS) break;
+        }
+        return { items };
+      },
+      overlays,
+    );
+  }, [focused, inspectorPreview, threadRef]);
+
   const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const isHiddenThread =
     shell !== null &&
@@ -981,9 +1023,14 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           }),
         );
         scheduleNitroScrollSave();
+        if (inspectorPreview === undefined && focused) {
+          recordNitroClientViewGesture();
+        }
+      } else if (inspectorPreview === undefined && focused) {
+        touchNitroClientView();
       }
     },
-    [scheduleNitroScrollSave],
+    [focused, inspectorPreview, scheduleNitroScrollSave],
   );
 
   const handleScrollToEnd = useCallback(() => {

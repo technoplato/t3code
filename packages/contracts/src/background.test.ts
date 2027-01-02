@@ -6,9 +6,17 @@ import {
   CLIENT_VIEW_MAX_ITEMS,
   CLIENT_VIEW_MAX_SELECTION_LENGTH,
   ClientActivityReportInput,
+  FOCUSED_THREAD_SCHEMA_VERSION,
+  FOCUSED_THREAD_STALE_AFTER_SECONDS,
+  FocusedThreadSnapshot,
 } from "./background.ts";
 
 const decodeReport = Schema.decodeUnknownSync(ClientActivityReportInput);
+const decodeFocusedSnapshot = Schema.decodeUnknownSync(FocusedThreadSnapshot);
+const encodeFocusedSnapshotJson = Schema.encodeSync(Schema.fromJsonString(FocusedThreadSnapshot));
+const decodeFocusedSnapshotJson = Schema.decodeUnknownSync(
+  Schema.fromJsonString(FocusedThreadSnapshot),
+);
 
 // The report as servers built before the view, and before the identity, decode it.
 const { identity: _identity, ...viewOnlyFields } = ClientActivityReportInput.fields;
@@ -90,5 +98,86 @@ describe("ClientActivityReportInput", () => {
     ).toThrow();
     expect(() => decodeView({ windowId: " " })).toThrow();
     expect(() => decodeView({ seq: -1 })).toThrow();
+    expect(decodeView({ visible: false }).view?.visible).toBe(false);
+  });
+});
+
+describe("FocusedThreadSnapshot", () => {
+  it("round-trips both active (with parentCaptain and recentFocused) and empty v1 snapshots", () => {
+    const entry = {
+      windowId: "window-1",
+      focusedThreadId: "thread-worker",
+      threadUri: "t3-thread://v2/env-1/thread-worker",
+      projectId: "project-1",
+      projectTitle: "t3code",
+      title: "worker task",
+      captain: false,
+      captainKind: null,
+      parentCaptainThreadId: "thread-captain",
+      parentCaptainTitle: "captain t3",
+      parentCaptainKind: "chief" as const,
+      surface: "desktop" as const,
+      appActive: false,
+      visible: true,
+      lastActiveAt: "2027-01-02T05:22:31.000Z",
+      leaseExpiresAt: "2027-01-02T05:24:39.000Z",
+      device: {
+        clientId: "client-1",
+        deviceName: "M5 Mac mini",
+        formFactor: "desktop",
+        os: "macOS",
+      },
+    };
+    const active = decodeFocusedSnapshot({
+      schemaVersion: FOCUSED_THREAD_SCHEMA_VERSION,
+      updatedAt: "2027-01-02T05:22:39.047Z",
+      staleAfterSeconds: FOCUSED_THREAD_STALE_AFTER_SECONDS,
+      serverPid: 4242,
+      environmentId: "env-1",
+      focusedThreadId: entry.focusedThreadId,
+      threadUri: entry.threadUri,
+      projectId: entry.projectId,
+      projectTitle: entry.projectTitle,
+      title: entry.title,
+      captain: entry.captain,
+      captainKind: entry.captainKind,
+      parentCaptainThreadId: entry.parentCaptainThreadId,
+      parentCaptainTitle: entry.parentCaptainTitle,
+      parentCaptainKind: entry.parentCaptainKind,
+      surface: entry.surface,
+      appActive: entry.appActive,
+      visible: entry.visible,
+      lastActiveAt: entry.lastActiveAt,
+      leaseExpiresAt: entry.leaseExpiresAt,
+      device: entry.device,
+      recentFocused: [entry],
+    });
+    expect(decodeFocusedSnapshotJson(encodeFocusedSnapshotJson(active))).toEqual(active);
+
+    const empty = decodeFocusedSnapshot({
+      schemaVersion: FOCUSED_THREAD_SCHEMA_VERSION,
+      updatedAt: "2027-01-02T05:22:39.047Z",
+      staleAfterSeconds: FOCUSED_THREAD_STALE_AFTER_SECONDS,
+      serverPid: 4242,
+      environmentId: "env-1",
+      focusedThreadId: null,
+      threadUri: null,
+      projectId: null,
+      projectTitle: null,
+      title: null,
+      captain: false,
+      captainKind: null,
+      parentCaptainThreadId: null,
+      parentCaptainTitle: null,
+      parentCaptainKind: null,
+      surface: null,
+      appActive: false,
+      visible: false,
+      lastActiveAt: null,
+      leaseExpiresAt: null,
+      device: null,
+      recentFocused: [],
+    });
+    expect(decodeFocusedSnapshotJson(encodeFocusedSnapshotJson(empty))).toEqual(empty);
   });
 });

@@ -1,4 +1,8 @@
-import { clientActivityIdentity, clientViewConnection } from "@t3tools/client-runtime/client-view";
+import {
+  clientActivityIdentity,
+  clientViewConnection,
+  createClientViewController,
+} from "@t3tools/client-runtime/client-view";
 import { BackgroundActivity } from "@t3tools/client-runtime/rpc";
 import * as Effect from "effect/Effect";
 import { Platform } from "nitro-ui-core";
@@ -57,8 +61,14 @@ function nitroClientIdentity(target: Parameters<typeof clientViewConnection>[0])
 }
 
 const nitroVoiceInputActivity = BackgroundActivity.createVoiceInputActivityBridge();
+const nitroClientView = createClientViewController({
+  windowId: randomUUID,
+});
 
 export const setNitroVoiceInputActivity = nitroVoiceInputActivity.update;
+export const viewNitroThread = nitroClientView.viewThread;
+export const recordNitroClientViewGesture = nitroClientView.recordGesture;
+export const touchNitroClientView = nitroClientView.touch;
 
 const activity = BackgroundActivity.makeBackgroundActivity({
   clientKind: "mobile",
@@ -72,6 +82,7 @@ const activity = BackgroundActivity.makeBackgroundActivity({
   appState: { current: currentAppState, onChange: onAppStateChange },
   identity: nitroClientIdentity,
   voiceInput: nitroVoiceInputActivity,
+  clientView: nitroClientView,
 });
 
 export const layerObserver = activity.layerObserver;

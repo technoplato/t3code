@@ -11,6 +11,8 @@ import {
   type ClientViewRegistry,
   MAX_CLIENT_VIEWS_PER_RPC_CLIENT,
   nextClientViewExpiryMs,
+  pruneExpiredClientViews,
+  rankedClientViews,
   removeRpcClientViews,
   upsertClientView,
   winningClientView,
@@ -189,5 +191,46 @@ describe("client view arbitration", () => {
     }
     assert.equal(registry.size, MAX_CLIENT_VIEWS_PER_RPC_CLIENT);
     assert.isFalse([...registry.values()].some((entry) => entry.view.windowId === "window-0"));
+  });
+
+  it("ranks focused > visible (unfocused split-screen) > background, tie-breaking by server-clock gesture", () => {
+    let registry = report(
+      new Map(),
+      1,
+      view({ windowId: "bg-phone", focused: false, visible: false, lastGestureAtMs: 9_500 }),
+    );
+    registry = report(
+      registry,
+      2,
+      view({ windowId: "split-mac", focused: false, visible: true, lastGestureAtMs: 4_000 }),
+    );
+    registry = report(
+      registry,
+      3,
+      view({ windowId: "split-web", focused: false, visible: true, lastGestureAtMs: 6_000 }),
+    );
+    registry = report(
+      registry,
+      4,
+      view({ windowId: "active-ipad", focused: true, visible: true, lastGestureAtMs: 2_000 }),
+    );
+
+    assert.deepStrictEqual(
+      rankedClientViews(registry, 10_000).map((entry) => [
+        entry.view.windowId,
+        entry.view.focused,
+        entry.visible,
+      ]),
+      [
+        ["active-ipad", true, true],
+        ["split-web", false, true],
+        ["split-mac", false, true],
+        ["bg-phone", false, false],
+      ],
+    );
+
+    // Pruning keeps live views and drops expired ones.
+    assert.strictEqual(pruneExpiredClientViews(registry, 10_000), registry);
+    assert.equal(pruneExpiredClientViews(registry, 10_000 + TTL_MS).size, 0);
   });
 });

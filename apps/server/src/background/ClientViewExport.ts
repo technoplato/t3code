@@ -1,4 +1,7 @@
-import type { ClientActivityReportInput } from "@t3tools/contracts/background";
+import {
+  type ClientActivityReportInput,
+  FocusedThreadSnapshot,
+} from "@t3tools/contracts/background";
 import {
   type AuthSessionId,
   type EnvironmentId,
@@ -25,9 +28,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -47,17 +52,33 @@ import {
 import {
   type ClientViewRegistry,
   nextClientViewExpiryMs,
+  pruneExpiredClientViews,
+  rankedClientViews,
   removeRpcClientViews,
   type TrackedClientView,
   upsertClientView,
   winningClientView,
 } from "./clientViewRegistry.ts";
+import {
+  buildFocusedThreadSnapshot,
+  emptyFocusedThreadSnapshot,
+  FOCUSED_THREAD_FILE_NAME,
+  focusedThreadFileKey,
+  focusedThreadSemanticKey,
+  type FocusedThreadSummary,
+} from "./focusedThreadProjection.ts";
 
 export const CLIENT_VIEW_FILE_NAME = "client-view.json";
+export { FOCUSED_THREAD_FILE_NAME };
 const WRITE_INTERVAL = Duration.seconds(1);
 const FILE_MODE = 0o600;
+const SESSION_CLIENT_CACHE_LIMIT = 32;
+const FOCUSED_PUBSUB_CAPACITY = 64;
 
 const encodeSnapshot = Schema.encodeEffect(Schema.fromJsonString(ClientViewSnapshotSchema));
+const encodeFocusedThreadSnapshot = Schema.encodeEffect(
+  Schema.fromJsonString(FocusedThreadSnapshot),
+);
 const isMessageId = Schema.is(MessageId);
 const isTurnItemId = Schema.is(TurnItemId);
 
@@ -71,19 +92,41 @@ export class ClientViewSource extends Context.Service<
       threadId: ThreadId,
       itemIds: ReadonlyArray<string>,
     ) => Effect.Effect<ClientViewThreadData | null>;
+    /** Server-owned orchestration metadata for one thread (no text); null when missing/deleted. */
+    readonly readThreadSummary?: (threadId: ThreadId) => Effect.Effect<FocusedThreadSummary | null>;
     /** One element per change to a thread's projection. */
     readonly threadChanges: Stream.Stream<ThreadId>;
+    /** Thread metadata/captain/lineage/deletion changes (excludes high-frequency text streaming). */
+    readonly threadMetadataChanges?: Stream.Stream<ThreadId>;
     /** What the session's sign-in recorded about its client. */
     readonly sessionClient: (sessionId: AuthSessionId) => Effect.Effect<ViewSessionClient | null>;
     readonly hostName: Effect.Effect<string>;
+    readonly serverPid?: Effect.Effect<number>;
   }
 >()("t3/background/ClientViewExport/ClientViewSource") {}
 
-/** Where a changed snapshot goes. */
+/** Where a changed `client-view.json` snapshot goes. */
 export class ClientViewSink extends Context.Service<
   ClientViewSink,
   { readonly write: (snapshot: ClientViewSnapshot) => Effect.Effect<void> }
 >()("t3/background/ClientViewExport/ClientViewSink") {}
+
+/** Where a changed `focused-thread.json` snapshot goes. */
+export class FocusedThreadSink extends Context.Reference<{
+  readonly write: (snapshot: FocusedThreadSnapshot) => Effect.Effect<void>;
+}>("t3/background/ClientViewExport/FocusedThreadSink", {
+  defaultValue: () => ({
+    write: () => Effect.void,
+  }),
+}) {}
+
+const defaultFocusedThreadSnapshot = Effect.map(Clock.currentTimeMillis, (nowMs) =>
+  emptyFocusedThreadSnapshot({
+    environmentId: null,
+    serverPid: process.pid,
+    nowMs,
+  }),
+);
 
 /** Does nothing unless a layer provides the export; only an opted-in server builds one. */
 export class ClientViewExport extends Context.Reference<{
@@ -96,10 +139,16 @@ export class ClientViewExport extends Context.Reference<{
     sessionId: AuthSessionId,
     rpcClientId: RpcClientId,
   ) => Effect.Effect<void>;
+  readonly getFocusedThread: Effect.Effect<FocusedThreadSnapshot>;
+  readonly streamFocusedThread: Stream.Stream<FocusedThreadSnapshot>;
 }>("t3/background/ClientViewExport", {
   defaultValue: () => ({
     reportClientActivity: () => Effect.void,
     removeRpcClient: () => Effect.void,
+    getFocusedThread: defaultFocusedThreadSnapshot,
+    streamFocusedThread: Stream.fromEffect(defaultFocusedThreadSnapshot).pipe(
+      Stream.concat(Stream.never),
+    ),
   }),
 }) {}
 
@@ -108,10 +157,7 @@ const makeSource = Effect.gen(function* () {
   const projects = yield* ProjectStore.ProjectStoreV2;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
-  let lastSession: {
-    readonly sessionId: AuthSessionId;
-    readonly client: ViewSessionClient | null;
-  } | null = null;
+  const sessionClients = new Map<AuthSessionId, ViewSessionClient | null>();
 
   const readThread = Effect.fn("ClientViewSource.readThread")(
     function* (threadId: ThreadId, itemIds: ReadonlyArray<string>) {
@@ -187,9 +233,33 @@ const makeSource = Effect.gen(function* () {
     ),
   );
 
+  const readThreadSummary = Effect.fn("ClientViewSource.readThreadSummary")(
+    function* (threadId: ThreadId) {
+      const shell = yield* orchestrator.getThreadShell(threadId);
+      if (shell === null || shell.deletedAt !== null) return null;
+      const project = Option.getOrNull(yield* projects.get(shell.projectId));
+      return {
+        id: shell.id,
+        projectId: shell.projectId,
+        projectTitle: project?.title ?? null,
+        title: shell.title,
+        captain: shell.captain ?? null,
+        lineage: {
+          parentThreadId: shell.lineage.parentThreadId,
+          relationshipToParent: shell.lineage.relationshipToParent,
+        },
+        deletedAt: shell.deletedAt,
+      } satisfies FocusedThreadSummary;
+    },
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not read the focused thread summary", cause).pipe(Effect.as(null)),
+    ),
+  );
+
   return ClientViewSource.of({
     environmentId: serverEnvironment.getEnvironmentId,
     readThread,
+    readThreadSummary,
     threadChanges: orchestrator.streamDomainEvents.pipe(
       Stream.map((event) => event.threadId),
       Stream.catchCause((cause) =>
@@ -198,16 +268,30 @@ const makeSource = Effect.gen(function* () {
         ),
       ),
     ),
+    threadMetadataChanges: orchestrator.streamDomainEvents.pipe(
+      Stream.filter((event) => event.type.startsWith("thread.")),
+      Stream.map((event) => event.threadId),
+      Stream.catchCause((cause) =>
+        Stream.fromEffect(Effect.logWarning("Focused thread metadata changes stopped", cause)).pipe(
+          Stream.drain,
+        ),
+      ),
+    ),
     sessionClient: Effect.fn("ClientViewSource.sessionClient")(function* (sessionId) {
-      if (lastSession?.sessionId === sessionId) return lastSession.client;
+      if (sessionClients.has(sessionId)) return sessionClients.get(sessionId) ?? null;
       const sessions = yield* auth
         .listClientSessions(sessionId)
         .pipe(Effect.orElseSucceed(() => []));
       const client = sessions.find((session) => session.current)?.client ?? null;
-      lastSession = { sessionId, client };
+      if (sessionClients.size >= SESSION_CLIENT_CACHE_LIMIT) {
+        const oldest = sessionClients.keys().next().value;
+        if (oldest !== undefined) sessionClients.delete(oldest);
+      }
+      sessionClients.set(sessionId, client);
       return client;
     }),
     hostName: Effect.sync(() => NodeOS.hostname()),
+    serverPid: Effect.sync(() => process.pid),
   });
 });
 
@@ -238,11 +322,37 @@ export const layerFileSink = Layer.effect(
   }),
 );
 
+/** Sibling owner-only atomic writer for `<stateDir>/focused-thread.json`. */
+export const layerFocusedThreadFileSink = Layer.effect(
+  FocusedThreadSink,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const filePath = path.join(config.stateDir, FOCUSED_THREAD_FILE_NAME);
+    const write = Effect.fn("FocusedThreadSink.write")(
+      function* (snapshot: FocusedThreadSnapshot) {
+        yield* fileSystem.chmod(filePath, FILE_MODE).pipe(Effect.ignore);
+        yield* writeFileStringAtomically({
+          filePath,
+          contents: `${yield* encodeFocusedThreadSnapshot(snapshot)}\n`,
+        });
+      },
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.catchCause((cause) => Effect.logWarning("Could not write the focused thread", cause)),
+    );
+    return FocusedThreadSink.of({ write });
+  }),
+);
+
 const make = Effect.gen(function* () {
   const source = yield* ClientViewSource;
   const sink = yield* ClientViewSink;
+  const focusedSink = yield* FocusedThreadSink;
   const config = yield* ServerConfig.ServerConfig;
   const localEnvironmentId = yield* source.environmentId;
+  const serverPid = yield* source.serverPid ?? Effect.sync(() => process.pid);
   // macOS sets this for a process an app bundle launched; a server started any other way has none.
   const hostBundleId = yield* Config.String("__CFBundleIdentifier").pipe(
     Config.option,
@@ -251,8 +361,44 @@ const make = Effect.gen(function* () {
   );
   const registryRef = yield* Ref.make<ClientViewRegistry>(new Map());
   const viewedThreadRef = yield* Ref.make<ThreadId | null>(null);
+  const watchedFocusedThreadsRef = yield* Ref.make<ReadonlySet<ThreadId>>(new Set());
   const dirty = yield* Queue.sliding<void>(1);
+  const focusedDirty = yield* Queue.sliding<void>(1);
+  const focusedSemaphore = yield* Semaphore.make(1);
+  const focusedPubSub = yield* PubSub.sliding<{
+    readonly revision: number;
+    readonly snapshot: FocusedThreadSnapshot;
+  }>(FOCUSED_PUBSUB_CAPACITY);
+  const initialEmptyFocused = emptyFocusedThreadSnapshot({
+    environmentId: localEnvironmentId,
+    serverPid,
+    nowMs: yield* Clock.currentTimeMillis,
+  });
+  const focusedStateRef = yield* Ref.make<{
+    readonly revision: number;
+    readonly snapshot: FocusedThreadSnapshot;
+  }>({ revision: 0, snapshot: initialEmptyFocused });
+
   let lastWritten: string | null = null;
+  let lastFocusedFileKey: string | null = null;
+  let lastFocusedSemanticKey: string | null = null;
+  let focusedDirtyVersion = 0;
+  let focusedProcessedVersion = 0;
+  let focusedExportClosed = false;
+
+  const describeTrackedClient = Effect.fnUntraced(function* (tracked: TrackedClientView) {
+    // A desktop app's own window, on this machine. A client that predates `connection` counts.
+    const onThisHost =
+      config.mode === "desktop" &&
+      tracked.clientKind === "desktop-renderer" &&
+      (tracked.identity?.connection ?? "local") === "local";
+    const client = describeViewClient({
+      tracked,
+      session: yield* source.sessionClient(tracked.sessionId),
+      hostName: onThisHost ? yield* source.hostName : null,
+    });
+    return { client, onThisHost };
+  });
 
   const snapshotFor = Effect.fn("ClientViewExport.snapshotFor")(function* (
     winner: TrackedClientView | null,
@@ -260,16 +406,7 @@ const make = Effect.gen(function* () {
   ) {
     if (winner === null) return { version: 1, state: "none", capturedAtMs } as const;
     const { view } = winner;
-    // A desktop app's own window, on this machine. A client that predates `connection` counts.
-    const onThisHost =
-      config.mode === "desktop" &&
-      winner.clientKind === "desktop-renderer" &&
-      (winner.identity?.connection ?? "local") === "local";
-    const client = describeViewClient({
-      tracked: winner,
-      session: yield* source.sessionClient(winner.sessionId),
-      hostName: onThisHost ? yield* source.hostName : null,
-    });
+    const { client, onThisHost } = yield* describeTrackedClient(winner);
     if (view.environmentId !== localEnvironmentId) {
       return {
         version: 1,
@@ -297,6 +434,62 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const readThreadSummaryForFocused = (
+    threadId: ThreadId,
+  ): Effect.Effect<FocusedThreadSummary | null> =>
+    source.readThreadSummary !== undefined
+      ? source.readThreadSummary(threadId)
+      : Effect.succeed(null);
+
+  const syncFocusedThread = Effect.fn("ClientViewExport.syncFocusedThread")(function* (options?: {
+    readonly forceWrite?: boolean;
+    readonly publish?: boolean;
+  }) {
+    yield* focusedSemaphore.withPermits(1)(
+      Effect.gen(function* () {
+        if (focusedExportClosed) return;
+        const targetVersion = focusedDirtyVersion;
+        const nowMs = yield* Clock.currentTimeMillis;
+        const currentRegistry = yield* Ref.updateAndGet(registryRef, (registry) =>
+          pruneExpiredClientViews(registry, nowMs),
+        );
+        const rankedViews = rankedClientViews(currentRegistry, nowMs);
+        const { snapshot, watchedThreadIds } = yield* buildFocusedThreadSnapshot({
+          rankedViews,
+          localEnvironmentId,
+          serverPid,
+          nowMs,
+          readThreadSummary: readThreadSummaryForFocused,
+          describeClient: (tracked) =>
+            describeTrackedClient(tracked).pipe(Effect.map(({ client }) => client)),
+        });
+        yield* Ref.set(watchedFocusedThreadsRef, watchedThreadIds);
+
+        const fileKey = focusedThreadFileKey(snapshot);
+        const semanticKey = focusedThreadSemanticKey(snapshot);
+        const forceWrite = options?.forceWrite === true;
+        const shouldPublish = options?.publish !== false;
+
+        if (forceWrite || fileKey !== lastFocusedFileKey) {
+          yield* focusedSink.write(snapshot);
+          lastFocusedFileKey = fileKey;
+          const semanticChanged = semanticKey !== lastFocusedSemanticKey;
+          if (semanticChanged) {
+            lastFocusedSemanticKey = semanticKey;
+          }
+          const updated = yield* Ref.updateAndGet(focusedStateRef, (current) => ({
+            revision: semanticChanged && shouldPublish ? current.revision + 1 : current.revision,
+            snapshot,
+          }));
+          if (semanticChanged && shouldPublish) {
+            yield* PubSub.publish(focusedPubSub, updated).pipe(Effect.asVoid);
+          }
+        }
+        focusedProcessedVersion = Math.max(focusedProcessedVersion, targetVersion);
+      }),
+    );
+  });
+
   const refresh = Effect.fn("ClientViewExport.refresh")(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const winner = winningClientView(yield* Ref.get(registryRef), nowMs);
@@ -315,35 +508,137 @@ const make = Effect.gen(function* () {
   });
 
   const markDirty = Queue.offer(dirty, undefined).pipe(Effect.asVoid);
+  const markFocusedDirty = Effect.sync(() => {
+    focusedDirtyVersion += 1;
+  }).pipe(Effect.andThen(Queue.offer(focusedDirty, undefined)), Effect.asVoid);
 
+  // Write a valid empty schemaVersion: 1 focused-thread.json on startup before serving requests.
+  yield* syncFocusedThread({ forceWrite: true, publish: false }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Could not write initial focused thread snapshot", cause),
+    ),
+  );
+
+  // On clean shutdown, replace focused-thread.json with a clean empty snapshot.
+  yield* Effect.addFinalizer(() =>
+    focusedSemaphore
+      .withPermits(1)(
+        Effect.gen(function* () {
+          focusedExportClosed = true;
+          const empty = emptyFocusedThreadSnapshot({
+            environmentId: localEnvironmentId,
+            serverPid,
+            nowMs: yield* Clock.currentTimeMillis,
+          });
+          yield* Ref.update(focusedStateRef, (current) => ({
+            revision: current.revision + 1,
+            snapshot: empty,
+          }));
+          yield* focusedSink.write(empty);
+        }),
+      )
+      .pipe(Effect.ignore),
+  );
+
+  // Fiber 1: throttled client-view.json projection (1s cadence, unchanged v1 contract).
   yield* Effect.gen(function* () {
     const nowMs = yield* Clock.currentTimeMillis;
     const expiry = nextClientViewExpiryMs(yield* Ref.get(registryRef), nowMs);
     yield* expiry === null
       ? Queue.take(dirty)
-      : Queue.take(dirty).pipe(Effect.timeoutOption(Duration.millis(expiry - nowMs)));
+      : Queue.take(dirty).pipe(Effect.timeoutOption(Duration.millis(Math.max(0, expiry - nowMs))));
     yield* refresh().pipe(
       Effect.catchCause((cause) => Effect.logWarning("Could not refresh the client view", cause)),
     );
     yield* Effect.sleep(WRITE_INTERVAL);
   }).pipe(Effect.forever, Effect.forkScoped);
 
+  // Fiber 2: unthrottled focused-thread.json + SSE projection on focus/thread/visibility/lease transitions.
+  yield* Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const expiry = nextClientViewExpiryMs(yield* Ref.get(registryRef), nowMs);
+    yield* expiry === null
+      ? Queue.take(focusedDirty)
+      : Queue.take(focusedDirty).pipe(
+          Effect.timeoutOption(Duration.millis(Math.max(0, expiry - nowMs))),
+        );
+    yield* syncFocusedThread().pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Could not refresh the focused thread snapshot", cause),
+      ),
+    );
+  }).pipe(Effect.forever, Effect.forkScoped);
+
   // Per event, so untraced: a streaming reply emits many.
   yield* source.threadChanges.pipe(
     Stream.runForEach((threadId) =>
-      Effect.flatMap(Ref.get(viewedThreadRef), (viewed) =>
-        viewed === threadId ? markDirty : Effect.void,
-      ),
+      Effect.gen(function* () {
+        if ((yield* Ref.get(viewedThreadRef)) === threadId) {
+          yield* markDirty;
+        }
+        if (
+          source.threadMetadataChanges === undefined &&
+          (yield* Ref.get(watchedFocusedThreadsRef)).has(threadId)
+        ) {
+          yield* markFocusedDirty;
+        }
+      }),
     ),
     Effect.forkScoped,
   );
+  if (source.threadMetadataChanges !== undefined) {
+    yield* source.threadMetadataChanges.pipe(
+      Stream.runForEach((threadId) =>
+        Effect.flatMap(Ref.get(watchedFocusedThreadsRef), (watched) =>
+          watched.has(threadId) ? markFocusedDirty : Effect.void,
+        ),
+      ),
+      Effect.forkScoped,
+    );
+  }
   yield* markDirty;
 
   const updateRegistry = (update: (registry: ClientViewRegistry) => ClientViewRegistry) =>
     Ref.modify(registryRef, (registry) => {
       const next = update(registry);
       return [next !== registry, next] as const;
-    }).pipe(Effect.flatMap((changed) => (changed ? markDirty : Effect.void)));
+    }).pipe(
+      Effect.flatMap((changed) =>
+        changed ? Effect.all([markDirty, markFocusedDirty], { discard: true }) : Effect.void,
+      ),
+    );
+
+  const getFocusedThread = Effect.gen(function* () {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const registry = yield* Ref.get(registryRef);
+    const expiry = nextClientViewExpiryMs(registry, nowMs);
+    const hasExpired =
+      registry.size > 0 &&
+      (expiry === null || [...registry.values()].some((entry) => entry.expiresAtMs <= nowMs));
+    if (focusedProcessedVersion < focusedDirtyVersion || hasExpired) {
+      yield* syncFocusedThread().pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not flush focused thread snapshot on read", cause),
+        ),
+      );
+    }
+    return (yield* Ref.get(focusedStateRef)).snapshot;
+  });
+
+  const streamFocusedThread: Stream.Stream<FocusedThreadSnapshot> = Stream.unwrap(
+    Effect.gen(function* () {
+      const subscription = yield* PubSub.subscribe(focusedPubSub);
+      yield* getFocusedThread;
+      const initial = yield* Ref.get(focusedStateRef);
+      return Stream.concat(
+        Stream.make(initial.snapshot),
+        Stream.fromSubscription(subscription).pipe(
+          Stream.filter((entry) => entry.revision > initial.revision),
+          Stream.map((entry) => entry.snapshot),
+        ),
+      );
+    }),
+  );
 
   return ClientViewExport.of({
     reportClientActivity: Effect.fn("ClientViewExport.reportClientActivity")(
@@ -366,6 +661,7 @@ const make = Effect.gen(function* () {
               clientKind: input.clientKind,
               ...(input.identity === undefined ? {} : { identity: input.identity }),
               view,
+              visible: input.visible,
               observedAtMs: DateTime.toEpochMillis(input.observedAt),
               ttlMs: resolveLeaseTtlMs(input.ttlMs),
             },
@@ -381,6 +677,8 @@ const make = Effect.gen(function* () {
         );
       },
     ),
+    getFocusedThread,
+    streamFocusedThread,
   });
 });
 

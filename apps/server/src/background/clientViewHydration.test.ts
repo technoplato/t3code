@@ -76,6 +76,7 @@ function tracked(view: Partial<ClientView> = {}): TrackedClientView {
       threadId: ThreadId.make("thread-1"),
       ...view,
     },
+    visible: view.visible ?? true,
     rankedGestureAtMs: 1_000,
     updatedAtMs: 2_000,
     expiresAtMs: 47_000,

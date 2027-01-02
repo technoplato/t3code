@@ -7,6 +7,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { FocusedThreadSnapshot } from "@t3tools/contracts/background";
 import {
   DESKTOP_APP_ACTIVATION_PROTOCOL_VERSION,
   DesktopAppControlCommand,
@@ -33,15 +34,23 @@ import {
   isDirectLoopbackRequest,
   isDirectRouteRequest,
 } from "../auth/utils.ts";
+import * as ClientViewExport from "../background/ClientViewExport.ts";
 import * as ServerConfig from "../config.ts";
+import { eventStreamResponse } from "../eventStreamResponse.ts";
 import * as RemoteOpenService from "../remoteOpen/RemoteOpenService.ts";
 
 const REMOTE_CONTROL_STATUS_PATH = "/api/remote-control/status";
 const REMOTE_CONTROL_DICTATION_STATUS_PATH = "/api/remote-control/dictation-status";
+const REMOTE_CONTROL_FOCUSED_THREAD_PATH = "/api/remote-control/focused-thread";
+const REMOTE_CONTROL_FOCUSED_THREAD_EVENTS_PATH = "/api/remote-control/focused-thread/events";
 const REMOTE_CONTROL_T3_PATH = "/api/remote-control/t3";
 const REMOTE_CONTROL_CUA_TOOLS_PATH = "/api/remote-control/cua/tools";
 const REMOTE_CONTROL_CUA_CALL_PATH = "/api/remote-control/cua/call";
 const REMOTE_CONTROL_CUA_SCREENSHOT_PATH = "/api/remote-control/cua/screenshot";
+
+const encodeFocusedThreadSnapshot = Schema.encodeEffect(
+  Schema.fromJsonString(FocusedThreadSnapshot),
+);
 
 const MAX_REMOTE_CONTROL_BODY_BYTES = 256 * 1024;
 
@@ -899,6 +908,22 @@ const layerCuaScreenshotRoute = HttpRouter.add(
   ).pipe(HttpMiddleware.decompression({ maxDecompressedSize: MAX_REMOTE_CONTROL_BODY_BYTES })),
 );
 
+const authorizeLoopbackOrOperateRoute = Effect.fnUntraced(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  if (!isDirectRouteRequest(request)) {
+    return { allowed: false as const, response: forbiddenNonDirectResponse() };
+  }
+  const isTrustedLoopback =
+    isDirectLoopbackRequest(request) &&
+    hasLoopbackHostHeader(request) &&
+    request.headers["origin"] === undefined &&
+    request.headers["sec-fetch-site"] === undefined;
+  if (!isTrustedLoopback) {
+    yield* authenticateTailnetOperateRoute();
+  }
+  return { allowed: true as const };
+});
+
 // The service is a Context.Reference: read per request, it would resolve to its no-op default.
 const layerDictationStatusRoute = Layer.unwrap(
   Effect.map(RemoteOpenService.RemoteOpenService, (remoteOpen) =>
@@ -907,18 +932,8 @@ const layerDictationStatusRoute = Layer.unwrap(
       REMOTE_CONTROL_DICTATION_STATUS_PATH,
       wrapAuthErrors(
         Effect.gen(function* () {
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          if (!isDirectRouteRequest(request)) {
-            return forbiddenNonDirectResponse();
-          }
-          const isTrustedLoopback =
-            isDirectLoopbackRequest(request) &&
-            hasLoopbackHostHeader(request) &&
-            request.headers["origin"] === undefined &&
-            request.headers["sec-fetch-site"] === undefined;
-          if (!isTrustedLoopback) {
-            yield* authenticateTailnetOperateRoute();
-          }
+          const auth = yield* authorizeLoopbackOrOperateRoute();
+          if (!auth.allowed) return auth.response;
           const snapshot = yield* remoteOpen.getDictationStatus;
           return HttpServerResponse.jsonUnsafe(
             {
@@ -933,9 +948,51 @@ const layerDictationStatusRoute = Layer.unwrap(
   ),
 );
 
+const layerFocusedThreadRoute = Layer.unwrap(
+  Effect.map(ClientViewExport.ClientViewExport, (clientViewExport) =>
+    HttpRouter.add(
+      "GET",
+      REMOTE_CONTROL_FOCUSED_THREAD_PATH,
+      wrapAuthErrors(
+        Effect.gen(function* () {
+          const auth = yield* authorizeLoopbackOrOperateRoute();
+          if (!auth.allowed) return auth.response;
+          const snapshot = yield* clientViewExport.getFocusedThread;
+          return HttpServerResponse.text(yield* encodeFocusedThreadSnapshot(snapshot), {
+            status: 200,
+            contentType: "application/json",
+            headers: { "cache-control": "no-store" },
+          });
+        }),
+      ),
+    ),
+  ),
+);
+
+const layerFocusedThreadEventsRoute = Layer.unwrap(
+  Effect.map(ClientViewExport.ClientViewExport, (clientViewExport) =>
+    HttpRouter.add(
+      "GET",
+      REMOTE_CONTROL_FOCUSED_THREAD_EVENTS_PATH,
+      wrapAuthErrors(
+        Effect.gen(function* () {
+          const auth = yield* authorizeLoopbackOrOperateRoute();
+          if (!auth.allowed) return auth.response;
+          return eventStreamResponse(
+            clientViewExport.streamFocusedThread,
+            encodeFocusedThreadSnapshot,
+          );
+        }),
+      ),
+    ),
+  ),
+);
+
 export const layer = Layer.mergeAll(
   layerStatusRoute,
   layerDictationStatusRoute,
+  layerFocusedThreadRoute,
+  layerFocusedThreadEventsRoute,
   layerT3ControlRoute,
   layerCuaToolsRoute,
   layerCuaCallRoute,

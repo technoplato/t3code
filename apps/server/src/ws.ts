@@ -3055,14 +3055,12 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
           Effect.flatMap((clientIds) =>
             Effect.forEach(
               clientIds,
-              (clientId) =>
-                backgroundPolicy
-                  .removeRpcClient(currentSessionId, clientId)
-                  .pipe(
-                    Effect.andThen(clientViewExport.removeRpcClient(currentSessionId, clientId)),
-                  ),
+              (clientId) => backgroundPolicy.removeRpcClient(currentSessionId, clientId),
               { discard: true },
             ),
+          ),
+          Effect.andThen(
+            clientViewExport.removeRpcClient(currentSessionId, remoteOpenConnectionId),
           ),
           Effect.andThen(remoteOpen.removeRpcClient(currentSessionId, remoteOpenConnectionId)),
           Effect.ignore,
@@ -3089,10 +3087,11 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
               ),
             ),
             // Apart from the lease: the background policy never reads the view.
+            // Per-connection id keeps closing one tab/window from dropping another's live view.
             Effect.andThen(
               clientViewExport.reportClientActivity(
                 currentSessionId,
-                RpcClientId.make(metadata.client.id),
+                remoteOpenConnectionId,
                 input,
               ),
             ),

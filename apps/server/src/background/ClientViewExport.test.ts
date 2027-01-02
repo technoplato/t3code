@@ -1,9 +1,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import type { ClientActivityReportInput, ClientView } from "@t3tools/contracts/background";
+import {
+  type ClientActivityReportInput,
+  type ClientView,
+  FOCUSED_THREAD_MAX_RECENT,
+  FOCUSED_THREAD_SCHEMA_VERSION,
+  FOCUSED_THREAD_STALE_AFTER_SECONDS,
+  FocusedThreadSnapshot,
+} from "@t3tools/contracts/background";
 import {
   AuthSessionId,
   EnvironmentId,
+  ProjectId,
   RpcClientId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -11,23 +19,30 @@ import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ClientViewExport from "./ClientViewExport.ts";
 import { ClientViewSnapshot, type ClientViewThreadData } from "./clientViewHydration.ts";
+import type { FocusedThreadSummary } from "./focusedThreadProjection.ts";
 
 const LOCAL = EnvironmentId.make("environment-local");
 const REMOTE = EnvironmentId.make("environment-remote");
+const PROJECT = ProjectId.make("project-1");
 const THREAD = ThreadId.make("thread-1");
 const SESSION = AuthSessionId.make("session-1");
 const decodeSnapshot = Schema.decodeUnknownEffect(Schema.fromJsonString(ClientViewSnapshot));
+const decodeFocusedSnapshot = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(FocusedThreadSnapshot),
+);
 
 const layerConfig = (overrides: Partial<ServerConfig.ServerConfig["Service"]>) =>
   Layer.effect(
@@ -439,5 +454,436 @@ describe("ClientViewExport file", () => {
         ),
       ),
     ),
+  );
+});
+
+function summary(
+  id: ThreadId,
+  overrides: Partial<FocusedThreadSummary> = {},
+): FocusedThreadSummary {
+  return {
+    id,
+    projectId: PROJECT,
+    projectTitle: "t3code",
+    title: `Thread ${id}`,
+    captain: null,
+    lineage: { parentThreadId: null, relationshipToParent: null },
+    deletedAt: null,
+    ...overrides,
+  };
+}
+
+const withFocusedExport = <A, E>(
+  body: (harness: {
+    readonly views: ReturnType<typeof ClientViewExport.ClientViewExport.defaultValue>;
+    readonly focusedWritten: Queue.Queue<FocusedThreadSnapshot>;
+    readonly metadataChanges: Queue.Queue<ThreadId>;
+    readonly summaries: Map<ThreadId, FocusedThreadSummary>;
+    readonly nowMs: number;
+  }) => Effect.Effect<A, E, Scope.Scope>,
+) =>
+  Effect.gen(function* () {
+    const focusedWritten = yield* Queue.unbounded<FocusedThreadSnapshot>();
+    const metadataChanges = yield* Queue.unbounded<ThreadId>();
+    const summaries = new Map<ThreadId, FocusedThreadSummary>([
+      [
+        THREAD,
+        summary(THREAD, {
+          title: "captain t3",
+          captain: { kind: "chief" },
+        }),
+      ],
+    ]);
+    const layer = ClientViewExport.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(
+            ClientViewExport.ClientViewSource,
+            ClientViewExport.ClientViewSource.of({
+              environmentId: Effect.succeed(LOCAL),
+              readThread: () => Effect.succeed(threadData("Reply text.")),
+              readThreadSummary: (threadId) => Effect.sync(() => summaries.get(threadId) ?? null),
+              threadChanges: Stream.never,
+              threadMetadataChanges: Stream.fromQueue(metadataChanges),
+              sessionClient: () =>
+                Effect.succeed({ label: "Paired client", deviceType: "desktop", os: "macOS" }),
+              hostName: Effect.succeed("mini.local"),
+              serverPid: Effect.succeed(4242),
+            }),
+          ),
+          Layer.succeed(
+            ClientViewExport.ClientViewSink,
+            ClientViewExport.ClientViewSink.of({ write: () => Effect.void }),
+          ),
+          Layer.succeed(
+            ClientViewExport.FocusedThreadSink,
+            ClientViewExport.FocusedThreadSink.of({
+              write: (snapshot) => Queue.offer(focusedWritten, snapshot).pipe(Effect.asVoid),
+            }),
+          ),
+          layerConfig({ exportClientView: true, mode: "desktop" }),
+        ),
+      ),
+    );
+    return yield* Effect.gen(function* () {
+      const views = yield* ClientViewExport.ClientViewExport;
+      // Startup writes a clean empty schemaVersion: 1 snapshot immediately.
+      const initial = yield* Queue.take(focusedWritten);
+      assert.equal(initial.schemaVersion, FOCUSED_THREAD_SCHEMA_VERSION);
+      assert.equal(initial.staleAfterSeconds, FOCUSED_THREAD_STALE_AFTER_SECONDS);
+      assert.equal(initial.serverPid, 4242);
+      assert.equal(initial.environmentId, LOCAL);
+      assert.isNull(initial.focusedThreadId);
+      assert.isFalse(initial.captain);
+      assert.isFalse(initial.appActive);
+      assert.isFalse(initial.visible);
+      assert.deepStrictEqual(initial.recentFocused, []);
+
+      yield* TestClock.adjust("1 hour");
+      const nowMs = yield* Clock.currentTimeMillis;
+      return yield* body({ views, focusedWritten, metadataChanges, summaries, nowMs });
+    }).pipe(Effect.scoped, Effect.provide(layer));
+  });
+
+describe("FocusedThread projection & stream", () => {
+  it.effect(
+    "emits unthrottled SSE on thread switch and Mac split-screen, and renews leases silently on disk without spamming SSE",
+    () =>
+      withFocusedExport(({ views, focusedWritten, summaries, nowMs }) =>
+        Effect.gen(function* () {
+          const secondThread = ThreadId.make("thread-2");
+          summaries.set(secondThread, summary(secondThread, { title: "Regular chat" }));
+
+          const sseEvents = yield* Queue.unbounded<FocusedThreadSnapshot>();
+          const collector = yield* views.streamFocusedThread.pipe(
+            Stream.runForEach((snapshot) => Queue.offer(sseEvents, snapshot).pipe(Effect.asVoid)),
+            Effect.forkScoped,
+          );
+          yield* TestClock.adjust("0 millis");
+
+          // Initial SSE event is the current empty snapshot.
+          const firstSse = yield* Queue.take(sseEvents);
+          assert.isNull(firstSse.focusedThreadId);
+
+          // Opening a chief captain thread writes focused-thread.json and emits 1 SSE event with 0ms throttle.
+          yield* views.reportClientActivity(SESSION, RpcClientId.make(1), {
+            ...report({
+              windowId: "mac-1",
+              seq: 1,
+              focused: true,
+              visible: true,
+              threadId: THREAD,
+              lastGestureAtMs: nowMs - 2_000,
+            }),
+            observedAt: DateTime.makeUnsafe(nowMs),
+          });
+          yield* TestClock.adjust("0 millis");
+          const disk1 = yield* Queue.take(focusedWritten);
+          const sse1 = yield* Queue.take(sseEvents);
+          assert.deepStrictEqual(sse1, disk1);
+          assert.equal(disk1.focusedThreadId, THREAD);
+          assert.equal(disk1.projectId, PROJECT);
+          assert.equal(disk1.projectTitle, "t3code");
+          assert.equal(disk1.title, "captain t3");
+          assert.isTrue(disk1.captain);
+          assert.equal(disk1.captainKind, "chief");
+          assert.isNull(disk1.parentCaptainThreadId);
+          assert.isNull(disk1.parentCaptainTitle);
+          assert.isNull(disk1.parentCaptainKind);
+          assert.equal(disk1.surface, "desktop");
+          assert.isTrue(disk1.appActive);
+          assert.isTrue(disk1.visible);
+
+          // Lease-only renewal 20s later rewrites focused-thread.json with fresh updatedAt/leaseExpiresAt,
+          // updates getFocusedThread, and emits ZERO redundant SSE events.
+          yield* TestClock.adjust("20 seconds");
+          const renewMs = yield* Clock.currentTimeMillis;
+          yield* views.reportClientActivity(SESSION, RpcClientId.make(1), {
+            ...report({
+              windowId: "mac-1",
+              seq: 1,
+              focused: true,
+              visible: true,
+              threadId: THREAD,
+              lastGestureAtMs: nowMs - 2_000,
+            }),
+            observedAt: DateTime.makeUnsafe(renewMs),
+          });
+          yield* TestClock.adjust("0 millis");
+          const diskRenewed = yield* Queue.take(focusedWritten);
+          assert.notEqual(diskRenewed.leaseExpiresAt, disk1.leaseExpiresAt);
+          assert.notEqual(diskRenewed.updatedAt, disk1.updatedAt);
+          assert.equal(diskRenewed.lastActiveAt, disk1.lastActiveAt);
+          assert.equal((yield* views.getFocusedThread).leaseExpiresAt, diskRenewed.leaseExpiresAt);
+          assert.equal(yield* Queue.size(sseEvents), 0);
+
+          // Mac split-screen (Tandem frontmost, T3 still visible beside it): appActive=false, visible=true.
+          yield* TestClock.adjust("100 millis");
+          const splitMs = yield* Clock.currentTimeMillis;
+          yield* views.reportClientActivity(SESSION, RpcClientId.make(1), {
+            ...report({
+              windowId: "mac-1",
+              seq: 2,
+              focused: false,
+              visible: true,
+              threadId: THREAD,
+              lastGestureAtMs: nowMs - 2_000,
+            }),
+            focused: false,
+            visible: true,
+            observedAt: DateTime.makeUnsafe(splitMs),
+          });
+          yield* TestClock.adjust("0 millis");
+          const splitSse = yield* Queue.take(sseEvents);
+          assert.isFalse(splitSse.appActive);
+          assert.isTrue(splitSse.visible);
+          yield* Queue.take(focusedWritten);
+
+          // Immediate thread switch (<1s later) is NOT held back by client-view's 1s throttle.
+          yield* TestClock.adjust("100 millis");
+          const switchMs = yield* Clock.currentTimeMillis;
+          yield* views.reportClientActivity(SESSION, RpcClientId.make(1), {
+            ...report({
+              windowId: "mac-1",
+              seq: 3,
+              focused: true,
+              visible: true,
+              threadId: secondThread,
+              lastGestureAtMs: switchMs,
+            }),
+            observedAt: DateTime.makeUnsafe(switchMs),
+          });
+          yield* TestClock.adjust("0 millis");
+          const switchedSse = yield* Queue.take(sseEvents);
+          assert.equal(switchedSse.focusedThreadId, secondThread);
+          assert.equal(switchedSse.title, "Regular chat");
+          assert.isFalse(switchedSse.captain);
+          assert.isNull(switchedSse.captainKind);
+
+          // Lease expiry clears focusedThreadId and emits one SSE event promptly.
+          yield* TestClock.adjust("45 seconds");
+          const expiredSse = yield* Queue.take(sseEvents);
+          assert.isNull(expiredSse.focusedThreadId);
+          assert.deepStrictEqual(expiredSse.recentFocused, []);
+          yield* Fiber.interrupt(collector);
+        }),
+      ),
+  );
+
+  it.effect(
+    "resolves server-derived parentCaptain* through nested delegated chains, guards cycles/depth, ignores forks, and reacts to parent captain metadata changes",
+    () =>
+      withFocusedExport(({ views, focusedWritten, metadataChanges, summaries, nowMs }) =>
+        Effect.gen(function* () {
+          const captainId = ThreadId.make("thread-captain-project");
+          const childId = ThreadId.make("thread-worker-child");
+          const grandchildId = ThreadId.make("thread-worker-grandchild");
+          const forkId = ThreadId.make("thread-fork");
+          const cycleA = ThreadId.make("thread-cycle-a");
+          const cycleB = ThreadId.make("thread-cycle-b");
+          const selfCycle = ThreadId.make("thread-cycle-self");
+
+          summaries.set(
+            captainId,
+            summary(captainId, { title: "captain silvia", captain: { kind: "project" } }),
+          );
+          summaries.set(
+            childId,
+            summary(childId, {
+              title: "implement feature",
+              lineage: { parentThreadId: captainId, relationshipToParent: "subagent" },
+            }),
+          );
+          summaries.set(
+            grandchildId,
+            summary(grandchildId, {
+              title: "nested verifier",
+              lineage: { parentThreadId: childId, relationshipToParent: "subagent" },
+            }),
+          );
+          summaries.set(
+            forkId,
+            summary(forkId, {
+              title: "independent fork",
+              lineage: { parentThreadId: captainId, relationshipToParent: "fork" },
+            }),
+          );
+          summaries.set(
+            cycleA,
+            summary(cycleA, {
+              title: "cycle A",
+              lineage: { parentThreadId: cycleB, relationshipToParent: "subagent" },
+            }),
+          );
+          summaries.set(
+            cycleB,
+            summary(cycleB, {
+              title: "cycle B",
+              lineage: { parentThreadId: cycleA, relationshipToParent: "subagent" },
+            }),
+          );
+          summaries.set(
+            selfCycle,
+            summary(selfCycle, {
+              title: "self cycle",
+              lineage: { parentThreadId: selfCycle, relationshipToParent: "subagent" },
+            }),
+          );
+
+          // Deep chain exceeding MAX_PARENT_CAPTAIN_DEPTH (20 hops to a captain).
+          let prevId = captainId;
+          for (let i = 0; i < 20; i += 1) {
+            const hopId = ThreadId.make(`thread-deep-${i}`);
+            summaries.set(
+              hopId,
+              summary(hopId, {
+                title: `deep ${i}`,
+                lineage: { parentThreadId: prevId, relationshipToParent: "subagent" },
+              }),
+            );
+            prevId = hopId;
+          }
+          const deepLeafId = prevId;
+
+          const focusThread = (threadId: ThreadId, seq: number) =>
+            views
+              .reportClientActivity(SESSION, RpcClientId.make(1), {
+                ...report({ windowId: "w-1", seq, threadId, lastGestureAtMs: nowMs }),
+                observedAt: DateTime.makeUnsafe(nowMs),
+              })
+              .pipe(Effect.andThen(views.getFocusedThread));
+
+          // Direct delegated child resolves its owning captain.
+          const onChild = yield* focusThread(childId, 1);
+          assert.isFalse(onChild.captain);
+          assert.isNull(onChild.captainKind);
+          assert.equal(onChild.parentCaptainThreadId, captainId);
+          assert.equal(onChild.parentCaptainTitle, "captain silvia");
+          assert.equal(onChild.parentCaptainKind, "project");
+
+          // Nested grandchild resolves through child -> captain.
+          const onGrandchild = yield* focusThread(grandchildId, 2);
+          assert.equal(onGrandchild.parentCaptainThreadId, captainId);
+          assert.equal(onGrandchild.parentCaptainTitle, "captain silvia");
+          assert.equal(onGrandchild.parentCaptainKind, "project");
+
+          // Renaming/promoting the parent captain refreshes the focused worker snapshot immediately.
+          yield* Queue.takeAll(focusedWritten);
+          summaries.set(
+            captainId,
+            summary(captainId, { title: "captain chief", captain: { kind: "chief" } }),
+          );
+          yield* Queue.offer(metadataChanges, captainId);
+          yield* TestClock.adjust("0 millis");
+          const updatedAfterCaptainChange = yield* Queue.take(focusedWritten);
+          assert.equal(updatedAfterCaptainChange.focusedThreadId, grandchildId);
+          assert.equal(updatedAfterCaptainChange.parentCaptainTitle, "captain chief");
+          assert.equal(updatedAfterCaptainChange.parentCaptainKind, "chief");
+
+          // Independent fork of a captain has parentCaptain* = null.
+          const onFork = yield* focusThread(forkId, 3);
+          assert.isNull(onFork.parentCaptainThreadId);
+          assert.isNull(onFork.parentCaptainTitle);
+          assert.isNull(onFork.parentCaptainKind);
+
+          // Cycles and >depth-cap chains terminate safely with parentCaptain* = null.
+          for (const [idx, threadId] of [cycleA, selfCycle, deepLeafId].entries()) {
+            const snap = yield* focusThread(threadId, 4 + idx);
+            assert.equal(snap.focusedThreadId, threadId);
+            assert.isNull(snap.parentCaptainThreadId);
+          }
+
+          // Unknown local thread is never trusted or emitted.
+          const onUnknown = yield* focusThread(ThreadId.make("thread-does-not-exist"), 10);
+          assert.isNull(onUnknown.focusedThreadId);
+          assert.deepStrictEqual(onUnknown.recentFocused, []);
+        }),
+      ),
+  );
+
+  it.effect("caps recentFocused at 8 ranked live views across connected clients", () =>
+    withFocusedExport(({ views, summaries, nowMs }) =>
+      Effect.gen(function* () {
+        for (let i = 1; i <= 10; i += 1) {
+          const threadId = ThreadId.make(`thread-multi-${i}`);
+          summaries.set(threadId, summary(threadId, { title: `Chat ${i}` }));
+          yield* views.reportClientActivity(
+            AuthSessionId.make(`session-${i}`),
+            RpcClientId.make(i),
+            {
+              ...report({
+                windowId: `win-${i}`,
+                threadId,
+                focused: i === 10,
+                visible: i >= 5,
+                lastGestureAtMs: nowMs - (20 - i) * 1_000,
+              }),
+              clientId: `client-${i}`,
+              clientKind: i % 2 === 0 ? "mobile" : "desktop-renderer",
+              visible: i >= 5,
+              focused: i === 10,
+              observedAt: DateTime.makeUnsafe(nowMs),
+            },
+          );
+        }
+        const snap = yield* views.getFocusedThread;
+        assert.equal(snap.recentFocused.length, FOCUSED_THREAD_MAX_RECENT);
+        assert.equal(snap.focusedThreadId, "thread-multi-10");
+        assert.equal(snap.recentFocused[0]?.windowId, "win-10");
+        assert.equal(snap.recentFocused[1]?.windowId, "win-9");
+      }),
+    ),
+  );
+
+  it.effect(
+    "writes focused-thread.json atomically with mode 0600 and stays off when disabled",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const target = path.join(config.stateDir, ClientViewExport.FOCUSED_THREAD_FILE_NAME);
+
+        yield* fileSystem.writeFileString(target, "stale");
+        yield* fileSystem.chmod(target, 0o644);
+
+        const sink = yield* ClientViewExport.FocusedThreadSink;
+        const sample: FocusedThreadSnapshot = {
+          schemaVersion: FOCUSED_THREAD_SCHEMA_VERSION,
+          updatedAt: "2027-01-02T05:22:39.047Z",
+          staleAfterSeconds: FOCUSED_THREAD_STALE_AFTER_SECONDS,
+          serverPid: 4242,
+          environmentId: LOCAL,
+          focusedThreadId: null,
+          threadUri: null,
+          projectId: null,
+          projectTitle: null,
+          title: null,
+          captain: false,
+          captainKind: null,
+          parentCaptainThreadId: null,
+          parentCaptainTitle: null,
+          parentCaptainKind: null,
+          surface: null,
+          appActive: false,
+          visible: false,
+          lastActiveAt: null,
+          leaseExpiresAt: null,
+          device: null,
+          recentFocused: [],
+        };
+        yield* sink.write(sample);
+        assert.deepStrictEqual(
+          yield* decodeFocusedSnapshot(yield* fileSystem.readFileString(target)),
+          sample,
+        );
+        assert.equal((yield* fileSystem.stat(target)).mode & 0o777, 0o600);
+      }).pipe(
+        Effect.provide(
+          ClientViewExport.layerFocusedThreadFileSink.pipe(
+            Layer.provideMerge(layerConfig({ exportClientView: true })),
+          ),
+        ),
+      ),
   );
 });
