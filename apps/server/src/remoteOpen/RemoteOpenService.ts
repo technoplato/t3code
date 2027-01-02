@@ -822,8 +822,8 @@ const make = Effect.gen(function* () {
   );
 
   // Snapshot and write are one step, so a slower older snapshot never lands on a newer file.
-  const syncDictationExport = Effect.fn("RemoteOpenService.syncDictationExport")(function* (
-    forceWrite: boolean = false,
+  const writeDictationExport = Effect.fn("RemoteOpenService.writeDictationExport")(function* (
+    forceWrite: boolean,
   ) {
     const snapshot = yield* computeDictationSnapshot();
     const fingerprint = activeDictationContentFingerprint(snapshot);
@@ -837,7 +837,9 @@ const make = Effect.gen(function* () {
     lastExportedDictationFingerprint = fingerprint;
     lastExportedSnapshot = snapshot;
     Queue.offerUnsafe(dictationExpiryWake, undefined);
-  }, dictationExportSemaphore.withPermits(1));
+  });
+  const syncDictationExport = (forceWrite = false) =>
+    dictationExportSemaphore.withPermits(1)(writeDictationExport(forceWrite));
 
   if (Option.isSome(speechOption)) {
     const initialCount = yield* speechOption.value.activeTranscriptions.pipe(
