@@ -13,7 +13,11 @@ import {
 import { projectGroupThemeState } from "@t3tools/client-runtime/state/project-theme";
 import { quietThreadShellList } from "@t3tools/client-runtime/state/threads";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  atomCommandFailureMessage,
+  isAtomCommandInterrupted,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   claimThreadOpen,
   filterSearchableThreads,
@@ -577,6 +581,9 @@ function OpenCommandPaletteContent() {
     remoteOpenEnvironment.openThread.permissionAtom(activeThreadRef?.environmentId ?? null),
   );
   const remoteOpenDevices = useRemoteOpenDevices(activeThreadRef?.environmentId ?? null);
+  const tandemListenPermitted = useAtomValue(
+    tandemListenEnvironment.start.permissionAtom(activeThreadRef?.environmentId ?? null),
+  );
   const { state: tandemListenState, autoSend: tandemListenAutoSend } = useTandemListenState(
     activeThreadRef?.environmentId ?? null,
     activeThreadRef?.threadId ?? null,
@@ -976,7 +983,7 @@ function OpenCommandPaletteContent() {
       });
     }
 
-    if (activeThreadRef && tandemListenState.visible) {
+    if (activeThreadRef && tandemListenPermitted && tandemListenState.visible) {
       actions.push({
         key: "toggleTandemListen",
         kind: "action",
@@ -999,20 +1006,48 @@ function OpenCommandPaletteContent() {
           "hands free",
         ],
         run: () => {
+          const clientId = currentNitroClientId();
           if (tandemListenState.listeningHere) {
-            void runAtomCommand(appAtomRegistry, tandemListenEnvironment.stop, {
-              environmentId: activeThreadRef.environmentId,
-              input: { threadId: activeThreadRef.threadId, send: tandemListenAutoSend },
+            void runAtomCommand(
+              appAtomRegistry,
+              tandemListenEnvironment.stop,
+              {
+                environmentId: activeThreadRef.environmentId,
+                input: {
+                  threadId: activeThreadRef.threadId,
+                  ...(clientId ? { clientId } : {}),
+                  send: tandemListenState.autoSend,
+                },
+              },
+              { reportFailure: false },
+            ).then((result) => {
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                alert(
+                  m(msg("Failed to stop Tandem Listen")),
+                  atomCommandFailureMessage(result, m) ?? m(msg("Please try again.")),
+                );
+              }
             });
           } else {
-            const clientId = currentNitroClientId();
-            void runAtomCommand(appAtomRegistry, tandemListenEnvironment.start, {
-              environmentId: activeThreadRef.environmentId,
-              input: {
-                threadId: activeThreadRef.threadId,
-                ...(clientId ? { clientId } : {}),
-                autoSend: tandemListenAutoSend,
+            void runAtomCommand(
+              appAtomRegistry,
+              tandemListenEnvironment.start,
+              {
+                environmentId: activeThreadRef.environmentId,
+                input: {
+                  threadId: activeThreadRef.threadId,
+                  ...(clientId ? { clientId } : {}),
+                  autoSend: tandemListenAutoSend,
+                },
               },
+              { reportFailure: false },
+            ).then((result) => {
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                alert(
+                  m(msg("Failed to start Tandem Listen")),
+                  atomCommandFailureMessage(result, m) ?? m(msg("Please try again.")),
+                );
+              }
             });
           }
         },
@@ -1026,9 +1061,21 @@ function OpenCommandPaletteContent() {
           detail: m(msg("Discard captured lines")),
           searchTerms: ["tandem", "listen", "cancel", "discard", "voice"],
           run: () => {
-            void runAtomCommand(appAtomRegistry, tandemListenEnvironment.cancel, {
-              environmentId: activeThreadRef.environmentId,
-              input: { threadId: activeThreadRef.threadId },
+            void runAtomCommand(
+              appAtomRegistry,
+              tandemListenEnvironment.cancel,
+              {
+                environmentId: activeThreadRef.environmentId,
+                input: { threadId: activeThreadRef.threadId },
+              },
+              { reportFailure: false },
+            ).then((result) => {
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                alert(
+                  m(msg("Failed to cancel Tandem Listen")),
+                  atomCommandFailureMessage(result, m) ?? m(msg("Please try again.")),
+                );
+              }
             });
           },
         });
@@ -1300,6 +1347,8 @@ function OpenCommandPaletteContent() {
     publishedThemes,
     registeredCommands,
     tandemListenAutoSend,
+    tandemListenPermitted,
+    tandemListenState.autoSend,
     tandemListenState.lineCount,
     tandemListenState.listeningHere,
     tandemListenState.visible,

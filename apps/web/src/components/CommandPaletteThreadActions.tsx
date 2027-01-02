@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -332,6 +333,9 @@ export function useCommandPaletteCurrentThreadItems(
   const cancelTandemListen = useAtomCommand(tandemListenEnvironment.cancel, {
     reportFailure: false,
   });
+  const tandemListenPermitted = useAtomValue(
+    tandemListenEnvironment.start.permissionAtom(activeThread?.environmentId ?? null),
+  );
   const { state: tandemListenState, autoSend: tandemListenAutoSend } = useTandemListenState(
     activeThread?.environmentId ?? null,
     activeThread?.id ?? null,
@@ -416,7 +420,7 @@ export function useCommandPaletteCurrentThreadItems(
         hasAssistantReply: latestReply !== null,
       },
       tandemListen: {
-        available: tandemListenState.visible,
+        available: tandemListenPermitted && tandemListenState.visible,
         activeHere: tandemListenState.listeningHere,
         lineCount: tandemListenState.lineCount,
       },
@@ -524,15 +528,19 @@ export function useCommandPaletteCurrentThreadItems(
       return;
     }
     if (actionId === "tandem-listen:toggle") {
+      const clientId = getBackgroundActivityClientId();
       if (tandemListenState.listeningHere) {
         await reportFailure(m(msg("Failed to stop Tandem Listen")), () =>
           stopTandemListen({
             environmentId: threadRef.environmentId,
-            input: { threadId: threadRef.threadId, send: tandemListenAutoSend },
+            input: {
+              threadId: threadRef.threadId,
+              ...(clientId ? { clientId } : {}),
+              send: tandemListenState.autoSend,
+            },
           }),
         );
       } else {
-        const clientId = getBackgroundActivityClientId();
         await reportFailure(m(msg("Failed to start Tandem Listen")), () =>
           startTandemListen({
             environmentId: threadRef.environmentId,

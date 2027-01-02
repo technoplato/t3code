@@ -58,6 +58,7 @@ import {
   savePreferences,
 } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import { syncNitroTandemListenSettingToServers } from "../../state/tandemListen.ts";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/server.ts";
 import {
   cancelVoiceModelDownload,
@@ -744,6 +745,11 @@ export function VoiceScreen() {
   ) {
     try {
       await savePreferences({ [key]: value });
+      if (key === "tandemListenEnabled") {
+        void syncNitroTandemListenSettingToServers({ tandemListenEnabled: value });
+      } else if (key === "tandemListenAutoSend") {
+        void syncNitroTandemListenSettingToServers({ tandemListenAutoSend: value });
+      }
     } catch {
       if (readPreferences()[key] !== value) return;
       const retry = await confirmAlert({

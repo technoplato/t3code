@@ -21,17 +21,25 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 
 import * as ClientViewExport from "../background/ClientViewExport.ts";
 import { emptyFocusedThreadSnapshot } from "../background/focusedThreadProjection.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import * as TandemListenHandlers from "../mcp/toolkits/tandemListen/handlers.ts";
+import { TandemListenToolkit } from "../mcp/toolkits/tandemListen/tools.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as RemoteOpenService from "../remoteOpen/RemoteOpenService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   TandemListenService,
+  extractSelfSpeakerPolicyFromMeta,
   makeWithOptions,
   parseTandemTailStreamLine,
   type TandemTailProcessHandle,
@@ -238,11 +246,21 @@ describe("TandemListenService", () => {
 
         yield* Effect.gen(function* () {
           const service = yield* TandemListenService;
-          // Spawns with `--dedup --lines 0 --json` by default.
+          // Spawns with `--dedup --kinds segment.final,segment.revised,speakers --lines 0 --json`.
           expect(tail.spawnedCalls).toEqual([
             {
               bin: "/Users/test/.local/bin/tandem",
-              args: ["app", "read", "tail", "--dedup", "--lines", "0", "--json"],
+              args: [
+                "app",
+                "read",
+                "tail",
+                "--dedup",
+                "--kinds",
+                "segment.final,segment.revised,speakers",
+                "--lines",
+                "0",
+                "--json",
+              ],
             },
           ]);
 
@@ -269,7 +287,7 @@ describe("TandemListenService", () => {
           expect(diskSnapshots.at(-1)).toMatchObject({ active: true, threadId: threadA });
           yield* Queue.take(eventsQueue); // start snapshot
 
-          // Other speaker & system audio & replay must be ignored.
+          // Other diarized speakers, unlabeled speech, system audio, and replays must be ignored even with byHim: true.
           tail.emitLine({
             type: "record",
             recording: "rec-655",
@@ -279,6 +297,7 @@ describe("TandemListenService", () => {
               segment: "seg-sys",
               index: 100,
               speaker: "system audio: t3",
+              his: true,
               text: "Ignore system audio",
             },
           });
@@ -288,9 +307,36 @@ describe("TandemListenService", () => {
             device: "phone",
             record: {
               kind: "segment.final",
-              segment: "seg-other",
+              segment: "seg-other-diarized",
               index: 101,
+              speaker: "speaker 2",
+              byHim: true,
+              text: "Ignore other diarized speaker",
+            },
+          });
+          tail.emitLine({
+            type: "record",
+            recording: "rec-655",
+            device: "phone",
+            record: {
+              kind: "segment.final",
+              segment: "seg-blank",
+              index: 102,
+              speaker: "",
+              byHim: true,
+              text: "Ignore unlabeled speaker",
+            },
+          });
+          tail.emitLine({
+            type: "record",
+            recording: "rec-655",
+            device: "phone",
+            record: {
+              kind: "segment.final",
+              segment: "seg-other",
+              index: 103,
               speaker: "Mrs Rachel",
+              byHim: true,
               text: "Ignore other speaker",
             },
           });
@@ -301,7 +347,7 @@ describe("TandemListenService", () => {
             record: {
               kind: "segment.final",
               segment: "seg-replay",
-              index: 102,
+              index: 104,
               speaker: "🎩",
               replay: true,
               text: "Ignore replay",
@@ -542,6 +588,8 @@ describe("TandemListenService", () => {
             "tail",
             "--recording",
             "all",
+            "--kinds",
+            "segment.final,segment.revised,speakers",
             "--lines",
             "0",
             "--json",
@@ -686,5 +734,397 @@ describe("TandemListenService", () => {
         }
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it("extracts strict multi-speaker vs solo self-speaker policies from meta.json", () => {
+    const multiSpeakerPolicy = extractSelfSpeakerPolicyFromMeta({
+      speakers: [
+        { id: -10000, label: "system audio: Safari" },
+        { id: 0, label: "speaker 0" },
+        { id: 1, label: "🎩", his: true },
+        { id: 2, label: "speaker 2" },
+        { id: 12, label: "speaker 12 (🎩?)", guessesHim: true },
+      ],
+    });
+    expect(multiSpeakerPolicy.allowUnlabeledFallback).toBe(false);
+    expect([...multiSpeakerPolicy.labels]).toEqual(["🎩", "speaker 12 (🎩?)"]);
+
+    const multiUnidentifiedPolicy = extractSelfSpeakerPolicyFromMeta({
+      speakers: [
+        { id: 0, label: "speaker 0" },
+        { id: 1, label: "speaker 1" },
+      ],
+    });
+    expect(multiUnidentifiedPolicy.allowUnlabeledFallback).toBe(false);
+    expect(multiUnidentifiedPolicy.labels.size).toBe(0);
+
+    const soloPolicy = extractSelfSpeakerPolicyFromMeta({
+      speakers: [
+        { id: -10000, label: "system audio: Safari" },
+        { id: 0, label: "speaker 0" },
+      ],
+    });
+    expect(soloPolicy.allowUnlabeledFallback).toBe(true);
+    expect([...soloPolicy.labels]).toEqual(["speaker 0"]);
+  });
+
+  it.effect(
+    "enforces ServerSettings tandemListenEnabled/autoSend, kills subprocess on disable, gates background captain nav, and keeps --dedup on transient crash",
+    () =>
+      Effect.gen(function* () {
+        const tail = makeFakeTailHarness();
+        let mirrorLive = true;
+        let focusedSnapshot = makeFocusedSnapshot(threadA, {
+          appActive: true,
+          visible: true,
+          clientId: "mobile-iphone-1",
+        });
+        const openedThreads: Array<RemoteOpenThreadInput> = [];
+
+        const settingsLayer = ServerSettings.layerTest({
+          tandemListenEnabled: false,
+          tandemListenAutoSend: false,
+        });
+        const baseLayer = Layer.mergeAll(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-tandem-settings-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+          settingsLayer,
+          Layer.succeed(ServerEnvironment.ServerEnvironment, {
+            getEnvironmentId: Effect.succeed(envId),
+          } as unknown as ServerEnvironment.ServerEnvironment["Service"]),
+          Layer.succeed(ClientViewExport.ClientViewExport, {
+            enabled: true,
+            reportClientActivity: () => Effect.void,
+            removeRpcClient: () => Effect.void,
+            setTandemListenState: () => Effect.void,
+            getFocusedThread: Effect.sync(() => focusedSnapshot),
+            streamFocusedThread: Stream.empty,
+          }),
+          Layer.succeed(RemoteOpenService.RemoteOpenService, {
+            ...RemoteOpenService.RemoteOpenService.defaultValue(),
+            listDevices: Effect.succeed([
+              {
+                id: "iphone",
+                label: "iPhone",
+                platform: "ios" as const,
+                connected: true,
+                installed: true,
+                status: "connected" as const,
+                installedBuildId: "test",
+                installedAt: null,
+                connectedClientIds: ["mobile-iphone-1"],
+                aliases: ["iphone"],
+              },
+            ]),
+            openThread: (input) =>
+              Effect.sync(() => {
+                openedThreads.push(input);
+                return {
+                  ok: true,
+                  deviceId: input.deviceId,
+                  deviceLabel: "iPhone",
+                  transport: "websocket" as const,
+                  detail: "Opened",
+                };
+              }),
+          }),
+          Layer.succeed(ProjectStore.ProjectStoreV2, {
+            list: () => Effect.succeed([{ projectId: projectSilviaId, title: "silvia" }]),
+          } as unknown as ProjectStore.ProjectStoreV2["Service"]),
+          Layer.succeed(ThreadManagementService.ThreadManagementService, {
+            getThreadShell: () =>
+              Effect.succeed({
+                id: threadA,
+                projectId: projectGeneralId,
+                deletedAt: null,
+                archivedAt: null,
+              }),
+            listProjectThreads: () =>
+              Effect.succeed([
+                {
+                  id: captainSilviaId,
+                  projectId: projectSilviaId,
+                  title: "Captain Silvia",
+                  isCaptain: true,
+                  captainKind: "project",
+                },
+              ]),
+            sendToThread: () => Effect.die("autoSend=false must not dispatch sendToThread"),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+        );
+
+        const layer = Layer.effect(
+          TandemListenService,
+          makeWithOptions({
+            tandemBin: "/Users/test/.local/bin/tandem",
+            checkAvailable: () => mirrorLive,
+            readSelfSpeakerLabels: () => new Set(["🎩"]),
+            spawnTail: tail.spawnTail,
+            enableFsWatch: false,
+            writeDiskSnapshot: () => {},
+          }),
+        ).pipe(Layer.provideMerge(baseLayer));
+
+        yield* Effect.gen(function* () {
+          const service = yield* TandemListenService;
+          const settings = yield* ServerSettings.ServerSettingsService;
+
+          // Disabled at startup: zero subprocess spawned and start() rejected.
+          expect(tail.spawnedCalls).toHaveLength(0);
+          expect((yield* service.status).available).toBe(false);
+          const blockedStart = yield* service.start({ threadId: threadA }).pipe(Effect.result);
+          expect(blockedStart._tag).toBe("Failure");
+
+          // Re-enabling spawns tail subprocess and marks service available.
+          const eventsQueue = yield* Queue.unbounded<TandemListenStreamEvent>();
+          const streamFiber = yield* service.streamEvents.pipe(
+            Stream.runForEach((event) => Queue.offer(eventsQueue, event).pipe(Effect.asVoid)),
+            Effect.forkScoped,
+          );
+          yield* Queue.take(eventsQueue); // initial disabled snapshot
+
+          yield* settings.updateSettings({ tandemListenEnabled: true });
+          const enabledEvent = yield* Queue.take(eventsQueue);
+          expect(enabledEvent.status.available).toBe(true);
+          expect(tail.spawnedCalls).toHaveLength(1);
+
+          // Voice "listen" honors ServerSettings tandemListenAutoSend=false and populates stopId/targetClientId.
+          tail.emitLine({
+            type: "record",
+            recording: "rec-655",
+            device: "phone",
+            record: {
+              kind: "segment.final",
+              segment: "seg-l",
+              index: 1,
+              speaker: "🎩",
+              text: "Listen",
+            },
+          });
+          const startedEvt = yield* Queue.take(eventsQueue);
+          expect(startedEvt.status.active).toBe(true);
+          expect(startedEvt.status.autoSend).toBe(false);
+
+          // Non-matching "switch to captain mode" during Listen is kept as dictated speech (not swallowed).
+          tail.emitLine({
+            type: "record",
+            recording: "rec-655",
+            device: "phone",
+            record: {
+              kind: "segment.final",
+              segment: "seg-dict",
+              index: 2,
+              speaker: "🎩",
+              text: "switch to captain mode",
+            },
+          });
+          const dictatedEvt = yield* Queue.take(eventsQueue);
+          expect(dictatedEvt.type).toBe("line.appended");
+
+          // In-place segment.revised updates the line cleanly.
+          tail.emitLine({
+            type: "record",
+            recording: "rec-655",
+            device: "phone",
+            record: {
+              kind: "segment.revised",
+              segment: "seg-dict",
+              index: 2,
+              speaker: "🎩",
+              text: "Switch to captain mode please.",
+            },
+          });
+          const revisedEvt = yield* Queue.take(eventsQueue);
+          expect(revisedEvt.type).toBe("line.revised");
+
+          // Voice "stop" leaves draft unsent because autoSend=false, with stopId and targetClientId.
+          tail.emitLine({
+            type: "record",
+            recording: "rec-655",
+            device: "phone",
+            record: {
+              kind: "segment.final",
+              segment: "seg-s",
+              index: 3,
+              speaker: "🎩",
+              text: "Stop",
+            },
+          });
+          const stoppedEvt = yield* Queue.take(eventsQueue);
+          expect(stoppedEvt.type).toBe("session.stopped");
+          if (stoppedEvt.type === "session.stopped") {
+            expect(stoppedEvt.result.sent).toBe(false);
+            expect(stoppedEvt.result.text).toBe("Switch to captain mode please.");
+            expect(stoppedEvt.result.stopId).toBeTruthy();
+            expect(stoppedEvt.result.targetClientId).toBe("mobile-iphone-1");
+          }
+
+          // Backgrounded T3 must NOT hijack navigation on "go to Captain Silvia".
+          focusedSnapshot = makeFocusedSnapshot(threadA, {
+            appActive: false,
+            visible: false,
+            clientId: "mobile-iphone-1",
+          });
+          tail.emitLine({
+            type: "record",
+            recording: "rec-655",
+            device: "phone",
+            record: {
+              kind: "segment.final",
+              segment: "seg-bg",
+              index: 4,
+              speaker: "🎩",
+              text: "Go to Captain Silvia",
+            },
+          });
+          // Start a session, then turn tandemListenEnabled=false -> kills subprocess and cancels session.
+          yield* service.start({ threadId: threadA, clientId: "mobile-iphone-1" });
+          yield* Queue.take(eventsQueue); // start snapshot
+          expect(openedThreads).toHaveLength(0);
+
+          yield* settings.updateSettings({ tandemListenEnabled: false });
+          const cancelledEvt = yield* Queue.take(eventsQueue);
+          expect(cancelledEvt.type).toBe("session.cancelled");
+          expect(cancelledEvt.status.available).toBe(false);
+          expect(cancelledEvt.status.active).toBe(false);
+          expect(tail.getKillCount()).toBe(1);
+
+          // Re-enable, start a session, then drop mirror availability on exit -> session auto-cancels and --dedup is preserved.
+          yield* settings.updateSettings({ tandemListenEnabled: true });
+          yield* Queue.take(eventsQueue); // available snapshot
+          expect(tail.spawnedCalls[1]?.args).toContain("--dedup");
+
+          yield* service.start({ threadId: threadA, clientId: "mobile-iphone-1" });
+          yield* Queue.take(eventsQueue); // active snapshot
+          mirrorLive = false;
+          tail.emitExit(1, "");
+          const droppedEvt = yield* Queue.take(eventsQueue);
+          expect(droppedEvt.type).toBe("session.cancelled");
+          expect(droppedEvt.status.available).toBe(false);
+          expect(droppedEvt.status.active).toBe(false);
+
+          yield* Fiber.interrupt(streamFiber);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect(
+    "blocks outside/narrowed MCP callers from stopping or cancelling Tandem Listen without threadId or above their runtime mode",
+    () =>
+      Effect.gen(function* () {
+        const tail = makeFakeTailHarness();
+        const fullAccessShell = McpToolAccessTestkit.liveThreadShell(threadA, {
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        const baseLayer = Layer.mergeAll(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-tandem-mcp-auth-" }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+          Layer.succeed(ServerEnvironment.ServerEnvironment, {
+            getEnvironmentId: Effect.succeed(envId),
+          } as unknown as ServerEnvironment.ServerEnvironment["Service"]),
+          Layer.succeed(
+            ClientViewExport.ClientViewExport,
+            ClientViewExport.ClientViewExport.defaultValue(),
+          ),
+          Layer.succeed(
+            RemoteOpenService.RemoteOpenService,
+            RemoteOpenService.RemoteOpenService.defaultValue(),
+          ),
+          Layer.succeed(ThreadManagementService.ThreadManagementService, {
+            getThreadShell: (id: ThreadId) =>
+              Effect.succeed(id === threadA ? fullAccessShell : null),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+        );
+
+        const tandemLayer = Layer.effect(
+          TandemListenService,
+          makeWithOptions({
+            tandemBin: "/Users/test/.local/bin/tandem",
+            checkAvailable: () => true,
+            spawnTail: tail.spawnTail,
+            enableFsWatch: false,
+            writeDiskSnapshot: () => {},
+          }),
+        ).pipe(Layer.provideMerge(baseLayer));
+
+        const handlersLayer = McpToolAccess.HandlersLayer.layer(TandemListenHandlers.layer).pipe(
+          Layer.provideMerge(tandemLayer),
+        );
+
+        const supervisedOutsideClient: McpInvocationContext.McpInvocationScope = {
+          environmentId: envId,
+          requestNamespace: "client:narrowed",
+          thread: undefined,
+          client: {
+            sessionId: "session-narrowed",
+            label: "Narrowed Client",
+            access: "approval-required",
+          },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        };
+
+        const fullAccessOutsideClient: McpInvocationContext.McpInvocationScope = {
+          environmentId: envId,
+          requestNamespace: "client:full",
+          thread: undefined,
+          client: { sessionId: "session-full", label: "Full Client", access: "full-access" },
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 0,
+        };
+
+        yield* Effect.gen(function* () {
+          const service = yield* TandemListenService;
+          yield* service.start({ threadId: threadA, clientId: "mac-1", autoSend: false });
+          const toolkit = yield* TandemListenToolkit;
+
+          const callTool = (
+            scope: McpInvocationContext.McpInvocationScope,
+            args: {
+              readonly action: "start" | "stop" | "cancel" | "status";
+              readonly threadId?: ThreadId;
+              readonly send?: boolean;
+            },
+          ) =>
+            toolkit
+              .handle("t3_tandem_listen", args)
+              .pipe(
+                Stream.unwrap,
+                Stream.run(Sink.last()),
+                Effect.flatMap(Effect.fromOption),
+                Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+              );
+
+          // Omitting threadId on stop/cancel from an outside client MUST be rejected (no wildcard hijack).
+          const stopWithoutThread = yield* callTool(fullAccessOutsideClient, {
+            action: "stop",
+            send: true,
+          });
+          expect(stopWithoutThread.result).toMatchObject({ code: "invalid_request" });
+
+          const cancelWithoutThread = yield* callTool(fullAccessOutsideClient, {
+            action: "cancel",
+          });
+          expect(cancelWithoutThread.result).toMatchObject({ code: "invalid_request" });
+          expect((yield* service.status).active).toBe(true);
+
+          // Narrowed client targeting a full-access thread MUST be refused by McpToolAccess.writesThreads.
+          const narrowedStop = yield* callTool(supervisedOutsideClient, {
+            action: "stop",
+            threadId: threadA,
+            send: true,
+          });
+          expect(narrowedStop.result).toMatchObject({ code: "runtime_mode_escalation_denied" });
+          expect((yield* service.status).active).toBe(true);
+
+          // Read-only status still succeeds for narrowed client.
+          const statusRes = yield* callTool(supervisedOutsideClient, { action: "status" });
+          expect(statusRes.result).toMatchObject({ active: true, threadId: threadA });
+        }).pipe(Effect.provide(handlersLayer));
+      }),
   );
 });

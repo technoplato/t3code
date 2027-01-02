@@ -12,7 +12,9 @@ import {
   deriveTandemListenThreadState,
   extractStoppedTandemDraftForThread,
   formatTandemListenTranscript,
+  markTandemStopDraftConsumed,
   mergeTandemTranscriptIntoDraft,
+  resetConsumedTandemStopDraftsForTests,
   resolveTandemListenStatus,
 } from "./index.ts";
 
@@ -117,13 +119,16 @@ describe("client-runtime tandemListen", () => {
     expect(mergeTandemTranscriptIntoDraft("Prefix ", "Hello world.")).toBe("Prefix Hello world.");
   });
 
-  it("extracts stopped unsent transcript drafts only for the matching thread", () => {
+  it("deduplicates stopped unsent drafts across devices and across remounts/revisits", () => {
+    resetConsumedTandemStopDraftsForTests();
     const unsentEvent: TandemListenStreamEvent = {
       type: "session.stopped",
       status: { ...EMPTY_TANDEM_LISTEN_STATUS, available: true },
       result: {
         stopped: true,
         sent: false,
+        stopId: "stop-uuid-1",
+        targetClientId: "iphone-1",
         threadId: threadA,
         text: "Leave this in draft",
         lineCount: 1,
@@ -138,10 +143,25 @@ describe("client-runtime tandemListen", () => {
       result: { ...unsentEvent.result, sent: true },
     };
 
-    expect(extractStoppedTandemDraftForThread(unsentEvent, threadA)?.text).toBe(
-      "Leave this in draft",
-    );
-    expect(extractStoppedTandemDraftForThread(unsentEvent, threadB)).toBeNull();
-    expect(extractStoppedTandemDraftForThread(sentEvent, threadA)).toBeNull();
+    // Other open clients (and unknown client ids) must not duplicate or steal focus.
+    expect(extractStoppedTandemDraftForThread(unsentEvent, threadA, "desktop-1")).toBeNull();
+    expect(extractStoppedTandemDraftForThread(unsentEvent, threadA, null)).toBeNull();
+    expect(extractStoppedTandemDraftForThread(unsentEvent, threadB, "iphone-1")).toBeNull();
+    expect(extractStoppedTandemDraftForThread(sentEvent, threadA, "iphone-1")).toBeNull();
+
+    // Target client extracts once; subsequent remounts / thread revisits are suppressed.
+    const first = extractStoppedTandemDraftForThread(unsentEvent, threadA, "iphone-1");
+    expect(first).toEqual({ eventKey: "stop-uuid-1", text: "Leave this in draft" });
+    markTandemStopDraftConsumed(first!.eventKey);
+    expect(extractStoppedTandemDraftForThread(unsentEvent, threadA, "iphone-1")).toBeNull();
+
+    // A later distinct stop with the same text and a new stopId extracts cleanly once.
+    const secondEvent: TandemListenStreamEvent = {
+      ...unsentEvent,
+      result: { ...unsentEvent.result, stopId: "stop-uuid-2" },
+    };
+    const second = extractStoppedTandemDraftForThread(secondEvent, threadA, "iphone-1");
+    expect(second).toEqual({ eventKey: "stop-uuid-2", text: "Leave this in draft" });
+    resetConsumedTandemStopDraftsForTests();
   });
 });

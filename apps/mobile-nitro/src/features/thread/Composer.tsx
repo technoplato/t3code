@@ -22,6 +22,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   extractStoppedTandemDraftForThread,
+  markTandemStopDraftConsumed,
   mergeTandemTranscriptIntoDraft,
 } from "@t3tools/client-runtime/tandem-listen";
 import {
@@ -1733,7 +1734,6 @@ export const Composer = memo(function Composer(props: {
     autoSend: tandemListenAutoSend,
   } = useTandemListenState(environmentId, props.threadRef.threadId);
   const [tandemListenBusy, setTandemListenBusy] = useState(false);
-  const handledTandemDraftKeyRef = useRef<string | null>(null);
 
   const handleStartTandemListen = async () => {
     if (!canOperate || tandemListenBusy) return;
@@ -1759,9 +1759,14 @@ export const Composer = memo(function Composer(props: {
   const handleStopTandemListen = async (send: boolean) => {
     if (tandemListenBusy) return;
     setTandemListenBusy(true);
+    const clientId = currentNitroClientId();
     const result = await runAtomCommand(appAtomRegistry, tandemListenEnvironment.stop, {
       environmentId,
-      input: { threadId: props.threadRef.threadId, send },
+      input: {
+        threadId: props.threadRef.threadId,
+        ...(clientId ? { clientId } : {}),
+        send,
+      },
     });
     setTandemListenBusy(false);
     if (result._tag === "Failure") {
@@ -1792,7 +1797,7 @@ export const Composer = memo(function Composer(props: {
     if (!tandemListenState.visible || !canOperate) return;
     recordNitroClientViewGesture();
     if (tandemListenState.listeningHere) {
-      void handleStopTandemListen(tandemListenAutoSend);
+      void handleStopTandemListen(tandemListenState.autoSend);
     } else {
       void handleStartTandemListen();
     }
@@ -1801,11 +1806,11 @@ export const Composer = memo(function Composer(props: {
   const stoppedTandemDraft = extractStoppedTandemDraftForThread(
     tandemListenEvent,
     props.threadRef.threadId,
+    currentNitroClientId(),
   );
   useEffect(() => {
     if (stoppedTandemDraft === null) return;
-    if (handledTandemDraftKeyRef.current === stoppedTandemDraft.eventKey) return;
-    handledTandemDraftKeyRef.current = stoppedTandemDraft.eventKey;
+    markTandemStopDraftConsumed(stoppedTandemDraft.eventKey);
     const nextText = mergeTandemTranscriptIntoDraft(draftRef.current, stoppedTandemDraft.text);
     replaceDraft(nextText, nextText.length);
     setSummonedKey(composerKey);

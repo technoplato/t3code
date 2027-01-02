@@ -21,6 +21,7 @@ import {
   microphoneEntryKey,
 } from "../../lib/microphonePriority";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
+import { syncMobileTandemListenSettingToServers } from "../../state/tandemListen";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
@@ -306,7 +307,10 @@ export function SettingsVoiceRouteScreen() {
               !AsyncResult.isSuccess(preferences) || preferences.value.tandemListenEnabled !== false
             }
             disabled={!AsyncResult.isSuccess(preferences) || preferences.waiting}
-            onValueChange={(tandemListenEnabled) => void savePreferences({ tandemListenEnabled })}
+            onValueChange={(tandemListenEnabled) => {
+              void savePreferences({ tandemListenEnabled });
+              void syncMobileTandemListenSettingToServers({ tandemListenEnabled });
+            }}
           />
           <SettingsSwitchRow
             label={gt`Auto-send on Stop`}
@@ -320,7 +324,10 @@ export function SettingsVoiceRouteScreen() {
               preferences.waiting ||
               preferences.value.tandemListenEnabled === false
             }
-            onValueChange={(tandemListenAutoSend) => void savePreferences({ tandemListenAutoSend })}
+            onValueChange={(tandemListenAutoSend) => {
+              void savePreferences({ tandemListenAutoSend });
+              void syncMobileTandemListenSettingToServers({ tandemListenAutoSend });
+            }}
           />
         </SettingsSection>
         <SettingsSection title={gt`Transcribe on`}>

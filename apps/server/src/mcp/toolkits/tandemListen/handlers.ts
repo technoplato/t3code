@@ -24,11 +24,24 @@ export const layer = McpToolAccess.toLayer(
               case "status":
                 return yield* tandemListen.status;
               case "cancel":
-                return yield* tandemListen.cancel(threadId === undefined ? {} : { threadId });
+                if (threadId === undefined) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message:
+                      "`threadId` is required when calling `t3_tandem_listen` with `cancel`.",
+                  });
+                }
+                return yield* tandemListen.cancel({ threadId });
               case "stop":
+                if (threadId === undefined) {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: "`threadId` is required when calling `t3_tandem_listen` with `stop`.",
+                  });
+                }
                 return yield* tandemListen
                   .stop({
-                    ...(threadId === undefined ? {} : { threadId }),
+                    threadId,
                     ...(input.send === undefined ? {} : { send: input.send }),
                   })
                   .pipe(

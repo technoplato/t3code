@@ -140,13 +140,34 @@ export interface StoppedTandemListenDraft {
   readonly text: string;
 }
 
+const MAX_CONSUMED_STOP_DRAFT_KEYS = 128;
+const consumedStopDraftKeys = new Set<string>();
+
+export function hasConsumedTandemStopDraft(eventKey: string): boolean {
+  return consumedStopDraftKeys.has(eventKey);
+}
+
+export function markTandemStopDraftConsumed(eventKey: string): void {
+  if (consumedStopDraftKeys.has(eventKey)) return;
+  consumedStopDraftKeys.add(eventKey);
+  if (consumedStopDraftKeys.size > MAX_CONSUMED_STOP_DRAFT_KEYS) {
+    const oldest = consumedStopDraftKeys.values().next().value;
+    if (oldest !== undefined) consumedStopDraftKeys.delete(oldest);
+  }
+}
+
+export function resetConsumedTandemStopDraftsForTests(): void {
+  consumedStopDraftKeys.clear();
+}
+
 /**
  * Extracts a one-time composer draft insertion when a Tandem Listen session stops with
- * `sent: false` (user toggled auto-send off or pressed "Edit draft") on the given thread.
+ * `sent: false` on the given thread and matching target client (if set).
  */
 export function extractStoppedTandemDraftForThread(
   event: TandemListenStreamEvent | null | undefined,
   threadId: ThreadId | null,
+  currentClientId?: string | null,
 ): StoppedTandemListenDraft | null {
   if (
     !event ||
@@ -158,14 +179,28 @@ export function extractStoppedTandemDraftForThread(
   ) {
     return null;
   }
+  const targetClientId = event.result.targetClientId ?? null;
+  if (
+    targetClientId !== null &&
+    currentClientId !== undefined &&
+    targetClientId !== currentClientId
+  ) {
+    return null;
+  }
   const text = event.result.text.trim();
   if (text.length === 0) return null;
-  const segKey =
-    event.result.lastSegment?.segmentId ??
-    event.result.lastSegment?.at ??
-    String(event.result.lineCount);
+  const eventKey =
+    event.result.stopId ??
+    `${threadId}:${
+      event.result.lastSegment?.segmentId ??
+      event.result.lastSegment?.at ??
+      String(event.result.lineCount)
+    }:${text.length}:${text.slice(-24)}`;
+  if (consumedStopDraftKeys.has(eventKey)) {
+    return null;
+  }
   return {
-    eventKey: `${threadId}:${segKey}:${text.length}:${text.slice(-24)}`,
+    eventKey,
     text,
   };
 }

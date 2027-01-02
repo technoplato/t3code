@@ -714,8 +714,6 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
   voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
-  tandemListenEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  tandemListenAutoSend: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   readAloud: ReadAloudPreference,
   /** Timestamp of the latest Read Aloud save on this device (0 means pre-sync default/unset). */
   readAloudUpdatedAt: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
@@ -2011,6 +2009,10 @@ export const ServerSettings = Schema.Struct({
 
   /** Opt-in local client-view snapshot export (`client-view.json` in the state dir); off by default. */
   exportClientView: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Enables server-side Tandem Listen tailing and hands-free voice commands on this environment. */
+  tandemListenEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** When true, stopping Tandem Listen sends immediately instead of leaving lines in the draft. */
+  tandemListenAutoSend: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /**
    * Project or thread ids whose completions ring the phone; others stay unread without a push.
    * Empty rings for all. Questions, approvals and failures always ring.
@@ -2671,6 +2673,8 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   goldStandardEnabled: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
+  tandemListenEnabled: Schema.optionalKey(Schema.Boolean),
+  tandemListenAutoSend: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   captainModeEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),

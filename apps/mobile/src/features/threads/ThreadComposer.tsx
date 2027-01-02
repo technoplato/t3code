@@ -171,6 +171,7 @@ import {
 } from "../voice-input/TandemListenControls";
 import {
   extractStoppedTandemDraftForThread,
+  markTandemStopDraftConsumed,
   mergeTandemTranscriptIntoDraft,
 } from "@t3tools/client-runtime/tandem-listen";
 import { getCurrentMobileClientId } from "../../connection/background-activity";
@@ -781,7 +782,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const stopTandemListen = useAtomCommand(tandemListenEnvironment.stop);
   const cancelTandemListen = useAtomCommand(tandemListenEnvironment.cancel);
   const [tandemListenBusy, setTandemListenBusy] = useState(false);
-  const handledTandemDraftKeyRef = useRef<string | null>(null);
 
   const handleStartTandemListen = async () => {
     if (!props.canOperateThread || tandemListenBusy) return;
@@ -804,9 +804,14 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const handleStopTandemListen = async (send: boolean) => {
     if (tandemListenBusy) return;
     setTandemListenBusy(true);
+    const clientId = getCurrentMobileClientId();
     const result = await stopTandemListen({
       environmentId: props.environmentId,
-      input: { threadId: props.selectedThread.id, send },
+      input: {
+        threadId: props.selectedThread.id,
+        ...(clientId ? { clientId } : {}),
+        send,
+      },
     });
     setTandemListenBusy(false);
     if (result._tag === "Failure") {
@@ -830,24 +835,25 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const toggleTandemListen = () => {
     if (!tandemListenState.visible || !props.canOperateThread) return;
     if (tandemListenState.listeningHere) {
-      void handleStopTandemListen(tandemListenAutoSend);
+      void handleStopTandemListen(tandemListenState.autoSend);
     } else {
       void handleStartTandemListen();
     }
   };
 
+  const { onSummonedChange } = props;
   const stoppedTandemDraft = extractStoppedTandemDraftForThread(
     tandemListenEvent,
     props.selectedThread.id,
+    getCurrentMobileClientId(),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- inserts unsent Tandem Listen transcript into the mobile draft once per stop event
   useEffect(() => {
     if (stoppedTandemDraft === null) return;
-    if (handledTandemDraftKeyRef.current === stoppedTandemDraft.eventKey) return;
-    handledTandemDraftKeyRef.current = stoppedTandemDraft.eventKey;
+    markTandemStopDraftConsumed(stoppedTandemDraft.eventKey);
     onChangeDraftMessage(mergeTandemTranscriptIntoDraft(draftMessage, stoppedTandemDraft.text));
-    props.onSummonedChange?.(true);
-  }, [stoppedTandemDraft, draftMessage, onChangeDraftMessage, props]);
+    onSummonedChange?.(true);
+  }, [stoppedTandemDraft, draftMessage, onChangeDraftMessage, onSummonedChange]);
 
   const dictationDockMode = resolveDictationDockMode({
     phase: voiceInput.state.phase,

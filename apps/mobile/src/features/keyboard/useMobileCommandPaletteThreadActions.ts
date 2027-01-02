@@ -229,9 +229,18 @@ export function useMobileCommandPaletteThreadActions(input: {
   const forkFromRun = useAtomCommand(threadEnvironment.forkFromRun, "fork thread");
   const openThreadOnDevice = useAtomCommand(remoteOpenEnvironment.openThread);
   const remoteOpenDevices = useRemoteOpenDevices(activeThread?.environmentId ?? null);
-  const startTandemListen = useAtomCommand(tandemListenEnvironment.start);
-  const stopTandemListen = useAtomCommand(tandemListenEnvironment.stop);
-  const cancelTandemListen = useAtomCommand(tandemListenEnvironment.cancel);
+  const startTandemListen = useAtomCommand(tandemListenEnvironment.start, {
+    reportFailure: false,
+  });
+  const stopTandemListen = useAtomCommand(tandemListenEnvironment.stop, {
+    reportFailure: false,
+  });
+  const cancelTandemListen = useAtomCommand(tandemListenEnvironment.cancel, {
+    reportFailure: false,
+  });
+  const tandemListenPermitted = useAtomValue(
+    tandemListenEnvironment.start.permissionAtom(activeThread?.environmentId ?? null),
+  );
   const { state: tandemListenState, autoSend: tandemListenAutoSend } = useTandemListenState(
     activeThread?.environmentId ?? null,
     activeThread?.id ?? null,
@@ -381,7 +390,7 @@ export function useMobileCommandPaletteThreadActions(input: {
         hasAssistantReply: latestReply !== null,
       },
       tandemListen: {
-        available: tandemListenState.visible,
+        available: tandemListenPermitted && tandemListenState.visible,
         activeHere: tandemListenState.listeningHere,
         lineCount: tandemListenState.lineCount,
       },
@@ -455,13 +464,21 @@ export function useMobileCommandPaletteThreadActions(input: {
       return;
     }
     if (actionId === "tandem-listen:toggle") {
+      const clientId = getCurrentMobileClientId();
       if (tandemListenState.listeningHere) {
         void stopTandemListen({
           environmentId: activeThread.environmentId,
-          input: { threadId: activeThread.id, send: tandemListenAutoSend },
+          input: {
+            threadId: activeThread.id,
+            ...(clientId ? { clientId } : {}),
+            send: tandemListenState.autoSend,
+          },
+        }).then((result) => {
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            Dialog.alert(gt`Failed to stop Tandem Listen`, gt`Please try again.`);
+          }
         });
       } else {
-        const clientId = getCurrentMobileClientId();
         void startTandemListen({
           environmentId: activeThread.environmentId,
           input: {
@@ -469,6 +486,10 @@ export function useMobileCommandPaletteThreadActions(input: {
             ...(clientId ? { clientId } : {}),
             autoSend: tandemListenAutoSend,
           },
+        }).then((result) => {
+          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+            Dialog.alert(gt`Failed to start Tandem Listen`, gt`Please try again.`);
+          }
         });
       }
       return;
@@ -477,6 +498,10 @@ export function useMobileCommandPaletteThreadActions(input: {
       void cancelTandemListen({
         environmentId: activeThread.environmentId,
         input: { threadId: activeThread.id },
+      }).then((result) => {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          Dialog.alert(gt`Failed to cancel Tandem Listen`, gt`Please try again.`);
+        }
       });
       return;
     }

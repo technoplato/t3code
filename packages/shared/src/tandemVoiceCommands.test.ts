@@ -66,22 +66,46 @@ describe("parseTandemVoiceCommand", () => {
 });
 
 describe("isTandemSpeakerAllowed", () => {
-  it("allows self speakers and rejects system audio, replays, and other named speakers", () => {
+  it("allows explicit self speakers and rejects other diarized, unlabeled, system, and replay speech", () => {
     expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "🎩" })).toBe(true);
     expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "🧢" })).toBe(true);
-    expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "speaker 0" })).toBe(true);
-    expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "" })).toBe(true);
+    expect(
+      isTandemSpeakerAllowed(
+        { kind: "segment.final", speaker: "speaker 12 (🎩?)" },
+        new Set(["speaker 12 (🎩?)"]),
+      ),
+    ).toBe(true);
     expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "🦊" }, new Set(["🦊"]))).toBe(
       true,
     );
     expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "Alice", his: true })).toBe(
       true,
     );
+    expect(
+      isTandemSpeakerAllowed({ kind: "segment.final", speaker: "" }, null, {
+        allowUnlabeledFallback: true,
+      }),
+    ).toBe(true);
 
-    expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "system audio: t3" })).toBe(
-      false,
-    );
-    expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "Mrs Rachel" })).toBe(false);
+    // Multi-speaker fail-closed checks: blank, generic speaker N, and recording-level byHim are NOT self proof.
+    expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "" })).toBe(false);
+    expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "", byHim: true })).toBe(false);
+    expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "speaker 0" })).toBe(false);
+    expect(
+      isTandemSpeakerAllowed(
+        { kind: "segment.final", speaker: "speaker 2", byHim: true },
+        new Set(["🎩"]),
+      ),
+    ).toBe(false);
+    expect(
+      isTandemSpeakerAllowed(
+        { kind: "segment.final", speaker: "Mrs Rachel", byHim: true },
+        new Set(["🎩"]),
+      ),
+    ).toBe(false);
+    expect(
+      isTandemSpeakerAllowed({ kind: "segment.final", speaker: "system audio: t3", his: true }),
+    ).toBe(false);
     expect(isTandemSpeakerAllowed({ kind: "segment.final", speaker: "🎩", replay: true })).toBe(
       false,
     );

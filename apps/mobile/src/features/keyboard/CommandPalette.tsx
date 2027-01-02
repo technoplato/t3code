@@ -903,16 +903,6 @@ export function CommandPalette(props: {
         run: () => runCommand("toggleCaptainThreads"),
       });
     }
-    if (registeredCommands.has("toggleTandemListen")) {
-      actions.push({
-        key: "toggleTandemListen",
-        kind: "action",
-        icon: "waveform",
-        title: gt`Toggle Tandem Listen`,
-        searchTerms: ["tandem", "listen", "voice", "speech", "hands free"],
-        run: () => runCommand("toggleTandemListen"),
-      });
-    }
     if (activeThread === null) {
       actions.push(...globalReadAloudActionItems);
     }

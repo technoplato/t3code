@@ -57,16 +57,20 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as RemoteOpenService from "../remoteOpen/RemoteOpenService.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 const STATE_FILE_MODE = 0o600;
 const STREAM_PUBSUB_CAPACITY = 128;
 const MAX_SESSION_LINES = 500;
 const MAX_SESSION_CHARS = 100_000;
 const MAX_RECENT_UTTERANCES = 48;
+const MAX_SPEAKER_CACHE_ENTRIES = 64;
 const ECHO_DEDUP_WINDOW_MS = 12_000;
 const FS_WATCH_DEBOUNCE_MS = 250;
 const RESTART_BACKOFF_INITIAL_MS = 1_500;
 const RESTART_BACKOFF_MAX_MS = 30_000;
+const KILL_GRACE_MS = 3_000;
+const TAIL_RECORD_KINDS = "segment.final,segment.revised,speakers";
 
 const encodeDiskSnapshot = Schema.encodeSync(Schema.fromJsonString(TandemListenDiskSnapshot));
 
@@ -100,12 +104,20 @@ export type TandemListenLifecycleEvent =
       readonly threadId: ThreadId;
     };
 
+export interface TandemSelfSpeakerPolicy {
+  readonly labels: ReadonlySet<string>;
+  readonly allowUnlabeledFallback: boolean;
+}
+
 export interface TandemListenDependencies {
   readonly mirrorRoot?: string | undefined;
   readonly tandemBin?: string | undefined;
   readonly checkAvailable?: (() => boolean) | undefined;
   readonly readSelfSpeakerLabels?:
     | ((folderOrRecording: string | undefined) => ReadonlySet<string>)
+    | undefined;
+  readonly readSelfSpeakerPolicy?:
+    | ((folderOrRecording: string | undefined) => TandemSelfSpeakerPolicy)
     | undefined;
   readonly spawnTail?:
     | ((bin: string, args: ReadonlyArray<string>) => TandemTailProcessHandle)
@@ -148,11 +160,14 @@ function isTandemCliBin(binPath: string): boolean {
   return NodePath.basename(binPath).toLowerCase() === "tandem";
 }
 
-function buildTailArgs(binPath: string, useDedup: boolean): ReadonlyArray<string> {
+function buildTailArgs(
+  binPath: string,
+  options: { readonly useDedup: boolean; readonly useKinds: boolean },
+): ReadonlyArray<string> {
   const prefix = isTandemCliBin(binPath) ? ["app", "read", "tail"] : ["tail"];
-  return useDedup
-    ? [...prefix, "--dedup", "--lines", "0", "--json"]
-    : [...prefix, "--recording", "all", "--lines", "0", "--json"];
+  const modeArgs = options.useDedup ? ["--dedup"] : ["--recording", "all"];
+  const kindsArgs = options.useKinds ? ["--kinds", TAIL_RECORD_KINDS] : [];
+  return [...prefix, ...modeArgs, ...kindsArgs, "--lines", "0", "--json"];
 }
 
 function readJsonFileSafe(filePath: string): Record<string, unknown> | null {
@@ -166,28 +181,46 @@ function readJsonFileSafe(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function extractSelfSpeakersFromMeta(meta: Record<string, unknown> | null): ReadonlySet<string> {
+function readFileMtimeMsSafe(filePath: string): number | null {
+  try {
+    return NodeFS.statSync(filePath).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts explicit self speakers (`his` / `guessesHim`) from recording `meta.json`.
+ * Only allows solo unlabeled / `speaker 0` fallback when `meta.json` has <= 1 non-system speaker.
+ */
+export function extractSelfSpeakerPolicyFromMeta(
+  meta: Record<string, unknown> | null,
+): TandemSelfSpeakerPolicy {
   const labels = new Set<string>();
   const speakers = Array.isArray(meta?.speakers) ? meta.speakers : [];
+  const nonSystemSpeakers: Array<{ readonly id: unknown; readonly label: string }> = [];
+
   for (const entry of speakers) {
     if (!entry || typeof entry !== "object") continue;
     const speaker = entry as Record<string, unknown>;
     const label = typeof speaker.label === "string" ? speaker.label.trim() : "";
     if (!label) continue;
+    if (/^system\s+audio/i.test(label)) continue;
+    nonSystemSpeakers.push({ id: speaker.id, label });
     if (speaker.his === true || speaker.guessesHim === true) {
       labels.add(label);
     }
   }
-  if (labels.size === 0) {
-    const zero = speakers.find(
-      (entry): entry is Record<string, unknown> =>
-        Boolean(entry) && typeof entry === "object" && (entry as Record<string, unknown>).id === 0,
-    );
-    if (typeof zero?.label === "string" && zero.label.trim().length > 0) {
-      labels.add(zero.label.trim());
+
+  if (labels.size === 0 && meta !== null && nonSystemSpeakers.length <= 1) {
+    const solo = nonSystemSpeakers[0];
+    if (solo) {
+      labels.add(solo.label);
     }
+    return { labels, allowUnlabeledFallback: true };
   }
-  return labels;
+
+  return { labels, allowUnlabeledFallback: false };
 }
 
 /**
@@ -222,21 +255,23 @@ export function hasLiveTandemMirror(mirrorRoot: string, tandemBin: string): bool
   return false;
 }
 
-function defaultReadSelfSpeakerLabels(
+function resolveMetaFilePath(mirrorRoot: string, folderOrRecording: string | undefined): string {
+  if (folderOrRecording) {
+    const directPath = NodePath.join(mirrorRoot, "recordings", folderOrRecording, "meta.json");
+    if (NodeFS.existsSync(directPath)) return directPath;
+  }
+  return NodePath.join(mirrorRoot, "current", "meta.json");
+}
+
+function defaultReadSelfSpeakerPolicy(
   mirrorRoot: string,
   folderOrRecording: string | undefined,
-): ReadonlySet<string> {
-  if (folderOrRecording) {
-    const directMeta = readJsonFileSafe(
-      NodePath.join(mirrorRoot, "recordings", folderOrRecording, "meta.json"),
-    );
-    if (directMeta) {
-      return extractSelfSpeakersFromMeta(directMeta);
-    }
-  }
-  return extractSelfSpeakersFromMeta(
-    readJsonFileSafe(NodePath.join(mirrorRoot, "current", "meta.json")),
-  );
+): { readonly mtimeMs: number | null; readonly policy: TandemSelfSpeakerPolicy } {
+  const metaPath = resolveMetaFilePath(mirrorRoot, folderOrRecording);
+  return {
+    mtimeMs: readFileMtimeMsSafe(metaPath),
+    policy: extractSelfSpeakerPolicyFromMeta(readJsonFileSafe(metaPath)),
+  };
 }
 
 const MAX_STDERR_CHARS = 2_048;
@@ -248,10 +283,15 @@ function defaultSpawnTail(binPath: string, args: ReadonlyArray<string>): TandemT
   let buffer = "";
   let stderrBuffer = "";
   let exitFired = false;
+  let killTimer: ReturnType<typeof setTimeout> | null = null;
   const lineHandlers: Array<(line: string) => void> = [];
   const exitHandlers: Array<(code: number | null, stderr?: string) => void> = [];
 
   const fireExit = (code: number | null) => {
+    if (killTimer !== null) {
+      clearTimeout(killTimer);
+      killTimer = null;
+    }
     if (exitFired) return;
     exitFired = true;
     const stderr = stderrBuffer.trim();
@@ -292,10 +332,23 @@ function defaultSpawnTail(binPath: string, args: ReadonlyArray<string>): TandemT
       exitHandlers.push(handler);
     },
     kill: () => {
+      if (exitFired) return;
       try {
         child.kill("SIGTERM");
       } catch {
         // already exited
+      }
+      if (killTimer === null) {
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          if (exitFired) return;
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            // already exited
+          }
+        }, KILL_GRACE_MS);
+        killTimer.unref?.();
       }
     },
   };
@@ -470,34 +523,59 @@ export class TandemListenService extends Context.Reference<{
   }),
 }) {}
 
-function attachMirrorWatchers(mirrorRoot: string, onChange: () => void): Array<NodeFS.FSWatcher> {
-  const watchers: Array<NodeFS.FSWatcher> = [];
-  if (!NodeFS.existsSync(mirrorRoot)) return watchers;
-  for (const watchTarget of [
+function syncMirrorWatchers(
+  watchers: Map<string, NodeFS.FSWatcher>,
+  mirrorRoot: string,
+  onChange: () => void,
+): void {
+  const targets = [
     mirrorRoot,
     NodePath.join(mirrorRoot, "live"),
     NodePath.join(mirrorRoot, "recordings"),
-  ]) {
-    if (!NodeFS.existsSync(watchTarget)) continue;
+  ];
+  for (const watchTarget of targets) {
+    const exists = NodeFS.existsSync(watchTarget);
+    const existing = watchers.get(watchTarget);
+    if (!exists) {
+      if (existing) {
+        watchers.delete(watchTarget);
+        try {
+          existing.close();
+        } catch {
+          // ignore
+        }
+      }
+      continue;
+    }
+    if (existing) continue;
     try {
       const watcher = NodeFS.watch(watchTarget, { persistent: false }, onChange);
-      watcher.on("error", () => {});
-      watchers.push(watcher);
+      watcher.on("error", () => {
+        if (watchers.get(watchTarget) === watcher) {
+          watchers.delete(watchTarget);
+        }
+        try {
+          watcher.close();
+        } catch {
+          // ignore
+        }
+      });
+      watchers.set(watchTarget, watcher);
     } catch {
       // Optional fs watcher; never fatal.
     }
   }
-  return watchers;
 }
 
-function closeMirrorWatchers(watchers: Array<NodeFS.FSWatcher>): void {
-  for (const watcher of watchers.splice(0)) {
+function closeMirrorWatchers(watchers: Map<string, NodeFS.FSWatcher>): void {
+  for (const watcher of watchers.values()) {
     try {
       watcher.close();
     } catch {
       // ignore
     }
   }
+  watchers.clear();
 }
 
 export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(function* (
@@ -511,14 +589,25 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
     ThreadManagementService.ThreadManagementService,
   );
   const projectStoreOption = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const serverSettingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+
+  const initialServerSettings = Option.isSome(serverSettingsOption)
+    ? yield* serverSettingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+    : null;
+  const initialEnabled = initialServerSettings?.tandemListenEnabled ?? true;
+  const initialAutoSend = initialServerSettings?.tandemListenAutoSend ?? true;
 
   const mirrorRoot = deps.mirrorRoot ?? defaultMirrorRoot();
   const tandemBin = deps.tandemBin ?? defaultTandemBin();
   const checkAvailable = deps.checkAvailable ?? (() => hasLiveTandemMirror(mirrorRoot, tandemBin));
-  const readSelfSpeakers =
-    deps.readSelfSpeakerLabels ??
-    ((folderOrRecording: string | undefined) =>
-      defaultReadSelfSpeakerLabels(mirrorRoot, folderOrRecording));
+  const customSpeakerPolicyReader =
+    deps.readSelfSpeakerPolicy ??
+    (deps.readSelfSpeakerLabels
+      ? (folderOrRecording: string | undefined): TandemSelfSpeakerPolicy => ({
+          labels: deps.readSelfSpeakerLabels!(folderOrRecording),
+          allowUnlabeledFallback: false,
+        })
+      : null);
   const spawnTail = deps.spawnTail ?? defaultSpawnTail;
   const writeDisk =
     deps.writeDiskSnapshot ??
@@ -528,18 +617,25 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
   const semaphore = yield* Semaphore.make(1);
   const pubSub = yield* PubSub.sliding<TandemListenStreamEvent>(STREAM_PUBSUB_CAPACITY);
   const recordQueue = yield* Queue.unbounded<TandemTailStreamRecord>();
-  const availableRef = yield* Ref.make<boolean>(checkAvailable());
+  const enabledRef = yield* Ref.make<boolean>(initialEnabled);
+  const autoSendDefaultRef = yield* Ref.make<boolean>(initialAutoSend);
+  const availableRef = yield* Ref.make<boolean>(initialEnabled && checkAvailable());
   const sessionRef = yield* Ref.make<ActiveListenSession | null>(null);
   const recentUtterancesRef = yield* Ref.make<ReadonlyArray<TandemRecentUtterance>>([]);
-  const speakerCache = new Map<string, ReadonlySet<string>>();
+  const speakerCache = new Map<
+    string,
+    { readonly mtimeMs: number | null; readonly policy: TandemSelfSpeakerPolicy }
+  >();
 
+  let enabledCurrent = initialEnabled;
   let tailProcess: TandemTailProcessHandle | null = null;
   let dedupSupported = true;
+  let kindsSupported = true;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let restartDelayMs = RESTART_BACKOFF_INITIAL_MS;
   let watchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
-  const fsWatchers: Array<NodeFS.FSWatcher> = [];
+  const fsWatchers = new Map<string, NodeFS.FSWatcher>();
 
   const nowIso = Effect.map(Clock.currentTimeMillis, (ms) =>
     DateTime.formatIso(DateTime.makeUnsafe(Math.max(0, Math.trunc(ms)))),
@@ -618,6 +714,16 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
     const lineCount = session.lines.length;
     const firstSegment = session.firstSegment;
     const lastSegment = session.lastSegment;
+    const stopId = NodeCrypto.randomUUID();
+
+    let targetClientId: string | null = input?.clientId ?? session.startedByClientId;
+    if (targetClientId === null) {
+      const focused = yield* clientViewExport.getFocusedThread.pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      targetClientId =
+        focused?.device?.clientId ?? focused?.recentFocused[0]?.device.clientId ?? null;
+    }
 
     yield* Ref.set(sessionRef, null);
     yield* syncPresenceExports();
@@ -632,6 +738,8 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
         const result: TandemListenStopResult = {
           stopped: true,
           sent: false,
+          stopId,
+          targetClientId,
           threadId: session.threadId,
           text,
           lineCount,
@@ -658,6 +766,8 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
         const result: TandemListenStopResult = {
           stopped: true,
           sent: false,
+          stopId,
+          targetClientId,
           threadId: session.threadId,
           text,
           lineCount,
@@ -706,6 +816,8 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
         const result: TandemListenStopResult = {
           stopped: true,
           sent: false,
+          stopId,
+          targetClientId,
           threadId: session.threadId,
           text,
           lineCount,
@@ -726,6 +838,8 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
     const result: TandemListenStopResult = {
       stopped: true,
       sent,
+      stopId,
+      targetClientId,
       threadId: session.threadId,
       text,
       lineCount,
@@ -768,8 +882,9 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
   const startUnlocked = Effect.fn("TandemListenService.startUnlocked")(function* (
     input: TandemListenStartInput,
   ): Effect.fn.Return<TandemListenStatus, TandemListenError> {
+    const enabled = yield* Ref.get(enabledRef);
     const available = yield* Ref.get(availableRef);
-    if (!available) {
+    if (!enabled || !available) {
       return yield* new TandemListenError({
         reason: "unavailable",
         threadId: input.threadId,
@@ -796,13 +911,14 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
       return yield* buildStatus();
     }
 
+    const defaultAutoSend = yield* Ref.get(autoSendDefaultRef);
     const startedAt = yield* nowIso;
     yield* Ref.set(sessionRef, {
       threadId: input.threadId,
       projectId,
       startedAt,
       startedByClientId: input.clientId ?? null,
-      autoSend: input.autoSend ?? true,
+      autoSend: input.autoSend ?? defaultAutoSend,
       recordingIds: [],
       firstSegment: null,
       lastSegment: null,
@@ -817,8 +933,13 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
 
   const openMatchedCaptainOnFocusedDevice = Effect.fn(
     "TandemListenService.openMatchedCaptainOnFocusedDevice",
-  )(function* (captainQuery: string) {
-    if (Option.isNone(threadsOption)) return;
+  )(function* (captainQuery: string): Effect.fn.Return<ThreadId | null> {
+    if (Option.isNone(threadsOption)) return null;
+    const focused = yield* clientViewExport.getFocusedThread.pipe(Effect.orElseSucceed(() => null));
+    if (focused === null || (!focused.appActive && !focused.visible)) {
+      return null;
+    }
+
     const listed = yield* threadsOption.value
       .listProjectThreads({ includeSubagents: false })
       .pipe(Effect.orElseSucceed(() => []));
@@ -843,21 +964,22 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
       });
     }
     const matched = matchCaptainThread(captainQuery, candidates);
-    if (matched === null) return;
+    if (matched === null) return null;
 
-    const focused = yield* clientViewExport.getFocusedThread.pipe(Effect.orElseSucceed(() => null));
     const focusedClientId =
-      focused?.device?.clientId ?? focused?.recentFocused[0]?.device.clientId ?? null;
+      focused.device?.clientId ?? focused.recentFocused[0]?.device.clientId ?? null;
+    if (focusedClientId === null) return null;
     const devices = yield* remoteOpen.listDevices.pipe(Effect.orElseSucceed(() => []));
-    const targetDevice =
-      (focusedClientId !== null
-        ? devices.find((device) => device.connectedClientIds.includes(focusedClientId))
-        : undefined) ??
-      devices.find((device) => device.connected) ??
-      devices[0];
-    const deviceId =
-      targetDevice?.id ?? (focusedClientId !== null ? `client:${focusedClientId}` : null);
-    if (deviceId === null) return;
+    const targetDevice = devices.find((device) =>
+      device.connectedClientIds.includes(focusedClientId),
+    );
+    const deviceId = targetDevice?.id ?? `client:${focusedClientId}`;
+
+    // Close an active Listen session on another thread before navigating away so it is never orphaned.
+    const activeSession = yield* Ref.get(sessionRef);
+    if (activeSession !== null && activeSession.threadId !== matched.threadId) {
+      yield* semaphore.withPermits(1)(stopUnlocked()).pipe(Effect.ignore);
+    }
 
     const environmentId = yield* serverEnvironment.getEnvironmentId;
     yield* remoteOpen
@@ -867,26 +989,57 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
         environmentId,
       })
       .pipe(Effect.ignore);
+    return matched.threadId;
   });
+
+  const readSpeakerPolicyForRecord = (
+    cacheKey: string,
+    folderOrRecording: string | undefined,
+  ): TandemSelfSpeakerPolicy => {
+    if (customSpeakerPolicyReader !== null) {
+      const cached = speakerCache.get(cacheKey);
+      if (cached !== undefined) return cached.policy;
+      const policy = customSpeakerPolicyReader(folderOrRecording);
+      if (speakerCache.size >= MAX_SPEAKER_CACHE_ENTRIES) {
+        const oldest = speakerCache.keys().next().value;
+        if (oldest !== undefined) speakerCache.delete(oldest);
+      }
+      speakerCache.set(cacheKey, { mtimeMs: null, policy });
+      return policy;
+    }
+
+    const metaPath = resolveMetaFilePath(mirrorRoot, folderOrRecording);
+    const mtimeMs = readFileMtimeMsSafe(metaPath);
+    const cached = speakerCache.get(cacheKey);
+    if (cached !== undefined && cached.mtimeMs === mtimeMs) {
+      return cached.policy;
+    }
+    const fresh = defaultReadSelfSpeakerPolicy(mirrorRoot, folderOrRecording);
+    if (!speakerCache.has(cacheKey) && speakerCache.size >= MAX_SPEAKER_CACHE_ENTRIES) {
+      const oldest = speakerCache.keys().next().value;
+      if (oldest !== undefined) speakerCache.delete(oldest);
+    }
+    speakerCache.set(cacheKey, fresh);
+    return fresh.policy;
+  };
 
   const handleParsedRecord = Effect.fn("TandemListenService.handleParsedRecord")(function* (
     record: TandemTailStreamRecord,
   ) {
+    if (!(yield* Ref.get(enabledRef))) return;
+
     const cacheKey = record.folder ?? record.recording ?? "current";
     if (record.kind === "speakers") {
       speakerCache.delete(cacheKey);
       return;
     }
 
-    let selfSpeakers = speakerCache.get(cacheKey);
-    if (selfSpeakers === undefined) {
-      selfSpeakers = readSelfSpeakers(record.folder ?? record.recording);
-      speakerCache.set(cacheKey, selfSpeakers);
-    }
+    const speakerPolicy = readSpeakerPolicyForRecord(cacheKey, record.folder ?? record.recording);
 
     if (
-      !isTandemSpeakerAllowed(record, selfSpeakers, {
+      !isTandemSpeakerAllowed(record, speakerPolicy.labels, {
         allowRevised: true,
+        allowUnlabeledFallback: speakerPolicy.allowUnlabeledFallback,
       })
     ) {
       return;
@@ -962,12 +1115,13 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
         ) {
           return;
         }
+        const defaultAutoSend = yield* Ref.get(autoSendDefaultRef);
         yield* semaphore
           .withPermits(1)(
             startUnlocked({
               threadId: focused.focusedThreadId,
               ...(focused.device?.clientId ? { clientId: focused.device.clientId } : {}),
-              autoSend: true,
+              autoSend: defaultAutoSend,
             }),
           )
           .pipe(Effect.ignore);
@@ -982,8 +1136,8 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
       }
 
       if (voiceCommand.kind === "go-to-captain") {
-        yield* openMatchedCaptainOnFocusedDevice(voiceCommand.captainQuery);
-        return;
+        const navigated = yield* openMatchedCaptainOnFocusedDevice(voiceCommand.captainQuery);
+        if (navigated !== null) return;
       }
     }
 
@@ -1061,10 +1215,18 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
   };
 
   const ensureTailRunning = () => {
-    if (closed || tailProcess !== null) return;
+    if (closed || !enabledCurrent || tailProcess !== null) return;
+    if (restartTimer !== null) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
     const spawnedWithDedup = dedupSupported;
+    const spawnedWithKinds = kindsSupported;
     let sawStdoutLine = false;
-    const proc = spawnTail(tandemBin, buildTailArgs(tandemBin, spawnedWithDedup));
+    const proc = spawnTail(
+      tandemBin,
+      buildTailArgs(tandemBin, { useDedup: spawnedWithDedup, useKinds: spawnedWithKinds }),
+    );
     tailProcess = proc;
     proc.onLine((rawLine) => {
       sawStdoutLine = true;
@@ -1078,30 +1240,44 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
         tailProcess = null;
       }
       if (closed) return;
-      // Graceful fallback if an older tandem/scribe binary rejects `--dedup`: immediately respawn
-      // with `--recording all --lines 0 --json` and rely on local cross-mic echo dedup.
+      const cleanStderr = typeof stderr === "string" ? stderr.trim() : "";
+      const hasFlagError =
+        cleanStderr.length > 0 &&
+        /unknown|invalid|unrecognized|unsupported|flag|option/i.test(cleanStderr);
       const rejectedDedup =
         spawnedWithDedup &&
         !sawStdoutLine &&
         code !== 0 &&
-        (stderr === undefined ||
-          stderr.length === 0 ||
-          /dedup|unknown|invalid|unrecognized|flag|option/i.test(stderr));
-      if (rejectedDedup) {
-        dedupSupported = false;
-        if (checkAvailable()) {
+        hasFlagError &&
+        /dedup/i.test(cleanStderr);
+      const rejectedKinds =
+        spawnedWithKinds &&
+        !sawStdoutLine &&
+        code !== 0 &&
+        hasFlagError &&
+        /kinds/i.test(cleanStderr);
+      if (rejectedDedup || rejectedKinds) {
+        if (rejectedDedup) dedupSupported = false;
+        if (rejectedKinds) kindsSupported = false;
+        if (enabledCurrent && checkAvailable()) {
           ensureTailRunning();
         }
         return;
       }
-      const stillAvailable = checkAvailable();
+      const stillAvailable = enabledCurrent && checkAvailable();
       runFork(
         Effect.gen(function* () {
           const changed = yield* Ref.modify(
             availableRef,
             (cur) => [cur !== stillAvailable, stillAvailable] as const,
           );
-          if (changed) {
+          if (!stillAvailable) {
+            const cancelled = yield* semaphore.withPermits(1)(cancelUnlocked());
+            if (changed && !cancelled.cancelled) {
+              const status = yield* buildStatus();
+              yield* publishEvent({ type: "snapshot", status });
+            }
+          } else if (changed) {
             const status = yield* buildStatus();
             yield* publishEvent({ type: "snapshot", status });
           }
@@ -1112,51 +1288,76 @@ export const makeWithOptions = Effect.fn("TandemListenService.makeWithOptions")(
       restartDelayMs = Math.min(RESTART_BACKOFF_MAX_MS, restartDelayMs * 2);
       restartTimer = setTimeout(() => {
         restartTimer = null;
-        if (!closed && checkAvailable()) {
+        if (!closed && enabledCurrent && checkAvailable()) {
           ensureTailRunning();
         }
       }, delay);
     });
   };
 
-  const reconcileAvailability = () => {
+  let scheduleReconcile: (() => void) | null = null;
+
+  const syncRuntimeState = Effect.fn("TandemListenService.syncRuntimeState")(function* () {
     if (closed) return;
-    const nextAvailable = checkAvailable();
+    if (deps.enableFsWatch !== false && scheduleReconcile !== null) {
+      syncMirrorWatchers(fsWatchers, mirrorRoot, scheduleReconcile);
+    }
+    const enabled = yield* Ref.get(enabledRef);
+    enabledCurrent = enabled;
+    const nextAvailable = enabled && checkAvailable();
+    const changed = yield* Ref.modify(
+      availableRef,
+      (cur) => [cur !== nextAvailable, nextAvailable] as const,
+    );
     if (nextAvailable) {
       ensureTailRunning();
+      if (changed) {
+        const status = yield* buildStatus();
+        yield* publishEvent({ type: "snapshot", status });
+      }
     } else {
       stopTailProcess();
+      const cancelled = yield* semaphore.withPermits(1)(cancelUnlocked());
+      if (changed && !cancelled.cancelled) {
+        const status = yield* buildStatus();
+        yield* publishEvent({ type: "snapshot", status });
+      }
     }
-    runFork(
-      Effect.gen(function* () {
-        const changed = yield* Ref.modify(
-          availableRef,
-          (cur) => [cur !== nextAvailable, nextAvailable] as const,
-        );
-        if (changed) {
-          const status = yield* buildStatus();
-          yield* publishEvent({ type: "snapshot", status });
-        }
-      }).pipe(Effect.ignore),
-    );
+  });
+
+  scheduleReconcile = () => {
+    if (closed) return;
+    if (watchDebounceTimer !== null) clearTimeout(watchDebounceTimer);
+    watchDebounceTimer = setTimeout(() => {
+      watchDebounceTimer = null;
+      runFork(syncRuntimeState().pipe(Effect.ignore));
+    }, FS_WATCH_DEBOUNCE_MS);
   };
 
-  // Start single shared tail stream immediately when a live Tandem mirror is already available.
+  // Start single shared tail stream only when enabled and a live Tandem mirror is present.
   if (yield* Ref.get(availableRef)) {
     ensureTailRunning();
   }
 
-  // Event-driven filesystem watch (zero polling!) for Tandem recording start/stop availability.
+  // Event-driven filesystem watch (zero polling!) for Tandem recording start/stop and new subdirs.
   if (deps.enableFsWatch !== false) {
-    const scheduleReconcile = () => {
-      if (closed) return;
-      if (watchDebounceTimer !== null) clearTimeout(watchDebounceTimer);
-      watchDebounceTimer = setTimeout(() => {
-        watchDebounceTimer = null;
-        reconcileAvailability();
-      }, FS_WATCH_DEBOUNCE_MS);
-    };
-    fsWatchers.push(...attachMirrorWatchers(mirrorRoot, scheduleReconcile));
+    syncMirrorWatchers(fsWatchers, mirrorRoot, scheduleReconcile);
+  }
+
+  // React immediately when tandemListenEnabled / tandemListenAutoSend change in ServerSettings.
+  if (Option.isSome(serverSettingsOption)) {
+    yield* Effect.forkScoped(
+      Stream.runForEach(serverSettingsOption.value.streamChanges, (nextSettings) =>
+        Effect.gen(function* () {
+          yield* Ref.set(autoSendDefaultRef, nextSettings.tandemListenAutoSend);
+          const prevEnabled = yield* Ref.getAndSet(enabledRef, nextSettings.tandemListenEnabled);
+          enabledCurrent = nextSettings.tandemListenEnabled;
+          if (prevEnabled !== nextSettings.tandemListenEnabled) {
+            yield* syncRuntimeState();
+          }
+        }),
+      ).pipe(Effect.ignore),
+    );
   }
 
   // Write clean initial disk snapshot at startup.

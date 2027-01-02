@@ -75,6 +75,7 @@ export type TandemListenStartInput = typeof TandemListenStartInput.Type;
 
 export const TandemListenStopInput = Schema.Struct({
   threadId: Schema.optionalKey(ThreadId),
+  clientId: Schema.optionalKey(TrimmedNonEmptyString),
   send: Schema.optionalKey(Schema.Boolean),
 });
 export type TandemListenStopInput = typeof TandemListenStopInput.Type;
@@ -82,6 +83,8 @@ export type TandemListenStopInput = typeof TandemListenStopInput.Type;
 export const TandemListenStopResult = Schema.Struct({
   stopped: Schema.Boolean,
   sent: Schema.Boolean,
+  stopId: Schema.optionalKey(TrimmedNonEmptyString),
+  targetClientId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   threadId: Schema.NullOr(ThreadId),
   text: Schema.String,
   lineCount: NonNegativeInt,

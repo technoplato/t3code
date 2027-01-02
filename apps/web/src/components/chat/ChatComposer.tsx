@@ -218,7 +218,10 @@ import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
 import { resolveDictationDockMode } from "@t3tools/client-runtime/voice-input";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { extractStoppedTandemDraftForThread } from "@t3tools/client-runtime/tandem-listen";
+import {
+  extractStoppedTandemDraftForThread,
+  markTandemStopDraftConsumed,
+} from "@t3tools/client-runtime/tandem-listen";
 import { getBackgroundActivityClientId } from "../../lib/backgroundActivityReporter";
 import { tandemListenEnvironment, useTandemListenState } from "../../state/tandemListen";
 import { buildTandemListenBannerItem, ComposerTandemListenButton } from "./ComposerTandemListen";
@@ -2650,7 +2653,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     reportFailure: false,
   });
   const [tandemListenBusy, setTandemListenBusy] = useState(false);
-  const handledTandemDraftKeyRef = useRef<string | null>(null);
 
   const reportTandemListenFailure = (title: string, error: unknown) => {
     toastManager.add({
@@ -2684,9 +2686,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const handleStopTandemListen = async (send: boolean) => {
     if (activeThreadId === null || tandemListenBusy) return;
     setTandemListenBusy(true);
+    const clientId = getBackgroundActivityClientId();
     const result = await stopTandemListen({
       environmentId,
-      input: { threadId: activeThreadId, send },
+      input: { threadId: activeThreadId, ...(clientId ? { clientId } : {}), send },
     });
     setTandemListenBusy(false);
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -2716,7 +2719,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const toggleTandemListen = (): boolean => {
     if (!tandemListenState.visible || activeThreadId === null || !canOperateThread) return false;
     if (tandemListenState.listeningHere) {
-      void handleStopTandemListen(tandemListenAutoSend);
+      void handleStopTandemListen(tandemListenState.autoSend);
     } else {
       void handleStartTandemListen();
     }
@@ -4296,12 +4299,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return inserted;
   };
   const insertComposerTextAtEndStable = useStableCallback(insertComposerTextAtEnd);
-  const stoppedTandemDraft = extractStoppedTandemDraftForThread(tandemListenEvent, activeThreadId);
+  const stoppedTandemDraft = extractStoppedTandemDraftForThread(
+    tandemListenEvent,
+    activeThreadId,
+    getBackgroundActivityClientId(),
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- inserts unsent Tandem Listen transcript into the composer draft once per stop event
   useEffect(() => {
     if (stoppedTandemDraft === null) return;
-    if (handledTandemDraftKeyRef.current === stoppedTandemDraft.eventKey) return;
-    handledTandemDraftKeyRef.current = stoppedTandemDraft.eventKey;
+    markTandemStopDraftConsumed(stoppedTandemDraft.eventKey);
     insertComposerTextAtEndStable(stoppedTandemDraft.text, { ensureLeadingBoundary: true });
     focusComposer();
   }, [stoppedTandemDraft, insertComposerTextAtEndStable, focusComposer]);
@@ -5750,6 +5756,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   >
                     <PenSquareIcon className="size-4" aria-hidden="true" />
                   </button>
+                  <ComposerTandemListenButton
+                    state={tandemListenState}
+                    disabled={!canOperateThread || primaryActionEnvironmentUnavailable}
+                    busy={tandemListenBusy}
+                    shortcutLabel={tandemListenShortcutLabel}
+                    onToggle={toggleTandemListenStable}
+                  />
                 </div>
                 {dictationDockMode.kind === "trigger" ? (
                   <ComposerDictationOrbTrigger
@@ -5792,6 +5805,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       gt`Ask anything...`
                     )}
                   </button>
+                  <ComposerTandemListenButton
+                    state={tandemListenState}
+                    disabled={!canOperateThread || primaryActionEnvironmentUnavailable}
+                    busy={tandemListenBusy}
+                    shortcutLabel={tandemListenShortcutLabel}
+                    onToggle={toggleTandemListenStable}
+                  />
                   <CollapsedComposerStopAction
                     key={`${environmentId}:${activeThreadId ?? "new"}`}
                     canOperateThread={canOperateThread}

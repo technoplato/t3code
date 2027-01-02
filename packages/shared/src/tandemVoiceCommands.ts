@@ -60,14 +60,17 @@ function stripSurroundingPunctuation(value: string): string {
 }
 
 /**
- * Speaker filter matching Tandem's `isHis` + excluding system audio, replays, and other named
- * speakers. Accepts self speaker labels discovered from recording `meta.json` (`his: true` /
- * `guessesHim: true` / fallback `id: 0`), generic `"speaker N"`, or blank speaker labels.
+ * Strict self-speaker filter: rejects replays, system audio, unlabeled lines, and generic
+ * `speaker N` labels unless explicitly authorized via `record.his === true`, `selfSpeakerLabels`
+ * from `meta.json`, or `allowUnlabeledFallback` (solo <=1 non-system speaker recordings only).
  */
 export function isTandemSpeakerAllowed(
   record: TandemSpeakerRecord | null | undefined,
   selfSpeakerLabels?: ReadonlySet<string> | ReadonlyArray<string> | string | null,
-  options?: { readonly allowRevised?: boolean | undefined },
+  options?: {
+    readonly allowRevised?: boolean | undefined;
+    readonly allowUnlabeledFallback?: boolean | undefined;
+  },
 ): boolean {
   if (!record) return false;
   const kind = record.kind;
@@ -78,10 +81,11 @@ export function isTandemSpeakerAllowed(
   if (record.byHim === false || record.his === false) return false;
 
   const rawSpeaker = typeof record.speaker === "string" ? record.speaker.trim() : "";
-  if (rawSpeaker.length === 0) return true;
   if (/^system\s+audio/i.test(rawSpeaker)) return false;
-  if (record.his === true || record.byHim === true) return true;
-  if (/^speaker\s*\d+$/i.test(rawSpeaker)) return true;
+  if (record.his === true) return true;
+  if (rawSpeaker.length === 0) {
+    return options?.allowUnlabeledFallback === true;
+  }
 
   const lower = rawSpeaker.toLowerCase();
   if (SELF_SPEAKER_ALIASES.has(lower) || SELF_SPEAKER_ALIASES.has(rawSpeaker)) {

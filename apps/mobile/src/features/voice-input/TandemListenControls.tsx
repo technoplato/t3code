@@ -115,52 +115,28 @@ export function TandemListenPreviewCard(props: {
             tintColorClassName="accent-primary"
             type="monochrome"
           />
-          <Text numberOfLines={1} className="min-w-0 flex-1 text-xs font-semibold text-foreground">
+          <Text numberOfLines={2} className="min-w-0 flex-1 text-xs font-semibold text-foreground">
             {headerLabel}
           </Text>
         </View>
-        <View className="flex-row items-center gap-1.5">
-          {count > 0 ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Edit draft`}
-              disabled={props.busy}
-              onPress={props.onStopToDraft}
-              className="rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
-            >
-              <Text className="text-xs font-medium text-foreground">{gt`Edit draft`}</Text>
-            </Pressable>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={count > 0 ? gt`Stop & Send` : gt`Stop`}
-            disabled={props.busy}
-            onPress={count > 0 ? props.onStopAndSend : props.onStopToDraft}
-            className="rounded-full bg-primary px-2.5 py-1 active:opacity-80"
-          >
-            <Text className="text-xs font-semibold text-primary-foreground">
-              {count > 0 ? gt`Stop & Send` : gt`Stop`}
-            </Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Cancel Tandem Listen`}
-            disabled={props.busy}
-            onPress={props.onCancel}
-            hitSlop={6}
-            className="size-7 items-center justify-center rounded-full active:opacity-70"
-          >
-            <SymbolView
-              name="xmark"
-              size={13}
-              tintColorClassName="accent-icon-muted"
-              type="monochrome"
-            />
-          </Pressable>
-        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Cancel Tandem Listen`}
+          accessibilityState={{ disabled: props.busy }}
+          disabled={props.busy}
+          onPress={props.onCancel}
+          className="size-[44px] shrink-0 items-center justify-center rounded-full active:opacity-70"
+        >
+          <SymbolView
+            name="xmark"
+            size={15}
+            tintColorClassName="accent-icon-muted"
+            type="monochrome"
+          />
+        </Pressable>
       </View>
       {count > 0 ? (
-        <ScrollView className="mt-1.5 max-h-24" nestedScrollEnabled>
+        <ScrollView className="mt-1 max-h-24" nestedScrollEnabled>
           {props.state.lines.map((line) => (
             <Text key={line.id} className="py-0.5 text-xs leading-4 text-foreground">
               {line.text}
@@ -174,6 +150,32 @@ export function TandemListenPreviewCard(props: {
             : gt`Speak naturally. Say “stop” or tap Edit draft when done.`}
         </Text>
       )}
+      <View className="mt-2 flex-row flex-wrap items-center justify-end gap-2">
+        {count > 0 ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Edit draft`}
+            accessibilityState={{ disabled: props.busy }}
+            disabled={props.busy}
+            onPress={props.onStopToDraft}
+            className="min-h-[44px] items-center justify-center rounded-full bg-subtle px-3.5 py-2 active:opacity-70"
+          >
+            <Text className="text-xs font-medium text-foreground">{gt`Edit draft`}</Text>
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={count > 0 ? gt`Stop & Send` : gt`Stop`}
+          accessibilityState={{ disabled: props.busy }}
+          disabled={props.busy}
+          onPress={count > 0 ? props.onStopAndSend : props.onStopToDraft}
+          className="min-h-[44px] items-center justify-center rounded-full bg-primary px-3.5 py-2 active:opacity-80"
+        >
+          <Text className="text-xs font-semibold text-primary-foreground">
+            {count > 0 ? gt`Stop & Send` : gt`Stop`}
+          </Text>
+        </Pressable>
+      </View>
     </View>
   );
 }

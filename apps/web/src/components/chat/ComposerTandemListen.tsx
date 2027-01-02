@@ -82,17 +82,18 @@ export function buildTandemListenBannerItem(input: {
       : resolve(msg("Listening to Tandem…"));
 
   const description =
-    state.lastLine?.text ??
-    (state.autoSend
-      ? resolve(msg("Speak naturally. Say “stop” or click Send when done."))
-      : resolve(msg("Speak naturally. Say “stop” or click Edit draft when done.")));
+    count === 0
+      ? state.autoSend
+        ? resolve(msg("Speak naturally. Say “stop” or click Send when done."))
+        : resolve(msg("Speak naturally. Say “stop” or click Edit draft when done."))
+      : undefined;
 
   return {
     id: "tandem-listen-live",
     variant: "info",
     icon: <RadioIcon className="size-4 text-primary" />,
     title,
-    description,
+    ...(description !== undefined ? { description } : {}),
     dismissLabel: resolve(msg("Cancel Tandem Listen")),
     ...(busy ? {} : { onDismiss: input.onCancel }),
     actions: (
@@ -119,7 +120,7 @@ export function buildTandemListenBannerItem(input: {
         </Button>
       </div>
     ),
-    ...(count > 1
+    ...(count > 0
       ? {
           children: (
             <div className="max-h-28 overflow-y-auto px-3 pb-2 text-xs leading-relaxed text-foreground/90">
