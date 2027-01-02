@@ -13,12 +13,19 @@ function createInMemoryDurabilityStorage() {
   const chunks = new Map<string, Array<{ seq: number; bytes: Uint8Array<ArrayBuffer> }>>();
   const checkpoints: Array<Parameters<WebDictationDurabilityStorage["checkpointSync"]>[0]> = [];
   let flushDraftsCount = 0;
+  const held = new Set<string>();
+  const disk = { draftsSavable: true, chunksWritable: true };
 
   const storage: WebDictationDurabilityStorage = {
     putRecord: async (record) => {
       records.set(record.id, record);
     },
+    hold: (id) => {
+      held.add(id);
+      return { acquired: Promise.resolve(), release: () => void held.delete(id) };
+    },
     appendChunk: async (dictationId, seq, bytes) => {
+      if (!disk.chunksWritable) throw new Error("quota exceeded");
       const list = chunks.get(dictationId) ?? [];
       list.push({ seq, bytes });
       chunks.set(dictationId, list);
@@ -34,6 +41,7 @@ function createInMemoryDurabilityStorage() {
     },
     flushDrafts: () => {
       flushDraftsCount += 1;
+      return disk.draftsSavable;
     },
   };
 
@@ -42,6 +50,8 @@ function createInMemoryDurabilityStorage() {
     records,
     chunks,
     checkpoints,
+    held,
+    disk,
     get flushDraftsCount() {
       return flushDraftsCount;
     },
@@ -112,12 +122,80 @@ describe("web dictation durability", () => {
     handle.persistence.onCommitComplete?.({
       uri: null,
       draft: { ownerKey: "env-1:thread-1", text: "Hello", selection: { start: 5, end: 5 } },
+      transcript: "streaming words",
     });
+    // Synchronous, so a tab closed right now does not insert the words again next time.
+    expect(memory.checkpoints.at(-1)).toMatchObject({ id: dictationId, state: "committed" });
     await handle.flushNow();
 
     expect(memory.flushDraftsCount).toBe(1);
     expect(memory.chunks.size).toBe(0);
     expect(memory.records.size).toBe(0);
+    handle.dispose();
+  });
+
+  const draft = { ownerKey: "env-1:thread-1", text: "", selection: { start: 0, end: 0 } };
+
+  function record(onReleased = vi.fn()) {
+    vi.useFakeTimers();
+    const memory = createInMemoryDurabilityStorage();
+    const handle = createWebDictationDurability({
+      isPersistentTarget: () => true,
+      getDestination: () => ({ kind: "device" }),
+      onReleased,
+      storage: memory.storage,
+    });
+    handle.persistence.onRecordingStarted?.({ uri: null, draft, locale: "en-US" });
+    handle.onAudioChunk(new Float32Array([0.5, -0.5]));
+    return { memory, handle, onReleased };
+  }
+
+  it("owns the dictation through an error with Retry, and gives it up with the tab", async () => {
+    const { memory, handle, onReleased } = record();
+    handle.persistence.onDiscard?.({ uri: null, draft, keepForRecovery: true, retained: true });
+    await handle.flushNow();
+    expect(memory.held.size).toBe(1);
+    handle.dispose();
+    await vi.waitFor(() => expect(onReleased).toHaveBeenCalledOnce());
+    expect(memory.held.size).toBe(0);
+    expect(memory.records.size).toBe(1);
+    expect(memory.chunks.size).toBe(1);
+  });
+
+  it("deletes a released dictation when the user dismisses its error", async () => {
+    const { memory, handle } = record();
+    handle.persistence.onDiscard?.({ uri: null, draft, keepForRecovery: true, retained: false });
+    await vi.waitFor(() => expect(memory.held.size).toBe(0));
+    expect(memory.records.size).toBe(1);
+    handle.persistence.onDiscard?.({ uri: null, draft, keepForRecovery: false, retained: false });
+    await handle.flushNow();
+    expect(memory.records.size + memory.chunks.size).toBe(0);
+  });
+
+  it("keeps the recording when the draft could not be saved", async () => {
+    const { memory, handle, onReleased } = record();
+    memory.disk.draftsSavable = false;
+    expect(
+      handle.persistence.onCommitComplete?.({ uri: null, draft, transcript: "ship it" }),
+    ).toBe(false);
+    await vi.waitFor(() => expect(onReleased).toHaveBeenCalledOnce());
+    expect([...memory.records.values()]).toMatchObject([
+      { finalText: "ship it", commitUnconfirmed: true, destination: { kind: "device" } },
+    ]);
+  });
+
+  it("writes audio that could not be saved again, in order", async () => {
+    const { memory, handle } = record();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    memory.disk.chunksWritable = false;
+    await handle.flushNow();
+    expect(memory.chunks.size).toBe(0);
+    memory.disk.chunksWritable = true;
+    handle.onAudioChunk(new Float32Array([0.25]));
+    await handle.flushNow();
+    expect([...memory.chunks.values()][0]?.map(({ seq }) => seq)).toEqual([0, 1]);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
     handle.dispose();
   });
 });

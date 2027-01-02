@@ -95,6 +95,7 @@ const {
   keepUnsentMessage,
   readComposerDraft,
   restoreComposerDraft,
+  saveComposerDraftsNow,
   setComposerDraftText,
   setNewChatTarget,
   waitForComposerDraftsLoaded,
@@ -144,6 +145,14 @@ it("writes an edit at once when the app leaves the foreground", async () => {
   setComposerDraftText("env:backgrounded", "Pasted just now");
   await flushComposerDrafts();
   expect(writeDocumentFile.mock.lastCall?.[1]).toContain("Pasted just now");
+});
+
+it("reports a failed save until the draft is on disk", async () => {
+  writeDocumentFile.mockRejectedValueOnce(new Error("disk full"));
+  setComposerDraftText("env:dictated", "Recovered words");
+  await expect(saveComposerDraftsNow()).rejects.toThrow("Drafts could not be saved");
+  await saveComposerDraftsNow();
+  expect(writeDocumentFile.mock.lastCall?.[1]).toContain("Recovered words");
 });
 
 it("merges a draft it can read again into the new chat typed since, files included", async () => {

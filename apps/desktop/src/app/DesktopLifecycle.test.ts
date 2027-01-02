@@ -315,7 +315,11 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
-  it.effect("exits on a repeated quit only once shutdown has stalled", () =>
+  it.effect.each([
+    ["at once", Effect.void, "0 millis"],
+    // Its six seconds are not part of the backend's ten.
+    ["after the dictation flush", Effect.sleep("6 seconds"), "6 seconds"],
+  ] as const)("exits on a repeated quit only once shutdown, begun %s, has stalled", ([, flush, wait]) =>
     Effect.gen(function* () {
       const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
       const exitCodes: number[] = [];
@@ -328,7 +332,13 @@ describe("DesktopLifecycle", () => {
         isDevelopment: false,
       } as DesktopEnvironment.DesktopEnvironment["Service"]);
       const layer = DesktopLifecycle.layer.pipe(
-        Layer.provideMerge(DesktopDictationFlush.layerNoop),
+        Layer.provideMerge(
+          Layer.succeed(DesktopDictationFlush.DesktopDictationFlush, {
+            setRendererReady: () => Effect.void,
+            complete: () => Effect.void,
+            flushActiveDictation: flush,
+          }),
+        ),
         Layer.provideMerge(layerElectronApp(appListeners, Effect.void, exit)),
         Layer.provideMerge(layerElectronTheme),
         Layer.provideMerge(layerElectronWindow()),
@@ -352,6 +362,7 @@ describe("DesktopLifecycle", () => {
           } as Electron.Event;
           appListeners.get("before-quit")?.(event);
           appListeners.get("before-quit")?.(event);
+          yield* TestClock.adjust(wait);
           yield* TestClock.adjust("9999 millis");
           appListeners.get("before-quit")?.(event);
           assert.deepEqual(
@@ -370,57 +381,91 @@ describe("DesktopLifecycle", () => {
     }),
   );
 
-  it.effect("flushes active dictation over IPC before quit and bounds unresponsive renderers", () =>
-    Effect.gen(function* () {
-      const sent: Array<{ channel: string; requestId: string }> = [];
-      let storageFlushed = 0;
-      const fakeWindow = {
+  const makeRenderer = (id: number) => {
+    const contentsListeners = new Map<string, (...args: readonly unknown[]) => void>();
+    const listen = (event: string, listener: (...args: readonly unknown[]) => void) => {
+      contentsListeners.set(event, listener);
+    };
+    const renderer = {
+      sent: [] as Array<{ readonly channel: string; readonly requestId: string }>,
+      storageFlushed: 0,
+      emit: (event: string, ...args: readonly unknown[]) => contentsListeners.get(event)?.(...args),
+      window: {
         isDestroyed: () => false,
-        once: () => fakeWindow,
-        removeListener: () => fakeWindow,
         webContents: {
-          id: 77,
+          id,
           isDestroyed: () => false,
-          once: () => {},
-          removeListener: () => {},
-          send: (channel: string, requestId: string) => {
-            sent.push({ channel, requestId });
-          },
-          session: {
-            flushStorageData: () => {
-              storageFlushed += 1;
-            },
-          },
+          on: listen,
+          once: listen,
+          send: (channel: string, requestId: string) => renderer.sent.push({ channel, requestId }),
+          session: { flushStorageData: () => (renderer.storageFlushed += 1) },
         },
-      } as unknown as Electron.BrowserWindow;
+      } as unknown as Electron.BrowserWindow,
+    };
+    return renderer;
+  };
+  const withRenderer = <A, E>(
+    use: (
+      flush: DesktopDictationFlush.DesktopDictationFlush["Service"],
+      renderer: ReturnType<typeof makeRenderer>,
+    ) => Effect.Effect<A, E>,
+  ) => {
+    const renderer = makeRenderer(77);
+    return Effect.gen(function* () {
+      const flush = yield* DesktopDictationFlush.DesktopDictationFlush;
+      yield* flush.setRendererReady(true, 77);
+      return yield* use(flush, renderer);
+    }).pipe(
+      Effect.provide(
+        DesktopDictationFlush.layer.pipe(
+          Layer.provideMerge(layerElectronWindow(Effect.void, [renderer.window])),
+        ),
+      ),
+    );
+  };
 
-      const layer = DesktopDictationFlush.layer.pipe(
-        Layer.provideMerge(layerElectronWindow(Effect.void, [fakeWindow])),
-      );
-
-      yield* Effect.gen(function* () {
-        const dictationFlush = yield* DesktopDictationFlush.DesktopDictationFlush;
-        yield* dictationFlush.setRendererReady(true, 77);
-
-        // Case 1: renderer completes flush promptly.
-        const firstFlush = yield* Effect.forkChild(dictationFlush.flushActiveDictation, {
+  it.effect("flushes active dictation before quit and bounds unresponsive renderers", () =>
+    withRenderer((flush, renderer) =>
+      Effect.gen(function* () {
+        const answered = yield* Effect.forkChild(flush.flushActiveDictation, {
           startImmediately: true,
         });
-        assert.equal(sent.length, 1);
-        assert.equal(sent[0]?.channel, FLUSH_ACTIVE_DICTATION_CHANNEL);
-        yield* dictationFlush.complete(sent[0]!.requestId);
-        yield* Fiber.await(firstFlush);
-        assert.equal(storageFlushed, 1);
+        assert.equal(renderer.sent[0]?.channel, FLUSH_ACTIVE_DICTATION_CHANNEL);
+        yield* flush.complete(renderer.sent[0]!.requestId, 77);
+        yield* Fiber.join(answered);
+        assert.equal(renderer.storageFlushed, 1);
 
-        // Case 2: hung renderer is bounded cleanly by the 6-second grace timeout.
-        const secondFlush = yield* Effect.forkChild(dictationFlush.flushActiveDictation, {
+        const hung = yield* Effect.forkChild(flush.flushActiveDictation, {
           startImmediately: true,
         });
-        assert.equal(sent.length, 2);
-        yield* TestClock.adjust("6 seconds");
-        yield* Fiber.await(secondFlush);
-        assert.equal(storageFlushed, 2);
-      }).pipe(Effect.provide(layer));
-    }),
+        // Another page cannot answer for this one.
+        yield* flush.complete(renderer.sent[1]!.requestId, 78);
+        yield* TestClock.adjust("5999 millis");
+        assert.equal(renderer.storageFlushed, 1);
+        yield* TestClock.adjust("1 millis");
+        yield* Fiber.join(hung);
+        assert.equal(renderer.storageFlushed, 2);
+      }),
+    ),
+  );
+
+  it.effect("does not wait for a page that crashed or reloaded", () =>
+    withRenderer((flush, renderer) =>
+      Effect.gen(function* () {
+        const waiting = yield* Effect.forkChild(flush.flushActiveDictation, {
+          startImmediately: true,
+        });
+        renderer.emit("render-process-gone");
+        yield* Fiber.join(waiting);
+        yield* flush.flushActiveDictation;
+        assert.equal(renderer.sent.length, 1);
+
+        yield* flush.setRendererReady(true, 77);
+        renderer.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true });
+        renderer.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
+        yield* flush.flushActiveDictation;
+        assert.equal(renderer.sent.length, 1);
+      }),
+    ),
   );
 });

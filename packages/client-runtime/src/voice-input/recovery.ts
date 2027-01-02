@@ -15,7 +15,6 @@ export const PENDING_DICTATION_SCHEMA_VERSION = 1 as const;
 export const PENDING_DICTATION_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 export const PENDING_DICTATION_MAX_ATTEMPTS = 10;
 const RETRY_BASE_MS = 60_000;
-const RETRY_MAX_MS = 12 * 60 * 60 * 1_000;
 
 export const DICTATION_RECOVERED_MESSAGE = msg("Recovered dictation into draft");
 
@@ -643,7 +642,7 @@ async function recoverSinglePendingDictation(
     }
     case "retryable": {
       const attemptCount = attempts + 1;
-      const nextAttemptAtMs = now() + Math.min(RETRY_BASE_MS * 2 ** attempts, RETRY_MAX_MS);
+      const nextAttemptAtMs = now() + RETRY_BASE_MS * 2 ** attempts;
       const partial = await surfacePartial(waiting, options, now);
       await save(
         transitionPendingDictationRecord(partial.record, {

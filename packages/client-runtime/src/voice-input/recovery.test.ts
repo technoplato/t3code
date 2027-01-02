@@ -7,14 +7,19 @@ import {
 } from "./controller.ts";
 import type { PreparedVoiceTranscription } from "./transcription.ts";
 import {
+  PENDING_DICTATION_MAX_ATTEMPTS,
   PENDING_DICTATION_SCHEMA_VERSION,
+  PENDING_DICTATION_TTL_MS,
   createPendingDictationRecord,
+  createPendingDictationRecoveryRunner,
   decodePendingDictationJournalJson,
   decodePendingDictationRecordJson,
   encodePendingDictationJournalJson,
   encodePendingDictationRecordJson,
+  markPendingDictationDiscarded,
   mergeRecoveredTranscriptIntoDraft,
   parsePendingDictationOwnerScope,
+  pendingDictationFileName,
   recoverPendingDictations,
   resetPendingDictationRecoveryForTests,
   type PendingDictationRecord,
@@ -268,11 +273,11 @@ describe("recoverPendingDictations", () => {
     const { store, records, audio } = createMemoryStore([record], [record.audioRef]);
     const drafts = new Map<string, string>([["env-1:thread-3", "Intro:"]]);
 
-    // Pass 1: offline / retryable error.
+    // Pass 1: offline, so no attempt is made and none is counted.
     const offlineSummary = await recoverPendingDictations({
       store,
       now: () => 2_000,
-      transcribe: async () => ({ kind: "retryable" }),
+      transcribe: async () => ({ kind: "unavailable", surfacePartial: true }),
       readDraftText: (entry) => drafts.get(entry.ownerKey) ?? "",
       commitDraftText: (entry, text) => {
         drafts.set(entry.ownerKey, text);
@@ -422,6 +427,184 @@ describe("recoverPendingDictations", () => {
 
     expect(summary.skipped).toBe(2);
     expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  const OWNER = "env-1:thread-1";
+
+  function setUp(overrides: Partial<PendingDictationRecord> = {}) {
+    const record: PendingDictationRecord = {
+      ...createPendingDictationRecord({
+        id: "saved",
+        ownerKey: OWNER,
+        draft: { ownerKey: OWNER, text: "Notes:", selection: { start: 6, end: 6 } },
+        audioRef: "saved.caf",
+        audioFormat: "caf-pcm16",
+        locale: "en-US",
+        state: "pending_transcribe",
+        nowMs: 0,
+      }),
+      ...overrides,
+    };
+    const memory = createMemoryStore([record], [record.audioRef]);
+    const draft = { text: "Notes:", savable: true, commits: 0 };
+    const transcribe = vi.fn(
+      async (): Promise<RecoverDictationTranscribeResult> => ({
+        kind: "transcribed",
+        text: "ship it",
+      }),
+    );
+    const recover = (options: Partial<Parameters<typeof recoverPendingDictations>[0]> = {}) =>
+      recoverPendingDictations({
+        store: memory.store,
+        now: () => 1_000,
+        transcribe,
+        readDraftText: () => draft.text,
+        commitDraftText: (_record, text) => {
+          draft.text = text;
+          draft.commits += 1;
+          return draft.savable || "unsaved";
+        },
+        flushDraft: () => draft.savable,
+        ...options,
+      });
+    return { ...memory, draft, transcribe, recover };
+  }
+
+  it("waits longer after each failure, stops after the last attempt, and expires after a week", async () => {
+    const { records, audio, transcribe, recover } = setUp();
+    transcribe.mockResolvedValue({ kind: "retryable" });
+    let now = 1_000;
+    const waits: number[] = [];
+    for (;;) {
+      const { nextAttemptAtMs } = await recover({ now: () => now });
+      if (nextAttemptAtMs === null) break;
+      await recover({ now: () => nextAttemptAtMs - 1 });
+      waits.push(nextAttemptAtMs - now);
+      now = nextAttemptAtMs;
+    }
+    expect(transcribe).toHaveBeenCalledTimes(PENDING_DICTATION_MAX_ATTEMPTS);
+    expect(waits.slice(0, 3)).toEqual([60_000, 120_000, 240_000]);
+
+    await recover({ now: () => PENDING_DICTATION_TTL_MS - 1 });
+    expect(transcribe).toHaveBeenCalledTimes(PENDING_DICTATION_MAX_ATTEMPTS);
+    expect(audio.has("saved.caf")).toBe(true);
+    await recover({ now: () => PENDING_DICTATION_TTL_MS });
+    expect(records.size + audio.size).toBe(0);
+  });
+
+  it("counts the attempt before it starts, so audio that crashes the app runs out of attempts", async () => {
+    const { records, recover } = setUp();
+    let duringAttempt: number | undefined;
+    await recover({
+      transcribe: async () => {
+        duringAttempt = records.get("saved")?.attemptCount;
+        return { kind: "retryable" };
+      },
+    });
+    expect(duringAttempt).toBe(1);
+  });
+
+  it("keeps a dictation whose storage could not be read", async () => {
+    const { records, audio, store, recover } = setUp();
+    const summary = await recover({
+      store: { ...store, hasAudio: () => Promise.reject(new Error("storage is locked")) },
+    });
+    expect(summary.deferred).toBe(1);
+    expect(records.size).toBe(1);
+    expect(audio.size).toBe(1);
+  });
+
+  it("leaves a dictation alone while a live session or another tab owns it", async () => {
+    const { records, transcribe, recover } = setUp({ state: "recording" });
+    expect((await recover({ claim: async () => null })).skipped).toBe(1);
+    expect(transcribe).not.toHaveBeenCalled();
+    expect(records.size).toBe(1);
+
+    const release = vi.fn();
+    expect((await recover({ claim: async () => release })).recovered).toBe(1);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the recording until the draft is saved, and never inserts the text twice", async () => {
+    const { records, audio, draft, transcribe, recover } = setUp();
+    draft.savable = false;
+    expect((await recover()).deferred).toBe(1);
+    expect((await recover()).deferred).toBe(1);
+    expect(draft).toMatchObject({ text: "Notes: ship it", commits: 1 });
+    expect(audio.has("saved.caf")).toBe(true);
+    expect(records.get("saved")?.finalText).toBe("ship it");
+
+    draft.savable = true;
+    expect((await recover()).recovered).toBe(1);
+    expect(draft).toMatchObject({ text: "Notes: ship it", commits: 1 });
+    expect(transcribe).toHaveBeenCalledOnce();
+    expect(records.size + audio.size).toBe(0);
+  });
+
+  it("inserts the finished text again when the app died before the draft was saved", async () => {
+    const { draft, transcribe, recover } = setUp({
+      finalText: "ship it",
+      commitUnconfirmed: true,
+    });
+    expect((await recover()).recovered).toBe(1);
+    expect(draft.text).toBe("Notes: ship it");
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it("only deletes what is left of a committed dictation", async () => {
+    const { records, audio, draft, recover } = setUp({ state: "committed", finalText: "ship it" });
+    await recover();
+    expect(draft.text).toBe("Notes:");
+    expect(records.size + audio.size).toBe(0);
+  });
+
+  it("does not insert a dictation the user dismissed while it was transcribed", async () => {
+    const { records, audio, draft, recover } = setUp();
+    const summary = await recover({
+      transcribe: async () => {
+        markPendingDictationDiscarded("saved");
+        return { kind: "transcribed", text: "ship it" };
+      },
+    });
+    expect(summary.discarded).toBe(1);
+    expect(draft.text).toBe("Notes:");
+    expect(records.size + audio.size).toBe(0);
+  });
+
+  it("adds only the new words after the user edited the partial", async () => {
+    const { draft, recover } = setUp({
+      partialText: "ship the",
+      partialCommittedText: "ship the",
+      commitUnconfirmed: false,
+    });
+    draft.text = "Notes: Ship THE";
+    await recover({
+      transcribe: async () => ({ kind: "transcribed", text: "Ship the crash fix today" }),
+    });
+    expect(draft.text).toBe("Notes: Ship THE crash fix today");
+  });
+
+  it("finds a recording by name after iOS moved the app's folder", () => {
+    const legacy =
+      "file:///var/mobile/Containers/Data/Application/OLD-UUID/Documents/pending-dictations/dictation-1.caf";
+    expect(pendingDictationFileName(legacy)).toBe("dictation-1.caf");
+    expect(pendingDictationFileName("dictation-1.caf")).toBe("dictation-1.caf");
+  });
+
+  it("runs one pass at a time and shares one follow-up between requests", async () => {
+    const passes: string[] = [];
+    const settled = Promise.withResolvers<void>();
+    const runner = createPendingDictationRecoveryRunner(async ({ coldStart }) => {
+      passes.push(coldStart ? "cold" : "warm");
+      if (passes.length === 2) settled.resolve();
+      return null;
+    }, settled.reject);
+    await Promise.all([runner.request(), runner.request()]);
+    await settled.promise;
+    expect(passes).toEqual(["cold", "warm"]);
+    runner.dispose();
+    await runner.request();
+    expect(passes).toHaveLength(2);
   });
 });
 

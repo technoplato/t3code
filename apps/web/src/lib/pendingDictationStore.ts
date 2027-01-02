@@ -30,10 +30,10 @@ type Checkpoint = CheckpointFields & { readonly updatedAtMs: number };
 
 let database: Promise<IDBDatabase> | undefined;
 
-export function resetPendingDictationStoreForTests(): void {
+export async function resetPendingDictationStoreForTests(): Promise<void> {
   const existing = database;
   database = undefined;
-  void existing?.then((db) => db.close()).catch(() => undefined);
+  await existing?.then((db) => db.close()).catch(() => undefined);
 }
 
 function openDatabase() {
