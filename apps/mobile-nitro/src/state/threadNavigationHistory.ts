@@ -3,7 +3,6 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   EMPTY_THREAD_NAVIGATION_HISTORY,
-  mergeThreadNavigationHistories,
   type ThreadVisit,
   type ThreadVisitDetails,
 } from "@t3tools/client-runtime/state/thread-navigation-history";
@@ -33,13 +32,8 @@ import {
   type NitroVisitEffectState,
 } from "./threadNavigationHistory.logic.ts";
 
-let optimisticLocalHistory: ReadonlyArray<ThreadVisit> = EMPTY_THREAD_NAVIGATION_HISTORY;
-
 function readLocalNitroThreadNavigationHistory(): ReadonlyArray<ThreadVisit> {
-  return mergeThreadNavigationHistories([
-    optimisticLocalHistory,
-    readPreferences().threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY,
-  ]);
+  return readPreferences().threadNavigationHistory ?? EMPTY_THREAD_NAVIGATION_HISTORY;
 }
 
 function readConnectedHistoryServers(): ReadonlyArray<NitroConnectedHistoryServer> {
@@ -76,7 +70,6 @@ export function recordNitroThreadVisit(
     ...(options === undefined ? {} : { options }),
   });
   if (plan.skipped) return;
-  optimisticLocalHistory = plan.nextLocalHistory;
   void savePreferences({ threadNavigationHistory: plan.nextLocalHistory });
   for (const patch of plan.serverPatches) {
     void runAtomCommand(
@@ -101,7 +94,6 @@ export function removeNitroThreadVisit(ref: ScopedThreadRef): void {
     localHistory: readLocalNitroThreadNavigationHistory(),
     connectedServers: readConnectedHistoryServers(),
   });
-  optimisticLocalHistory = plan.nextLocalHistory;
   void savePreferences({ threadNavigationHistory: plan.nextLocalHistory });
   for (const environmentId of plan.targetEnvironmentIds) {
     void runAtomCommand(
