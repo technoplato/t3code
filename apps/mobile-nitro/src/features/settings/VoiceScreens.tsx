@@ -90,6 +90,7 @@ import {
   type MicrophoneEntry,
   type MicrophoneKind,
   microphoneEntryKey,
+  probeAvailableMicrophones,
   rememberMicrophones,
 } from "../voice/microphonePriority.ts";
 import {
@@ -923,15 +924,15 @@ export function VoiceAdvancedScreen() {
   const detectMicrophones = async () => {
     if (detectingMics) return;
     setDetectingMics(true);
-    let configuredSession = false;
-    const voice = getNativeVoice();
     try {
-      const sessionActive = voiceInputBlocksSubmission(globalVoiceSession.getSnapshot().state);
-      if (!sessionActive) {
-        await voice.configureRecordingSession(true);
-        configuredSession = true;
-      }
-      const inputs = voice.availableInputs();
+      const voice = getNativeVoice();
+      const inputs = await probeAvailableMicrophones({
+        isDictationActive: () => voiceInputBlocksSubmission(globalVoiceSession.getSnapshot().state),
+        configureRecordingSession: (allowBluetooth) =>
+          voice.configureRecordingSession(allowBluetooth),
+        availableInputs: () => voice.availableInputs(),
+        releaseRecording: () => voice.releaseRecording(),
+      });
       const current = deviceMicrophoneOrder(readPreferences().microphones);
       const updated = rememberMicrophones(current, inputs);
       if (updated !== current) {
@@ -940,9 +941,6 @@ export function VoiceAdvancedScreen() {
     } catch {
       // Ignore probe failures on devices/simulators without audio hardware.
     } finally {
-      if (configuredSession) {
-        await voice.releaseRecording().catch(() => {});
-      }
       setDetectingMics(false);
     }
   };

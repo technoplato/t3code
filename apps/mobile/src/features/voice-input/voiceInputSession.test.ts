@@ -576,6 +576,60 @@ describe("global voice input", () => {
     await releaseAudioSession(playback);
   });
 
+  it.each([
+    { phase: "initial", modeFails: false },
+    { phase: "retry", modeFails: false },
+    { phase: "initial", modeFails: true },
+    { phase: "retry", modeFails: true },
+  ] as const)(
+    "preserves a playback owner acquired while $phase recording release awaits setAudioModeAsync (modeFails: $modeFails)",
+    async ({ phase, modeFails }) => {
+      const first = acquireAudioSession("recording");
+      await activateAudioSession(first);
+      if (phase === "retry") {
+        audio.setActive.mockRejectedValueOnce(new Error("busy"));
+        await expect(releaseAudioSession(first)).rejects.toThrow("busy");
+      }
+
+      const modeStarted = Promise.withResolvers<void>();
+      const finishMode = Promise.withResolvers<void>();
+      audio.setMode.mockImplementationOnce(async () => {
+        modeStarted.resolve();
+        await finishMode.promise;
+        if (modeFails) throw new Error("category busy");
+      });
+      audio.setActive.mockClear();
+      audio.setOwner.mockClear();
+
+      const releasing = releaseAudioSession(first);
+      await modeStarted.promise;
+
+      // Another playback owner acquires the session while setAudioModeAsync is suspended.
+      const playback = acquireAudioSession("playback");
+      expect(isAudioSessionOwner(playback)).toBe(true);
+      expect(audio.setOwner).toHaveBeenLastCalledWith(true);
+
+      finishMode.resolve();
+      if (modeFails) {
+        await expect(releasing).rejects.toThrow("category busy");
+      } else {
+        await releasing;
+      }
+
+      expect(audio.setActive).not.toHaveBeenCalled();
+      expect(audio.setOwner).toHaveBeenLastCalledWith(true);
+      expect(isAudioSessionOwner(playback)).toBe(true);
+      await releaseAudioSession(playback);
+
+      // Even when setAudioModeAsync failed after ownership moved, no stale retry was armed.
+      audio.setMode.mockClear();
+      audio.setActive.mockClear();
+      await releaseAudioSession(first);
+      expect(audio.setMode).not.toHaveBeenCalled();
+      expect(audio.setActive).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["stop", "send-while-dictating", "cancel", "dispose", "start-cancel-race"] as const)(
     "deactivates the recording audio session across teardown paths (%s)",
     async (path) => {

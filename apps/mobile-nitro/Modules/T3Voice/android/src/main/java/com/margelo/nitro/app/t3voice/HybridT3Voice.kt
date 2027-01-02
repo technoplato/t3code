@@ -119,13 +119,17 @@ class HybridT3Voice : HybridT3VoiceSpec() {
     val release = activeRecorderRelease
     runCatching { active?.stop() }
     val thread = captureThread
-    captureThread = null
     if (thread != null && thread !== Thread.currentThread()) {
       runCatching { thread.join(joinTimeoutMs) }
     }
-    if (audioRecord === active && active != null) {
+    val threadExited = thread == null || !thread.isAlive
+    if (thread != null && !thread.isAlive && captureThread === thread) {
+      captureThread = null
+    }
+    if (threadExited && audioRecord === active && active != null) {
       release?.invoke() ?: run {
         audioRecord = null
+        activeRecorderRelease = null
         runCatching { active.release() }
       }
     }
@@ -134,14 +138,16 @@ class HybridT3Voice : HybridT3VoiceSpec() {
   private fun clearCommunicationRoute() {
     preferredInputUid = ""
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-      val manager = AndroidHost.context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-      runCatching { manager?.clearCommunicationDevice() }
+      runCatching {
+        val manager = AndroidHost.context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        manager?.clearCommunicationDevice()
+      }
     }
   }
 
   private fun flushForTermination() {
     val activeFile = preparedFile ?: return
-    if (!recording.get()) return
+    if (!recording.getAndSet(false)) return
     stopActiveCapture(500L)
     clearCommunicationRoute()
     markJournalRecordPendingTranscribe(activeFile.name)
@@ -368,6 +374,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
         recording.set(false)
       } finally {
         releaseRecorderOnce()
+        if (captureThread === Thread.currentThread()) captureThread = null
       }
     }, "t3-voice-capture")
     captureThread = thread
@@ -488,6 +495,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
 
     suspendCancellableCoroutine { cont ->
       mainHandler.post {
+        if (!cont.isActive) return@post
         val recognizer = runCatching {
           SpeechRecognizer.createOnDeviceSpeechRecognizer(AndroidHost.context)
         }.getOrNull()
@@ -510,6 +518,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
         cont.invokeOnCancellation {
           if (settled.compareAndSet(false, true)) destroyRecognizer()
         }
+        if (!cont.isActive) return@post
 
         fun finish(result: String?) {
           if (!settled.compareAndSet(false, true)) return

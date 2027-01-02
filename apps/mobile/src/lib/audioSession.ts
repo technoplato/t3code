@@ -107,10 +107,12 @@ export function releaseAudioSession(token: AudioSessionToken): Promise<void> {
         } catch (error) {
           releaseError = error;
         }
-        try {
-          await setIsAudioActiveAsync(false);
-        } catch (error) {
-          releaseError ??= error;
+        if (owner === token || (isRetry && owner === null)) {
+          try {
+            await setIsAudioActiveAsync(false);
+          } catch (error) {
+            releaseError ??= error;
+          }
         }
       }
     } finally {
@@ -122,12 +124,12 @@ export function releaseAudioSession(token: AudioSessionToken): Promise<void> {
           AudioModule.setAudioSessionOwner?.(false);
           owner = null;
         }
-      } else if (isRetry) {
+      } else if (isRetry && owner === null) {
         AudioModule.setAudioSessionOwner?.(false);
       }
     }
     if (releaseError !== undefined) {
-      if (token.kind === "recording") token.needsDeactivationRetry = true;
+      if (token.kind === "recording" && owner === null) token.needsDeactivationRetry = true;
       throw releaseError;
     }
   });
