@@ -42,11 +42,12 @@ import { readPagePanelRef } from "../state/pagePanel";
 import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
+import { allEnvironmentShellsBootstrappedAtom } from "../state/shell";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
 import { useUiStateStore } from "../uiStateStore";
-import { type CommandHandler, registerCommands } from "./dispatcher";
+import { type CommandHandler, registerCommands, registerMenuAction } from "./dispatcher";
 
 const CHAT_ROUTE_ID = "/_chat";
 
@@ -131,14 +132,60 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
     event.stopPropagation();
   };
 
-  const startNewLocal: CommandHandler = (event) => {
-    claim(event);
+  const startNewLocalAction = (event?: KeyboardEvent) => {
+    if (event) claim(event);
     closeThreadHistoryMenu();
     closeOpenModelPickers();
     // With no current or open project, such as when every project is archived, pick one.
     void startNewThreadFromContext(readThreadContext()).then((started) => {
       if (!started) openCommandPalette({ open: "new-thread-in" });
     });
+  };
+
+  const startNewLocal: CommandHandler = (event) => {
+    startNewLocalAction(event);
+  };
+
+  const startNewChatAction = (event?: KeyboardEvent) => {
+    const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } = useUiStateStore.getState();
+    const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
+    const groups = readProjectGroups(excludedEnvironmentIds);
+    const settings = getClientSettings();
+    const scopeKeys = resolveSidebarProjectScopeKeys({
+      groups,
+      keys: sidebarProjectScopeKeys,
+      settings: selectProjectGroupingSettings(settings),
+    });
+    const { activeThread, activeDraftThread } = readThreadContext();
+    const visibleGroups = pickableProjectGroups(groups);
+    const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
+    const scopedProjectRef = resolveScopedNewThreadProjectRef({
+      shiftKey: false,
+      scopedProjectGroups:
+        hasEnvironmentFilter && visibleGroups.length === 1
+          ? visibleGroups
+          : settings.boringSidebarEnabled
+            ? []
+            : visibleGroups.filter((group) => scopeKeys.includes(group.projectKey)),
+      viewed: activeThread ?? activeDraftThread,
+    });
+    if (scopedProjectRef) {
+      if (event) claim(event);
+      void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
+      return;
+    }
+    if (
+      !shouldCreateNewThreadInCurrentProject(
+        hasEnvironmentFilter,
+        visibleGroups.length,
+        groups.length,
+      )
+    ) {
+      if (event) claim(event);
+      openCommandPalette({ open: "new-thread-in" });
+      return;
+    }
+    startNewLocalAction(event);
   };
 
   const previewCommand =
@@ -150,7 +197,28 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       if (environmentId && canOperatePreview(environmentId)) dispatchPreviewAction(action);
     };
 
-  return registerCommands(
+  let cancelPendingMenuNewChat: (() => void) | null = null;
+  const runMenuNewChat = () => {
+    cancelPendingMenuNewChat?.();
+    cancelPendingMenuNewChat = null;
+    if (readProjects().length > 0 || appAtomRegistry.get(allEnvironmentShellsBootstrappedAtom)) {
+      startNewChatAction();
+      return;
+    }
+    cancelPendingMenuNewChat = appAtomRegistry.subscribe(
+      allEnvironmentShellsBootstrappedAtom,
+      (bootstrapped) => {
+        if (!bootstrapped && readProjects().length === 0) return;
+        cancelPendingMenuNewChat?.();
+        cancelPendingMenuNewChat = null;
+        startNewChatAction();
+      },
+    );
+  };
+
+  const unregisterMenuNewChat = registerMenuAction("new-chat", runMenuNewChat);
+
+  const unregisterCommands = registerCommands(
     {
       "chat.newLocal": startNewLocal,
       "chat.newWithoutProject": (event) => {
@@ -165,46 +233,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         void scratch.startScratchThread(environmentId);
       },
       "chat.new": (event) => {
-        const { sidebarExcludedEnvironmentIds, sidebarProjectScopeKeys } =
-          useUiStateStore.getState();
-        const excludedEnvironmentIds = new Set(sidebarExcludedEnvironmentIds);
-        const groups = readProjectGroups(excludedEnvironmentIds);
-        const settings = getClientSettings();
-        const scopeKeys = resolveSidebarProjectScopeKeys({
-          groups,
-          keys: sidebarProjectScopeKeys,
-          settings: selectProjectGroupingSettings(settings),
-        });
-        const { activeThread, activeDraftThread } = readThreadContext();
-        const visibleGroups = pickableProjectGroups(groups);
-        const hasEnvironmentFilter = excludedEnvironmentIds.size > 0;
-        const scopedProjectRef = resolveScopedNewThreadProjectRef({
-          shiftKey: false,
-          scopedProjectGroups:
-            hasEnvironmentFilter && visibleGroups.length === 1
-              ? visibleGroups
-              : settings.boringSidebarEnabled
-                ? []
-                : visibleGroups.filter((group) => scopeKeys.includes(group.projectKey)),
-          viewed: activeThread ?? activeDraftThread,
-        });
-        if (scopedProjectRef) {
-          claim(event);
-          void handleNewThread(readNewThreadProjectRef(scopedProjectRef));
-          return;
-        }
-        if (
-          !shouldCreateNewThreadInCurrentProject(
-            hasEnvironmentFilter,
-            visibleGroups.length,
-            groups.length,
-          )
-        ) {
-          claim(event);
-          openCommandPalette({ open: "new-thread-in" });
-          return;
-        }
-        startNewLocal(event);
+        startNewChatAction(event);
       },
       "preview.toggle": (event) => {
         claim(event);
@@ -267,4 +296,11 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       },
     },
   );
+
+  return () => {
+    cancelPendingMenuNewChat?.();
+    cancelPendingMenuNewChat = null;
+    unregisterMenuNewChat();
+    unregisterCommands();
+  };
 }

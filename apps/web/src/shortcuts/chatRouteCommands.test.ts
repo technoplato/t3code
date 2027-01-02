@@ -10,6 +10,8 @@ import * as storage from "../hooks/useLocalStorage";
 import * as threadActions from "../lib/chatThreadActions";
 import * as entities from "../state/entities";
 import * as projectsState from "../state/projects";
+import { allEnvironmentShellsBootstrappedAtom } from "../state/shell";
+import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useUiStateStore } from "../uiStateStore";
 import * as Atom from "effect/reactivity/Atom";
 import type { Project } from "../types";
@@ -125,5 +127,95 @@ describe("new thread commands", () => {
       environmentId: "studio",
       projectId: "remote",
     });
+  });
+
+  it("handles the desktop Dock menu new-chat action", () => {
+    using _settings = vi
+      .spyOn(settings, "getClientSettings")
+      .mockReturnValue({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+    using _projects = vi.spyOn(entities, "readProjects").mockReturnValue([project("active")]);
+    using _ready = vi
+      .spyOn(projectsState, "defaultProjectFallbackReadyAtom")
+      .mockReturnValue(Atom.make(true));
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    using _register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    using stack = new DisposableStack();
+    stack.defer(installChatRouteCommands(router));
+
+    dispatcher.dispatchMenuAction("new-chat");
+    expect(startLocal).toHaveBeenCalledOnce();
+  });
+
+  it("drains a queued new-chat menu action dispatched before chat route commands mount", () => {
+    using _settings = vi
+      .spyOn(settings, "getClientSettings")
+      .mockReturnValue({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+    using _projects = vi.spyOn(entities, "readProjects").mockReturnValue([project("active")]);
+    using _ready = vi
+      .spyOn(projectsState, "defaultProjectFallbackReadyAtom")
+      .mockReturnValue(Atom.make(true));
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    using _register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    const router = { state: { matches: [] } } as unknown as AnyRouter;
+
+    // Dock "New chat" arrives on did-finish-load before React mounts AppRoot.
+    dispatcher.dispatchMenuAction("new-chat");
+    expect(startLocal).not.toHaveBeenCalled();
+
+    using stack = new DisposableStack();
+    stack.defer(installChatRouteCommands(router));
+    expect(startLocal).toHaveBeenCalledOnce();
+  });
+
+  it("waits for shell bootstrap when new-chat arrives on an unhydrated window with no projects yet", () => {
+    using _settings = vi
+      .spyOn(settings, "getClientSettings")
+      .mockReturnValue({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+    const projects: Project[] = [];
+    using _projects = vi.spyOn(entities, "readProjects").mockImplementation(() => projects);
+    using _ready = vi
+      .spyOn(projectsState, "defaultProjectFallbackReadyAtom")
+      .mockReturnValue(Atom.make(true));
+    using startLocal = vi.spyOn(threadActions, "startNewThreadFromContext").mockResolvedValue(true);
+    using openPicker = vi.spyOn(commandPalette, "openCommandPalette").mockImplementation(() => {});
+    using _register = vi.spyOn(dispatcher, "registerCommands").mockReturnValue(() => {});
+    const bootstrapListeners = new Set<(bootstrapped: boolean) => void>();
+    const origGet = appAtomRegistry.get.bind(appAtomRegistry);
+    const origSubscribe = appAtomRegistry.subscribe.bind(appAtomRegistry);
+    using _get = vi
+      .spyOn(appAtomRegistry, "get")
+      .mockImplementation(((atom: unknown) =>
+        atom === allEnvironmentShellsBootstrappedAtom
+          ? false
+          : origGet(atom as never)) as typeof appAtomRegistry.get);
+    using _subscribe = vi.spyOn(appAtomRegistry, "subscribe").mockImplementation(((
+      atom: unknown,
+      listener: (value: unknown) => void,
+      options?: { readonly immediate?: boolean },
+    ) => {
+      if (atom === allEnvironmentShellsBootstrappedAtom) {
+        const typed = listener as (bootstrapped: boolean) => void;
+        bootstrapListeners.add(typed);
+        if (options?.immediate) typed(false);
+        return () => {
+          bootstrapListeners.delete(typed);
+        };
+      }
+      return origSubscribe(atom as never, listener as never, options);
+    }) as typeof appAtomRegistry.subscribe);
+    const router = { state: { matches: [] } } as unknown as AnyRouter;
+    using stack = new DisposableStack();
+    stack.defer(installChatRouteCommands(router));
+
+    dispatcher.dispatchMenuAction("new-chat");
+    expect(startLocal).not.toHaveBeenCalled();
+    expect(openPicker).not.toHaveBeenCalled();
+
+    // Projects hydrate and shell bootstrap finishes -> starts new chat cleanly.
+    projects.push(project("active"));
+    for (const listener of bootstrapListeners) listener(true);
+    expect(startLocal).toHaveBeenCalledOnce();
+    expect(openPicker).not.toHaveBeenCalled();
   });
 });

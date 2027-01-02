@@ -1,3 +1,8 @@
+import {
+  clampMobileQuickActionCount,
+  MAX_MOBILE_QUICK_ACTIONS,
+  type CaptainQuickAction,
+} from "@t3tools/client-runtime/captain-quick-actions";
 import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
 import type { AppShortcutItem } from "app-t3platform";
 import { msg } from "gt-i18n";
@@ -45,16 +50,62 @@ export function shortcutLink(rawHref: string | null | undefined): AppLink | null
   return href === NEW_CHAT_SHORTCUT_HREF ? NEW_CHAT_FROM_OUTSIDE : parseAppLink(href);
 }
 
+export function appShortcutItemsEqual(
+  left: ReadonlyArray<AppShortcutItem>,
+  right: ReadonlyArray<AppShortcutItem>,
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  return left.every((item, index) => {
+    const other = right[index]!;
+    return (
+      item.id === other.id &&
+      item.title === other.title &&
+      item.subtitle === other.subtitle &&
+      item.href === other.href &&
+      item.icon === other.icon
+    );
+  });
+}
+
 /**
- * App-icon Quick Actions ordered for closest-to-icon priority on iOS (very bottom when in the
- * Dock/bottom rows): 1st New chat, 2nd Show quota, 3rd Show recents, 4th Unread notifications.
+ * App-icon Quick Actions ordered closest to the icon (iOS index 0 at bottom in Dock; Android
+ * `setRank(index)`). Ranked captains take `0..min(captains.length, maxCount) - 1`; outer slots fall back.
  */
 export function buildAppShortcutItems(
   resolve: MessageResolver = m,
   unreadCount = 0,
+  captains: ReadonlyArray<CaptainQuickAction> = [],
+  maxCount = MAX_MOBILE_QUICK_ACTIONS,
 ): AppShortcutItem[] {
+  const limit = clampMobileQuickActionCount(maxCount);
+  if (limit === 0) return [];
+
+  const captainItems: AppShortcutItem[] = captains.slice(0, limit).map((captain) => {
+    const displayTitle = captain.title.trim() || resolve(msg("Captain"));
+    const candidateSubtitle =
+      captain.subtitle && captain.subtitle !== displayTitle
+        ? captain.subtitle
+        : captain.captainKind === "chief"
+          ? resolve(msg("Chief of captains"))
+          : captain.subtitle === displayTitle
+            ? ""
+            : resolve(msg("Captain"));
+    const subtitle = candidateSubtitle !== displayTitle ? candidateSubtitle : "";
+    return {
+      id: captain.id,
+      title: displayTitle,
+      subtitle,
+      href: captain.href,
+      icon: captain.captainKind === "chief" ? "crown" : "star.circle",
+    };
+  });
+
+  const remaining = limit - captainItems.length;
+  if (remaining <= 0) return captainItems;
+
   const unreadSubtitle = unreadNotificationCountSubtitle(unreadCount, resolve);
-  return [
+  const fallbackItems: AppShortcutItem[] = [
     {
       id: NEW_CHAT_SHORTCUT_ID,
       title: resolve(msg("New chat")),
@@ -84,4 +135,6 @@ export function buildAppShortcutItems(
       icon: "bell.badge",
     },
   ];
+
+  return [...captainItems, ...fallbackItems.slice(0, remaining)];
 }

@@ -1,3 +1,8 @@
+import {
+  buildCaptainQuickActions,
+  type CaptainQuickAction,
+} from "@t3tools/client-runtime/captain-quick-actions";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 type MockQuickAction = {
@@ -10,6 +15,9 @@ type MockQuickAction = {
 
 const quickActionsState = vi.hoisted(() => ({
   os: "ios" as "ios" | "android",
+  appState: "active" as "active" | "background" | "inactive",
+  appStateListeners: [] as Array<(state: "active" | "background" | "inactive") => void>,
+  maxCount: 4 as number | undefined,
   initial: null as MockQuickAction | null,
   listeners: [] as Array<(action: MockQuickAction) => void>,
   setItems: vi.fn<(items: MockQuickAction[]) => Promise<void>>(() => Promise.resolve()),
@@ -18,9 +26,16 @@ const quickActionsState = vi.hoisted(() => ({
   navigationReady: false,
   unreadCount: 0,
   unreadSubscribers: [] as Array<(count: number) => void>,
+  captains: [] as ReadonlyArray<CaptainQuickAction>,
+  captainSubscribers: [] as Array<(captains: ReadonlyArray<CaptainQuickAction>) => void>,
+  ready: true,
+  readySubscribers: [] as Array<(ready: boolean) => void>,
   pendingAppIntentHrefs: [] as string[],
   appIntentListeners: [] as Array<(event: { href?: string }) => void>,
   stopAppIntentNavigation: vi.fn<() => void>(),
+  unreadAtom: Symbol("unreadNotificationCountAtom"),
+  captainsAtom: Symbol("captainQuickActionsAtom"),
+  readyAtom: Symbol("captainQuickActionsReadyAtom"),
 }));
 
 vi.mock("expo", () => ({
@@ -48,6 +63,9 @@ vi.mock("expo-quick-actions", () => ({
   get initial() {
     return quickActionsState.initial;
   },
+  get maxCount() {
+    return quickActionsState.maxCount;
+  },
   addListener: vi.fn((listener: (action: MockQuickAction) => void) => {
     quickActionsState.listeners.push(listener);
     return {
@@ -65,6 +83,23 @@ vi.mock("react-native", () => ({
       return quickActionsState.os;
     },
   },
+  AppState: {
+    get currentState() {
+      return quickActionsState.appState;
+    },
+    addEventListener: (
+      _event: string,
+      listener: (state: "active" | "background" | "inactive") => void,
+    ) => {
+      quickActionsState.appStateListeners.push(listener);
+      return {
+        remove: () => {
+          const index = quickActionsState.appStateListeners.indexOf(listener);
+          if (index !== -1) quickActionsState.appStateListeners.splice(index, 1);
+        },
+      };
+    },
+  },
 }));
 vi.mock("../../lib/rootNavigation", () => ({
   whenRootNavigationReady: (callback: () => void) => {
@@ -79,20 +114,53 @@ vi.mock("../../native/androidLaunchIntent", () => ({
   consumeAndroidLaunchIntent: () => quickActionsState.consumeLaunchIntent(),
 }));
 vi.mock("../agent-awareness/unreadNotifications", () => ({
-  unreadNotificationCountAtom: Symbol("unreadNotificationCountAtom"),
+  unreadNotificationCountAtom: quickActionsState.unreadAtom,
+}));
+vi.mock("./captainQuickActions", () => ({
+  captainQuickActionsAtom: quickActionsState.captainsAtom,
+  captainQuickActionsReadyAtom: quickActionsState.readyAtom,
 }));
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
-    get: () => quickActionsState.unreadCount,
+    get: (atom: unknown) =>
+      atom === quickActionsState.captainsAtom
+        ? quickActionsState.captains
+        : atom === quickActionsState.readyAtom
+          ? quickActionsState.ready
+          : quickActionsState.unreadCount,
     subscribe: (
-      _atom: unknown,
-      listener: (count: number) => void,
+      atom: unknown,
+      listener: (value: unknown) => void,
       options?: { readonly immediate?: boolean },
     ) => {
-      quickActionsState.unreadSubscribers.push(listener);
+      if (atom === quickActionsState.captainsAtom) {
+        quickActionsState.captainSubscribers.push(
+          listener as (captains: ReadonlyArray<CaptainQuickAction>) => void,
+        );
+        if (options?.immediate) listener(quickActionsState.captains);
+        return () => {
+          const index = quickActionsState.captainSubscribers.indexOf(
+            listener as (captains: ReadonlyArray<CaptainQuickAction>) => void,
+          );
+          if (index !== -1) quickActionsState.captainSubscribers.splice(index, 1);
+        };
+      }
+      if (atom === quickActionsState.readyAtom) {
+        quickActionsState.readySubscribers.push(listener as (ready: boolean) => void);
+        if (options?.immediate) listener(quickActionsState.ready);
+        return () => {
+          const index = quickActionsState.readySubscribers.indexOf(
+            listener as (ready: boolean) => void,
+          );
+          if (index !== -1) quickActionsState.readySubscribers.splice(index, 1);
+        };
+      }
+      quickActionsState.unreadSubscribers.push(listener as (count: number) => void);
       if (options?.immediate) listener(quickActionsState.unreadCount);
       return () => {
-        const index = quickActionsState.unreadSubscribers.indexOf(listener);
+        const index = quickActionsState.unreadSubscribers.indexOf(
+          listener as (count: number) => void,
+        );
         if (index !== -1) quickActionsState.unreadSubscribers.splice(index, 1);
       };
     },
@@ -104,6 +172,8 @@ vi.mock("./appShortcuts", async () => {
 });
 
 import { installAppShortcuts, republishAppShortcuts } from "./appShortcutsRuntime";
+
+const ENV_ID = EnvironmentId.make("a0dbf765-2746-4963-b6a6-1b6d112c00ed");
 
 describe("installAppShortcuts", () => {
   const flushReady = async () => {
@@ -117,8 +187,26 @@ describe("installAppShortcuts", () => {
     for (const listener of quickActionsState.unreadSubscribers) listener(count);
   };
 
+  const setCaptains = (captains: ReadonlyArray<CaptainQuickAction>) => {
+    quickActionsState.captains = captains;
+    for (const listener of quickActionsState.captainSubscribers) listener(captains);
+  };
+
+  const setReady = (ready: boolean) => {
+    quickActionsState.ready = ready;
+    for (const listener of quickActionsState.readySubscribers) listener(ready);
+  };
+
+  const setAppState = (nextState: "active" | "background" | "inactive") => {
+    quickActionsState.appState = nextState;
+    for (const listener of quickActionsState.appStateListeners) listener(nextState);
+  };
+
   beforeEach(() => {
     quickActionsState.os = "ios";
+    quickActionsState.appState = "active";
+    quickActionsState.appStateListeners.length = 0;
+    quickActionsState.maxCount = 4;
     quickActionsState.initial = null;
     quickActionsState.listeners.length = 0;
     quickActionsState.setItems.mockReset();
@@ -129,12 +217,16 @@ describe("installAppShortcuts", () => {
     quickActionsState.navigationReady = false;
     quickActionsState.unreadCount = 0;
     quickActionsState.unreadSubscribers.length = 0;
+    quickActionsState.captains = [];
+    quickActionsState.captainSubscribers.length = 0;
+    quickActionsState.ready = true;
+    quickActionsState.readySubscribers.length = 0;
     quickActionsState.pendingAppIntentHrefs.length = 0;
     quickActionsState.appIntentListeners.length = 0;
     quickActionsState.stopAppIntentNavigation.mockReset();
   });
 
-  it("publishes all four iOS actions, updates when unread count changes, and republishes on language change", async () => {
+  it("publishes fallback iOS actions when 0 captains exist, updates on unread count and captains, and dedupes", async () => {
     quickActionsState.unreadCount = 2;
     const dispose = installAppShortcuts(vi.fn());
     await vi.waitFor(() => {
@@ -171,6 +263,7 @@ describe("installAppShortcuts", () => {
     // Same count does not republish redundantly.
     setUnreadCount(2);
     await Promise.resolve();
+    await Promise.resolve();
     expect(quickActionsState.setItems).toHaveBeenCalledTimes(1);
 
     // Count dropping to 0 updates the subtitle to "All caught up".
@@ -180,19 +273,111 @@ describe("installAppShortcuts", () => {
     });
     expect(quickActionsState.setItems.mock.calls[1]?.[0]?.[3]?.subtitle).toBe("All caught up");
 
-    republishAppShortcuts();
+    // Active captains move to index 0..N closest to the icon.
+    const captains = buildCaptainQuickActions([
+      {
+        environmentId: ENV_ID,
+        id: ThreadId.make("mcp:launch:chief"),
+        title: "captain of captains",
+        captainKind: "chief",
+      },
+      {
+        environmentId: ENV_ID,
+        id: ThreadId.make("thread-t3"),
+        title: "captain t3",
+        subtitle: "t3code",
+      },
+    ]);
+    setCaptains(captains);
     await vi.waitFor(() => {
       expect(quickActionsState.setItems).toHaveBeenCalledTimes(3);
+    });
+    expect(quickActionsState.setItems.mock.calls[2]?.[0]?.map((item) => item.id)).toEqual([
+      `thread:/threads/${ENV_ID}/mcp%3Alaunch%3Achief`,
+      `thread:/threads/${ENV_ID}/thread-t3`,
+      "new-task",
+      "usage",
+    ]);
+
+    // Unread count changing while 2 captains occupy slots 0..1 (pushing unread off the 4-item cap)
+    // leaves the final Action[] unchanged, so setItems is not called redundantly.
+    setUnreadCount(9);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).toHaveBeenCalledTimes(3);
+
+    republishAppShortcuts();
+    await vi.waitFor(() => {
+      expect(quickActionsState.setItems).toHaveBeenCalledTimes(4);
     });
     dispose();
   });
 
-  it("defers shortcut consumption until navigation is ready, navigates once, and skips after reload", async () => {
+  it("defers Android setItems while backgrounded, clamps to maxCount, and publishes on active", async () => {
     quickActionsState.os = "android";
+    quickActionsState.appState = "background";
+    quickActionsState.maxCount = 2;
+    quickActionsState.captains = buildCaptainQuickActions([
+      {
+        environmentId: ENV_ID,
+        id: ThreadId.make("thread-chief"),
+        title: "captain of captains",
+        captainKind: "chief",
+      },
+      {
+        environmentId: ENV_ID,
+        id: ThreadId.make("thread-t3"),
+        title: "captain t3",
+      },
+      {
+        environmentId: ENV_ID,
+        id: ThreadId.make("thread-tandem"),
+        title: "captain tandem",
+      },
+    ]);
+
+    const dispose = installAppShortcuts(vi.fn());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).not.toHaveBeenCalled();
+
+    setAppState("active");
+    await vi.waitFor(() => {
+      expect(quickActionsState.setItems).toHaveBeenCalledTimes(1);
+    });
+    expect(quickActionsState.setItems).toHaveBeenLastCalledWith([
+      {
+        id: `thread:/threads/${ENV_ID}/thread-chief`,
+        title: "captain of captains",
+        icon: "shortcut_icon",
+        params: { href: `/threads/${ENV_ID}/thread-chief` },
+      },
+      {
+        id: `thread:/threads/${ENV_ID}/thread-t3`,
+        title: "captain t3",
+        icon: "shortcut_icon",
+        params: { href: `/threads/${ENV_ID}/thread-t3` },
+      },
+    ]);
+
+    // When Android reports maxCount = 0, never call setItems.
+    quickActionsState.maxCount = 0;
+    setCaptains([]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).toHaveBeenCalledTimes(1);
+
+    dispose();
+    expect(quickActionsState.appStateListeners).toHaveLength(0);
+  });
+
+  it("defers shortcut consumption until navigation is ready, navigates once (including mcp:launch:*), and skips after reload", async () => {
+    quickActionsState.os = "android";
+    const captainHref = `/threads/${ENV_ID}/mcp%3Alaunch%3Adeadbeef`;
     quickActionsState.initial = {
-      id: "unread-notifications",
-      title: "Unread notifications",
-      params: { href: "/settings/unread-notifications" },
+      id: `thread:${captainHref}`,
+      title: "captain t3",
+      params: { href: captainHref },
     };
     let intentPending = true;
     quickActionsState.consumeLaunchIntent.mockImplementation(async () => {
@@ -209,7 +394,7 @@ describe("installAppShortcuts", () => {
     await flushReady();
     expect(quickActionsState.consumeLaunchIntent).toHaveBeenCalledTimes(1);
     expect(navigate).toHaveBeenCalledTimes(1);
-    expect(navigate).toHaveBeenLastCalledWith("/settings/unread-notifications");
+    expect(navigate).toHaveBeenLastCalledWith(captainHref);
     disposeFirst();
 
     const disposeReload = installAppShortcuts(navigate);
@@ -406,5 +591,35 @@ describe("installAppShortcuts", () => {
     dispose();
     expect(quickActionsState.stopAppIntentNavigation).toHaveBeenCalledTimes(1);
     expect(quickActionsState.appIntentListeners).toHaveLength(0);
+  });
+
+  it("holds initial empty publish during cold launch even on forced republish", async () => {
+    quickActionsState.os = "ios";
+    quickActionsState.ready = false;
+    quickActionsState.captains = [];
+
+    const dispose = installAppShortcuts(vi.fn());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).not.toHaveBeenCalled();
+
+    // Language mount / forced republish before hydration must still hold the empty write.
+    republishAppShortcuts();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).not.toHaveBeenCalled();
+
+    setReady(true);
+    await vi.waitFor(() => {
+      expect(quickActionsState.setItems).toHaveBeenCalledTimes(1);
+    });
+    expect(quickActionsState.setItems.mock.calls[0]?.[0]?.map((a) => a.id)).toEqual([
+      "new-task",
+      "usage",
+      "recents",
+      "unread-notifications",
+    ]);
+
+    dispose();
   });
 });

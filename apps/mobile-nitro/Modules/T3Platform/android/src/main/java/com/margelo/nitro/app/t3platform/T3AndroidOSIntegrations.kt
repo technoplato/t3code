@@ -393,11 +393,13 @@ internal object T3AndroidAppShortcutsStore {
     val snapshot = items.toList()
     ioExecutor.execute {
       val maxCount = ShortcutManagerCompat.getMaxShortcutCountPerActivity(appContext)
-        .coerceAtLeast(1)
         .coerceAtMost(4)
-      val shortcuts = snapshot.take(maxCount).mapNotNull { item ->
+      if (maxCount <= 0) {
+        return@execute
+      }
+      val shortcuts = snapshot.take(maxCount).mapIndexedNotNull { index, item ->
         val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
-          ?: return@mapNotNull null
+          ?: return@mapIndexedNotNull null
         launchIntent.action = Intent.ACTION_VIEW
         val cleanHref = if (item.href.startsWith("/")) item.href else "/${item.href}"
         launchIntent.data = Uri.parse("t3nitro:/$cleanHref")
@@ -412,6 +414,7 @@ internal object T3AndroidAppShortcutsStore {
         val builder = ShortcutInfoCompat.Builder(appContext, item.id)
           .setShortLabel(item.title.take(25).ifBlank { "T3 Code" })
           .setLongLabel(item.title.take(60).ifBlank { "T3 Code" })
+          .setRank(index)
           .setIntent(launchIntent)
         if (iconResId != 0) {
           builder.setIcon(IconCompat.createWithResource(appContext, iconResId))
