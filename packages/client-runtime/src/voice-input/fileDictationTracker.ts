@@ -1,3 +1,4 @@
+// oxlint-disable effecttsgo/global-console -- Recorder callbacks run outside an Effect runtime.
 import type { VoiceInputPersistenceHooks } from "./controller.ts";
 import type { AudioDestination } from "./destination.ts";
 import {

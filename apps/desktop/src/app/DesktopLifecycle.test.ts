@@ -319,66 +319,68 @@ describe("DesktopLifecycle", () => {
     ["at once", Effect.void, "0 millis"],
     // Its six seconds are not part of the backend's ten.
     ["after the dictation flush", Effect.sleep("6 seconds"), "6 seconds"],
-  ] as const)("exits on a repeated quit only once shutdown, begun %s, has stalled", ([, flush, wait]) =>
-    Effect.gen(function* () {
-      const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
-      const exitCodes: number[] = [];
-      const exit = (code: number) =>
-        Effect.sync(() => {
-          exitCodes.push(code);
-        });
-      const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
-        platform: "darwin",
-        isDevelopment: false,
-      } as DesktopEnvironment.DesktopEnvironment["Service"]);
-      const layer = DesktopLifecycle.layer.pipe(
-        Layer.provideMerge(
-          Layer.succeed(DesktopDictationFlush.DesktopDictationFlush, {
-            setRendererReady: () => Effect.void,
-            complete: () => Effect.void,
-            flushActiveDictation: flush,
+  ] as const)(
+    "exits on a repeated quit only once shutdown, begun %s, has stalled",
+    ([, flush, wait]) =>
+      Effect.gen(function* () {
+        const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+        const exitCodes: number[] = [];
+        const exit = (code: number) =>
+          Effect.sync(() => {
+            exitCodes.push(code);
+          });
+        const layerEnvironment = Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+          platform: "darwin",
+          isDevelopment: false,
+        } as DesktopEnvironment.DesktopEnvironment["Service"]);
+        const layer = DesktopLifecycle.layer.pipe(
+          Layer.provideMerge(
+            Layer.succeed(DesktopDictationFlush.DesktopDictationFlush, {
+              setRendererReady: () => Effect.void,
+              complete: () => Effect.void,
+              flushActiveDictation: flush,
+            }),
+          ),
+          Layer.provideMerge(layerElectronApp(appListeners, Effect.void, exit)),
+          Layer.provideMerge(layerElectronTheme),
+          Layer.provideMerge(layerElectronWindow()),
+          Layer.provideMerge(layerDesktopWindow()),
+          Layer.provideMerge(layerEnvironment),
+          // Nothing marks this shutdown complete, so it stays pending.
+          Layer.provideMerge(DesktopShutdown.layer),
+          Layer.provideMerge(DesktopState.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+            yield* lifecycle.register(Effect.succeed(true));
+
+            let prevented = 0;
+            const event = {
+              preventDefault: () => {
+                prevented += 1;
+              },
+            } as Electron.Event;
+            appListeners.get("before-quit")?.(event);
+            appListeners.get("before-quit")?.(event);
+            yield* TestClock.adjust(wait);
+            yield* TestClock.adjust("9999 millis");
+            appListeners.get("before-quit")?.(event);
+            assert.deepEqual(
+              exitCodes,
+              [],
+              "a repeat before the threshold must not cut shutdown short",
+            );
+
+            yield* TestClock.adjust("1 millis");
+            appListeners.get("before-quit")?.(event);
+
+            assert.deepEqual(exitCodes, [0]);
+            assert.equal(prevented, 4);
           }),
-        ),
-        Layer.provideMerge(layerElectronApp(appListeners, Effect.void, exit)),
-        Layer.provideMerge(layerElectronTheme),
-        Layer.provideMerge(layerElectronWindow()),
-        Layer.provideMerge(layerDesktopWindow()),
-        Layer.provideMerge(layerEnvironment),
-        // Nothing marks this shutdown complete, so it stays pending.
-        Layer.provideMerge(DesktopShutdown.layer),
-        Layer.provideMerge(DesktopState.layer),
-      );
-
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
-          yield* lifecycle.register(Effect.succeed(true));
-
-          let prevented = 0;
-          const event = {
-            preventDefault: () => {
-              prevented += 1;
-            },
-          } as Electron.Event;
-          appListeners.get("before-quit")?.(event);
-          appListeners.get("before-quit")?.(event);
-          yield* TestClock.adjust(wait);
-          yield* TestClock.adjust("9999 millis");
-          appListeners.get("before-quit")?.(event);
-          assert.deepEqual(
-            exitCodes,
-            [],
-            "a repeat before the threshold must not cut shutdown short",
-          );
-
-          yield* TestClock.adjust("1 millis");
-          appListeners.get("before-quit")?.(event);
-
-          assert.deepEqual(exitCodes, [0]);
-          assert.equal(prevented, 4);
-        }),
-      ).pipe(Effect.provide(layer));
-    }),
+        ).pipe(Effect.provide(layer));
+      }),
   );
 
   const makeRenderer = (id: number) => {

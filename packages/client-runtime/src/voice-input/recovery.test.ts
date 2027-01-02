@@ -359,6 +359,7 @@ describe("recoverPendingDictations", () => {
 
     const runA = recoverPendingDictations({
       store,
+      now: () => 2_000,
       transcribe,
       readDraftText: (entry) => drafts.get(entry.ownerKey) ?? "",
       commitDraftText: (entry, text) => {
@@ -371,6 +372,7 @@ describe("recoverPendingDictations", () => {
 
     const runB = recoverPendingDictations({
       store,
+      now: () => 2_000,
       transcribe,
       readDraftText: (entry) => drafts.get(entry.ownerKey) ?? "",
       commitDraftText: (entry, text) => {
@@ -447,12 +449,10 @@ describe("recoverPendingDictations", () => {
     };
     const memory = createMemoryStore([record], [record.audioRef]);
     const draft = { text: "Notes:", savable: true, commits: 0 };
-    const transcribe = vi.fn(
-      async (): Promise<RecoverDictationTranscribeResult> => ({
-        kind: "transcribed",
-        text: "ship it",
-      }),
-    );
+    const transcribe = vi.fn(async (): Promise<RecoverDictationTranscribeResult> => ({
+      kind: "transcribed",
+      text: "ship it",
+    }));
     const recover = (options: Partial<Parameters<typeof recoverPendingDictations>[0]> = {}) =>
       recoverPendingDictations({
         store: memory.store,
@@ -620,7 +620,9 @@ describe("VoiceInputController durability hooks", () => {
       onPartialTranscript: ({ partialText }) => events.push(`partial:${partialText}`),
       onRecordingFinalized: ({ uri, partialText }) =>
         events.push(`finalized:${uri}:${partialText ?? ""}`),
-      onCommitComplete: ({ uri }) => events.push(`commit:${uri}`),
+      onCommitComplete: ({ uri }) => {
+        events.push(`commit:${uri}`);
+      },
       onDiscard: ({ keepForRecovery }) => events.push(`discard:${keepForRecovery}`),
     };
     const committed: string[] = [];

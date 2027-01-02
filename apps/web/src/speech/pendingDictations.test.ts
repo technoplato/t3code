@@ -175,9 +175,9 @@ describe("web dictation durability", () => {
   it("keeps the recording when the draft could not be saved", async () => {
     const { memory, handle, onReleased } = record();
     memory.disk.draftsSavable = false;
-    expect(
-      handle.persistence.onCommitComplete?.({ uri: null, draft, transcript: "ship it" }),
-    ).toBe(false);
+    expect(handle.persistence.onCommitComplete?.({ uri: null, draft, transcript: "ship it" })).toBe(
+      false,
+    );
     await vi.waitFor(() => expect(onReleased).toHaveBeenCalledOnce());
     expect([...memory.records.values()]).toMatchObject([
       { finalText: "ship it", commitUnconfirmed: true, destination: { kind: "device" } },

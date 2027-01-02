@@ -544,6 +544,7 @@ export class VoiceInputController {
         await Promise.race([
           background.settled,
           new Promise<void>((resolve) => {
+            // oxlint-disable-next-line effecttsgo/global-timers -- Clients call this outside an Effect runtime.
             grace = setTimeout(resolve, BACKGROUND_STOP_GRACE_MS);
           }),
         ]);

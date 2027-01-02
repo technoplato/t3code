@@ -2,7 +2,7 @@ import {
   PENDING_DICTATION_TTL_MS,
   createPendingDictationRecord,
 } from "@t3tools/client-runtime/voice-input";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
 import {
   appendPendingDictationChunk,
@@ -31,7 +31,7 @@ const record = (id: string) =>
     nowMs: 1_000,
   });
 
-async function reset() {
+async function clearStorage() {
   await resetPendingDictationStoreForTests();
   localStorage.removeItem(CHECKPOINTS_KEY);
   await new Promise<void>((resolve, reject) => {
@@ -41,11 +41,14 @@ async function reset() {
   });
 }
 
-describe("pendingDictationStore", () => {
-  beforeEach(reset);
-  afterEach(reset);
+async function emptyStorage(): Promise<AsyncDisposable> {
+  await clearStorage();
+  return { [Symbol.asyncDispose]: clearStorage };
+}
 
+describe("pendingDictationStore", () => {
   it("keeps dictations in a database of their own, with the audio in order", async () => {
+    await using _storage = await emptyStorage();
     await putPendingDictation(record("one"));
     await appendPendingDictationChunk("one", 1, new Uint8Array([3, 4]));
     await appendPendingDictationChunk("one", 0, new Uint8Array([1, 2]));
@@ -57,6 +60,7 @@ describe("pendingDictationStore", () => {
   });
 
   it("never brings a committed dictation back, however late an older write lands", async () => {
+    await using _storage = await emptyStorage();
     await putPendingDictation(record("one"));
     checkpointPendingDictationSync({ id: "one", partialText: "before the close" });
     expect(await listPendingDictations()).toMatchObject([{ partialText: "before the close" }]);
@@ -71,6 +75,7 @@ describe("pendingDictationStore", () => {
   });
 
   it("sweeps audio without a record and old checkpoints, and keeps the rest", async () => {
+    await using _storage = await emptyStorage();
     await putPendingDictation(record("kept"));
     await appendPendingDictationChunk("kept", 0, new Uint8Array([1, 2]));
     await appendPendingDictationChunk("orphan", 0, new Uint8Array([1, 2]));
@@ -83,6 +88,7 @@ describe("pendingDictationStore", () => {
   });
 
   it("lets only one tab own a dictation, and frees it when that tab goes away", async () => {
+    await using _storage = await emptyStorage();
     // A same-origin frame is another lock client, like another tab.
     const tab = document.createElement("iframe");
     document.body.append(tab);

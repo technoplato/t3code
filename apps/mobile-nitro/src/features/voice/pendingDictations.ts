@@ -1,21 +1,17 @@
 import {
   DICTATION_RECOVERED_MESSAGE,
-  VoiceTranscriptionError,
-  allowsSavedAudio,
   createFileDictationTracker,
+  createJournalDictationStore,
   createPendingDictationRecoveryRunner,
-  decodePendingDictationJournalJson,
-  encodePendingDictationJournalJson,
-  isNewerPendingDictationJson,
   pendingDictationFileName,
   recoverPendingDictations,
+  savedDictationResult,
   throwIfVoiceTranscriptionAborted,
-  whenVoiceSessionReleased,
+  transcribeSavedAudio,
+  transcribeSavedDictation,
   type PendingDictationRecord,
-  type PendingDictationStore,
   type RecoverDictationTranscribeResult,
 } from "@t3tools/client-runtime/voice-input";
-import * as Schema from "effect/Schema";
 import { Platform } from "nitro-ui-core";
 
 import { m } from "../../i18n/messages.ts";
@@ -32,60 +28,16 @@ import { readVoiceGrant } from "./voiceGrantStorage.ts";
 
 const JOURNAL_FILE = "pending-dictations.json";
 const RECOVERY_TOAST_MS = 4_000;
-const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
 
-let journalOps: Promise<unknown> = Promise.resolve();
 let recoveryToastTimer: ReturnType<typeof setTimeout> | undefined;
 let hideRecoveryToast = () => {};
 
-function enqueueJournalOp<T>(operation: () => Promise<T>): Promise<T> {
-  const next = journalOps.then(operation, operation);
-  journalOps = next.catch(() => undefined);
-  return next;
-}
-
-/** Rejects when the journal cannot be read, so a save never replaces records it did not see. */
-async function readJournalRecords(): Promise<ReadonlyArray<PendingDictationRecord>> {
-  const raw = await t3Platform().readDocumentFile(JOURNAL_FILE);
-  if (!raw) return [];
-  if (isNewerPendingDictationJson(raw)) {
-    throw new Error("Saved dictations were written by a newer version of the app");
-  }
-  return decodePendingDictationJournalJson(raw);
-}
-
-const writeJournalRecords = (records: ReadonlyArray<PendingDictationRecord>): Promise<void> =>
-  t3Platform().writeDocumentFile(JOURNAL_FILE, encodePendingDictationJournalJson(records));
-
-export const nitroPendingDictationStore: PendingDictationStore = {
-  list: () => enqueueJournalOp(readJournalRecords),
-  save: (record) =>
-    enqueueJournalOp(async () => {
-      const existing = await readJournalRecords();
-      await writeJournalRecords([...existing.filter((entry) => entry.id !== record.id), record]);
-    }),
-  remove: (id) =>
-    enqueueJournalOp(async () => {
-      const existing = await readJournalRecords();
-      const next = existing.filter((entry) => entry.id !== id);
-      if (next.length !== existing.length) await writeJournalRecords(next);
-    }),
-  deleteAudio: async (audioRef) => getNativeVoice().deleteRecording(audioRef),
-  hasAudio: async (audioRef) =>
-    (await getNativeVoice().listRecordings()).includes(pendingDictationFileName(audioRef)),
-};
-
-/** Deletes recordings the journal does not name, left by an app killed before it saved one. */
-export async function sweepPendingDictationOrphans(): Promise<void> {
-  await enqueueJournalOp(async () => {
-    // A recording that is starting has a file before it has a journal entry.
-    if (whenVoiceSessionReleased()) return;
-    const files = await getNativeVoice().listRecordings();
-    const records = await readJournalRecords();
-    const named = new Set(records.map((record) => pendingDictationFileName(record.audioRef)));
-    for (const file of files) if (!named.has(file)) getNativeVoice().deleteRecording(file);
-  });
-}
+const nitroPendingDictationStore = createJournalDictationStore({
+  read: () => t3Platform().readDocumentFile(JOURNAL_FILE),
+  write: (contents) => t3Platform().writeDocumentFile(JOURNAL_FILE, contents),
+  listRecordings: () => getNativeVoice().listRecordings(),
+  deleteRecording: (audioRef) => getNativeVoice().deleteRecording(audioRef),
+});
 
 let requestRecovery = () => {};
 
@@ -132,7 +84,7 @@ async function transcribeOnDevice(
     throwIfVoiceTranscriptionAborted(signal);
     if (locale === undefined) continue;
     const text = await voice.transcribeWithAppleSpeech(record.audioRef, locale);
-    return text.trim().length > 0 ? { kind: "transcribed", text } : { kind: "empty" };
+    return savedDictationResult(text);
   }
   return { kind: "unavailable", surfacePartial: true };
 }
@@ -141,13 +93,12 @@ async function transcribeRecoveredRecord(
   record: PendingDictationRecord,
   signal: AbortSignal,
 ): Promise<RecoverDictationTranscribeResult> {
-  try {
-    const destination = (await readVoiceGrant())?.destination;
-    if (!destination || !allowsSavedAudio(record.destination, destination)) {
-      return await transcribeOnDevice(record, signal);
-    }
-    const transcriber = appAtomRegistry.get(voiceRouteAtom)?.transcriber;
-    if (!transcriber) {
+  return await transcribeSavedDictation({
+    record,
+    current: (await readVoiceGrant())?.destination,
+    environment: async (destination) => {
+      const transcriber = appAtomRegistry.get(voiceRouteAtom)?.transcriber;
+      if (transcriber) return await transcribeSavedAudio(transcriber, record.audioRef, signal);
       const phase = appAtomRegistry.get(
         environmentPresentations.presentationAtom(destination.environmentId),
       )?.connection.phase;
@@ -155,20 +106,14 @@ async function transcribeRecoveredRecord(
         kind: "unavailable",
         surfacePartial: phase !== undefined && phase !== "connecting" && phase !== "connected",
       };
-    }
-    const prepared = await transcriber.prepare({ signal });
-    const text = await prepared.transcribe(record.audioRef, { signal });
-    return text.trim().length > 0 ? { kind: "transcribed", text } : { kind: "empty" };
-  } catch (error) {
-    return isVoiceTranscriptionError(error) && error.code === "unsupported-locale"
-      ? { kind: "unavailable", surfacePartial: true }
-      : { kind: "retryable", error };
-  }
+    },
+    device: () => transcribeOnDevice(record, signal),
+  });
 }
 
 async function runRecoveryPass({ coldStart }: { readonly coldStart: boolean }) {
   if (coldStart) {
-    await sweepPendingDictationOrphans().catch((error) =>
+    await nitroPendingDictationStore.sweepOrphans().catch((error) =>
       console.warn("[dictation] could not clean up old recordings", error),
     );
   }

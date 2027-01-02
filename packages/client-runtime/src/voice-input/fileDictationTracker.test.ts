@@ -177,7 +177,7 @@ describe("createFileDictationTracker", () => {
       const stopped = phase === "transcribing" ? t.controller.stop() : undefined;
       if (stopped) await vi.waitFor(() => expect(t.transcribeFile).toHaveBeenCalled());
       const interrupted = t.controller.destinationChanged();
-      upload.reject(failure("cancelled"));
+      if (stopped) upload.reject(failure("cancelled"));
       await Promise.all([interrupted, stopped]);
       await vi.waitFor(() => expect(t.onReleased).toHaveBeenCalled());
 

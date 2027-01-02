@@ -61,6 +61,7 @@ export function DictationRecoveryCoordinator() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- recovers saved dictations on boot and again as the destination connects or drops
   useEffect(() => {
     void requestWebDictationRecovery();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- A destination that connects or drops can settle dictations it could not before.
   }, [destination.grantId, ready, phase]);
 
   return null;

@@ -823,7 +823,9 @@ async function cleanupRecordAndAudio(
  * that stopped for a live recording or a backoff resumes when that ends.
  */
 export function createPendingDictationRecoveryRunner(
-  recover: (pass: { readonly coldStart: boolean }) => Promise<RecoverPendingDictationsSummary | null>,
+  recover: (pass: {
+    readonly coldStart: boolean;
+  }) => Promise<RecoverPendingDictationsSummary | null>,
   onError: (error: unknown) => void,
 ): { readonly request: () => Promise<void>; readonly dispose: () => void } {
   let coldStart = true;
@@ -843,6 +845,7 @@ export function createPendingDictationRecoveryRunner(
       if (summary.nextAttemptAtMs !== null) {
         // oxlint-disable-next-line effecttsgo/global-date -- Plain non-Effect scheduling reads wall-clock time.
         const delay = Math.max(1_000, summary.nextAttemptAtMs - Date.now());
+        // oxlint-disable-next-line effecttsgo/global-timers -- Clients call this outside an Effect runtime.
         timer = setTimeout(() => void request(), delay);
       }
     }

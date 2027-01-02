@@ -56,6 +56,18 @@ export {
   type FileDictationTrackerOptions,
 } from "./fileDictationTracker.ts";
 export {
+  PENDING_DICTATIONS_DIRECTORY,
+  createFolderDictationStore,
+  createJournalDictationStore,
+  savedDictationAudioRef,
+  savedDictationResult,
+  transcribeSavedAudio,
+  transcribeSavedDictation,
+  type DictationFolder,
+  type DictationJournal,
+  type SavedDictationStore,
+} from "./savedDictations.ts";
+export {
   cancelEnvironmentSpeechModelDownload,
   downloadEnvironmentSpeechModel,
   getEnvironmentSpeechModels,

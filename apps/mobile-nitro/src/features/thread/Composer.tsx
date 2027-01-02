@@ -237,7 +237,6 @@ const TOP_SAFE_EDGE = ["top"] as const;
 const NO_SAFE_EDGES = [] as const;
 const FULLSCREEN_TOGGLE_GUTTER = 44;
 
-
 function triggerAt(
   text: string,
   selection: Selection | null,
