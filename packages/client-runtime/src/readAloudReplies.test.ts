@@ -113,7 +113,9 @@ describe("createAutoReadRepliesTracker", () => {
   const upTo = (count: number) =>
     selectSpeakableReplies(
       thread(
-        Object.fromEntries(Array.from({ length: count }, (_, index) => [`r${index + 1}`, "completed"])),
+        Object.fromEntries(
+          Array.from({ length: count }, (_, index) => [`r${index + 1}`, "completed"]),
+        ),
         Array.from({ length: count }, (_, index) => ({
           run: `r${index + 1}`,
           id: `m${index + 1}`,

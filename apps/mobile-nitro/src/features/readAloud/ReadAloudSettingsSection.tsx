@@ -419,8 +419,7 @@ export function ReadAloudSettingsSection() {
                 onPress={openModelPicker}
               />
             ) : null}
-            {readsWithSystem ||
-            (catalog.supportsVoiceSelection && catalog.models.length > 0) ? (
+            {readsWithSystem || (catalog.supportsVoiceSelection && catalog.models.length > 0) ? (
               <GroupedRow
                 title={m(msg({ context: "the speaker voice used to read text aloud" })`Voice`)}
                 detail={

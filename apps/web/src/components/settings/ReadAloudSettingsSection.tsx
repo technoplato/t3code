@@ -63,11 +63,7 @@ import {
   SelectGroup,
   SelectGroupLabel,
 } from "../ui/select";
-import {
-  SettingsRow,
-  SettingsSearchTarget,
-  SettingsSection,
-} from "./settingsLayout";
+import { SettingsRow, SettingsSearchTarget, SettingsSection } from "./settingsLayout";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useCloudRead } from "./CloudVoiceConfiguration";
 import { CatalogCombobox } from "./CatalogCombobox";
@@ -537,10 +533,7 @@ function LocalSpeechModelBrowser({
             onDownloaded={() => {
               // Settings may have moved on while the model downloaded.
               const current = readReadAloudSyncState().settings;
-              if (
-                current.provider === "local" &&
-                current.environmentId === prepared.environmentId
-              )
+              if (current.provider === "local" && current.environmentId === prepared.environmentId)
                 saveReadAloudSettings({ model: entry.id, voice: "" });
             }}
             onChanged={onChanged}
@@ -737,9 +730,7 @@ export function ReadAloudSettingsSection() {
                             <Var>{READ_ALOUD_LABELS[settings.provider]}</Var>{" "}
                             <span className="text-muted-foreground">
                               via{" "}
-                              <Var>
-                                {selectedEnvironment?.label ?? gt`unavailable environment`}
-                              </Var>
+                              <Var>{selectedEnvironment?.label ?? gt`unavailable environment`}</Var>
                             </span>
                           </T>
                         ) : settings.provider === "system" ? (

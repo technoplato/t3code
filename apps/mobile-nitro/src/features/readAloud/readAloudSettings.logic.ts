@@ -33,7 +33,11 @@ export function speechSourceErrorFor(
   return error?.source === speechSourceKey(settings) ? error.message : "";
 }
 
-export function speechModelActionError(action: SpeechModelAction, cause: unknown, m: MessageResolver): string {
+export function speechModelActionError(
+  action: SpeechModelAction,
+  cause: unknown,
+  m: MessageResolver,
+): string {
   if (isSpeechModelBusyError(cause)) {
     return m(
       msg(

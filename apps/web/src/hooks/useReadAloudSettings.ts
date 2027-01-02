@@ -35,8 +35,7 @@ const selectLocalReadAloud = (clientSettings: ClientSettings) => ({
 });
 
 const sync = createReadAloudSettingsSync({
-  readLocal: () =>
-    isClientSettingsHydrated() ? selectLocalReadAloud(getClientSettings()) : null,
+  readLocal: () => (isClientSettingsHydrated() ? selectLocalReadAloud(getClientSettings()) : null),
   writeLocal: ({ settings, updatedAt }) =>
     updateClientSettings({ readAloud: settings, readAloudUpdatedAt: updatedAt }),
   readTargets: () => appAtomRegistry.get(syncTargetsAtom),

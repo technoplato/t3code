@@ -28,9 +28,7 @@ const syncTargetsAtom = createReadAloudSyncTargetsAtom({
 /** This device's copy, or null until preferences load. */
 const localReadAloudAtom = Atom.make((get) => {
   const { readAloud, readAloudUpdatedAt } = get(preferencesAtom);
-  return get(preferencesLoadedAtom)
-    ? { settings: readAloud, updatedAt: readAloudUpdatedAt }
-    : null;
+  return get(preferencesLoadedAtom) ? { settings: readAloud, updatedAt: readAloudUpdatedAt } : null;
 }).pipe(Atom.withLabel("nitro:read-aloud-local"));
 
 const resolvedReadAloudAtom = Atom.make(

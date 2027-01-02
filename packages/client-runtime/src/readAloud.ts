@@ -627,11 +627,9 @@ export function createReadAloudController(
     release();
   };
   /**
-   * Reads `markdown` aloud from the top, or from the first block that ends after markdown offset
-   * `from`, such as the paragraph a user picks.
-   * Speech is made only from that block on, so a jump does not wait for what comes before it.
-   * On a speed change, `resumeAt` keeps the spoken offset and preserves the current pause state.
-   * Resolves once the reading ends, with false when the reply has nothing to say, such as only code.
+   * Reads `markdown` from the top, or from the first block that ends after markdown offset `from`.
+   * A speed change passes `resumeAt`, which keeps the spoken offset and the pause. Resolves once the
+   * reading ends, with false when the reply has nothing to say, such as only code.
    */
   const start = async (
     id: string,

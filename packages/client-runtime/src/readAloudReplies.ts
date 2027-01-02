@@ -99,12 +99,9 @@ export type AutoReadReplyDecision =
 const NONE: AutoReadReplyDecision = { action: "none" };
 
 /**
- * Decides when `autoReadReplies` speaks a reply, and when a reading has to stop: on a thread
- * switch, when dictation starts, or when read aloud is turned off.
- *
- * A reply is spoken only when its run finishes while the thread is live and in view. Every run
- * that finished at any other time counts as heard, so none is read late. Runs are tracked, not
- * replies, so a rollback or showing what a captain hid brings up nothing new to read.
+ * Decides when `autoReadReplies` speaks a reply, or a reading has to stop. A run that finishes while
+ * the thread is not live and in view counts as heard, so none is read late. It tracks runs, not
+ * replies, so a rollback or showing what a captain hid brings up nothing new.
  */
 export function createAutoReadRepliesTracker() {
   let threadKey: string | null = null;

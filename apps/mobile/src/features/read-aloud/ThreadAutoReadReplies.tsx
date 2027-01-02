@@ -46,17 +46,7 @@ export function ThreadAutoReadReplies(props: {
         windowsDrivePaths,
       })
       .then(() => alertReadAloudError(decision.id, gt`Could not read aloud`));
-  }, [
-    decide,
-    threadKey,
-    hydrated,
-    active,
-    settings,
-    isDictating,
-    replies,
-    windowsDrivePaths,
-    gt,
-  ]);
+  }, [decide, threadKey, hydrated, active, settings, isDictating, replies, windowsDrivePaths, gt]);
 
   return null;
 }

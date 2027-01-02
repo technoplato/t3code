@@ -150,12 +150,7 @@ export async function createNitroSpeechPlayback(input: {
   readonly host: NitroPlaybackHost;
 }): Promise<SpeechPlayback> {
   const { settings, host } = input;
-  const speech = await input.startEnvironmentSpeech(
-    input.text,
-    settings,
-    input.signal,
-    input.from,
-  );
+  const speech = await input.startEnvironmentSpeech(input.text, settings, input.signal, input.from);
   input.signal.throwIfAborted();
 
   const player = input.makePlayer();
@@ -174,10 +169,7 @@ export async function createNitroSpeechPlayback(input: {
 
   let timed: ReturnType<typeof speech.timedWords> | null = null;
   const timedWords = () =>
-    (timed ??= speech.timedWords(
-      () => ({ seconds: opensAt + currentTime, rate, playing }),
-      true,
-    ));
+    (timed ??= speech.timedWords(() => ({ seconds: opensAt + currentTime, rate, playing }), true));
 
   const loaded = Promise.withResolvers<void>();
   const finished = Promise.withResolvers<void>();

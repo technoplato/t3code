@@ -414,7 +414,8 @@ export function useCommandPaletteCurrentThreadItems(
       if (forkTarget === null || isForkingRef.current) return;
       isForkingRef.current = true;
       setIsForking(true);
-      try {
+      // React Compiler skips a component that holds a `try` without a `catch`.
+      await (async () => {
         const targetThreadId = newThreadId();
         const targetThreadRef = scopeThreadRef(threadRef.environmentId, targetThreadId);
         const defaultTitle = `${activeThread.title} fork`;
@@ -460,10 +461,10 @@ export function useCommandPaletteCurrentThreadItems(
           threadId: targetThreadRef.threadId,
           title: forkedTitle,
         });
-      } finally {
+      })().finally(() => {
         isForkingRef.current = false;
         setIsForking(false);
-      }
+      });
       return;
     }
     if (isOpenOnDeviceActionId(actionId)) {
@@ -511,7 +512,8 @@ export function useCommandPaletteCurrentThreadItems(
         })
         .then((hasWords) => {
           if (hasWords) toastReadAloudError(id, m(msg("Could not read aloud")));
-          else toastManager.add({ type: "info", title: m(msg("The last reply has no text to read")) });
+          else
+            toastManager.add({ type: "info", title: m(msg("The last reply has no text to read")) });
         });
       return;
     }
