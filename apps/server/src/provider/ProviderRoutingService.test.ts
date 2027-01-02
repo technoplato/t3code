@@ -592,14 +592,15 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
     }),
   );
 
-  it.effect("returns a thread to the login it should drain once that login's refusal ends", () =>
+  it.effect("keeps a thread off a refused login until the refusal ends, then returns it", () =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
       const inHours = (hours: number) => DateTime.formatIso(DateTime.add(now, { hours }));
       const login = (id: string, weekResetsInHours: number) =>
         makeAntigravityProvider(id, {
           usageLimits: {
-            checkedAt: inHours(0),
+            // Newer than the refusal and still showing 11% left, which lifts the cooldown.
+            checkedAt: DateTime.formatIso(DateTime.add(now, { seconds: 1 })),
             windows: [
               {
                 id: "gemini-5h",
@@ -631,12 +632,12 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
       yield* Effect.gen(function* () {
         const routing = yield* ProviderRouting.ProviderRoutingService;
         const model = "gemini-4-neon";
-        const nextLoginFrom = (current: string) => {
+        const nextLoginFrom = (current: string, isNewThread = false) => {
           const instanceId = ProviderInstanceId.make(current);
           return routing
             .resolveModelSelection({
               modelSelection: { instanceId, model },
-              preferStickyInstanceId: instanceId,
+              ...(isNewThread ? {} : { preferStickyInstanceId: instanceId }),
             })
             .pipe(Effect.map(({ modelSelection }) => String(modelSelection.instanceId)));
         };
@@ -648,7 +649,8 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
           resetAt: inHours(2),
           reason: "usage_limit",
         });
-        assert.strictEqual(yield* nextLoginFrom("antigravity_soon"), "antigravity_late");
+        yield* TestClock.adjust("2 minutes");
+        assert.strictEqual(yield* nextLoginFrom("antigravity_late", true), "antigravity_soon");
         assert.strictEqual(yield* nextLoginFrom("antigravity_late"), "antigravity_late");
 
         yield* TestClock.adjust("2 hours");

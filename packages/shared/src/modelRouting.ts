@@ -518,8 +518,8 @@ export interface RoutingQuotaReading {
   /** Soonest upcoming reset (preferring weekly allotment reset, else session/other reset). */
   readonly allotmentResetAtMs: number | null;
   readonly weeklyResetAtMs: number | null;
-  /** When unused quota is lost: the week's reset, and a session's only for a login without a week. */
-  readonly drainByMs: number | null;
+  /** False for a login read only through its session, such as before its first full usage probe. */
+  readonly hasWeeklyWindow: boolean;
   /** When an exhausted login serves the model again: the last of its spent windows to reset. */
   readonly availableAtMs: number | null;
 }
@@ -731,7 +731,7 @@ export function evaluateRoutingQuota(
         remainingPercent: 0,
         allotmentResetAtMs: activeCooldown.untilMs,
         weeklyResetAtMs: null,
-        drainByMs: null,
+        hasWeeklyWindow: false,
         availableAtMs: activeCooldown.untilMs,
       };
     }
@@ -740,7 +740,7 @@ export function evaluateRoutingQuota(
       remainingPercent: null,
       allotmentResetAtMs: null,
       weeklyResetAtMs: null,
-      drainByMs: null,
+      hasWeeklyWindow: false,
       availableAtMs: null,
     };
   }
@@ -768,7 +768,7 @@ export function evaluateRoutingQuota(
         remainingPercent: 0,
         allotmentResetAtMs: activeCooldown.untilMs,
         weeklyResetAtMs: null,
-        drainByMs: null,
+        hasWeeklyWindow: false,
         availableAtMs: activeCooldown.untilMs,
       };
     }
@@ -777,7 +777,7 @@ export function evaluateRoutingQuota(
       remainingPercent: null,
       allotmentResetAtMs: null,
       weeklyResetAtMs: null,
-      drainByMs: null,
+      hasWeeklyWindow: false,
       availableAtMs: null,
     };
   }
@@ -816,9 +816,7 @@ export function evaluateRoutingQuota(
     remainingPercent: Number.isFinite(minRemaining) ? minRemaining : null,
     allotmentResetAtMs: soonestWeeklyResetMs ?? soonestAnyResetMs,
     weeklyResetAtMs: soonestWeeklyResetMs,
-    drainByMs: activeWindows.some((entry) => entry.window.kind === "weekly")
-      ? soonestWeeklyResetMs
-      : soonestAnyResetMs,
+    hasWeeklyWindow: activeWindows.some((entry) => entry.window.kind === "weekly"),
     availableAtMs,
   };
 }
@@ -1406,8 +1404,15 @@ const blockedUntilMs = (candidate: RankedRoutingCandidate): number =>
   Math.max(candidate.quota.availableAtMs ?? 0, candidate.cooldown?.untilMs ?? 0) ||
   Number.POSITIVE_INFINITY;
 
-const drainDeadlineMs = (quota: RoutingQuotaReading): number =>
-  quota.drainByMs ?? Number.POSITIVE_INFINITY;
+/** Soonest weekly reset first. A session's clock is no week's, so logins without a week go last. */
+function compareDrainOrder(left: RoutingQuotaReading, right: RoutingQuotaReading): number {
+  if (left.hasWeeklyWindow !== right.hasWeeklyWindow) return left.hasWeeklyWindow ? -1 : 1;
+  const lostAtMs = (quota: RoutingQuotaReading) =>
+    (quota.hasWeeklyWindow ? quota.weeklyResetAtMs : quota.allotmentResetAtMs) ??
+    Number.POSITIVE_INFINITY;
+  const [leftLostAt, rightLostAt] = [lostAtMs(left), lostAtMs(right)];
+  return leftLostAt === rightLostAt ? 0 : leftLostAt - rightLostAt;
+}
 
 function compareSubscriptionCandidates(
   left: RankedRoutingCandidate,
@@ -1421,16 +1426,14 @@ function compareSubscriptionCandidates(
     const leftRemaining = left.quota.remainingPercent ?? -1;
     const rightRemaining = right.quota.remainingPercent ?? -1;
     if (leftRemaining !== rightRemaining) return rightRemaining - leftRemaining;
-    const leftReset = drainDeadlineMs(left.quota);
-    const rightReset = drainDeadlineMs(right.quota);
-    if (leftReset !== rightReset) return leftReset - rightReset;
+    const drainDiff = compareDrainOrder(left.quota, right.quota);
+    if (drainDiff !== 0) return drainDiff;
     return left.provider.instanceId.localeCompare(right.provider.instanceId);
   }
 
   // Earliest reset first (EDF): drain allotments expiring soonest before touching accounts that reset later.
-  const leftReset = drainDeadlineMs(left.quota);
-  const rightReset = drainDeadlineMs(right.quota);
-  if (leftReset !== rightReset) return leftReset - rightReset;
+  const drainDiff = compareDrainOrder(left.quota, right.quota);
+  if (drainDiff !== 0) return drainDiff;
   const leftRemaining = left.quota.remainingPercent ?? Number.POSITIVE_INFINITY;
   const rightRemaining = right.quota.remainingPercent ?? Number.POSITIVE_INFINITY;
   if (leftRemaining !== rightRemaining) return leftRemaining - rightRemaining;
@@ -1440,22 +1443,29 @@ function compareSubscriptionCandidates(
 /** Providers report one reset with small differences between readings; those move no thread. */
 const SAME_RESET_TOLERANCE_MS = 5 * 60_000;
 
+/** Less room than this is gone in a turn or two, which is not worth handing a thread over for. */
+const DRAIN_MOVE_MIN_ROOM_PERCENT = 5;
+
 /**
  * The subscription a thread leaves its own for: any with real room once its own is nearly spent,
- * and, when draining the earliest reset first, one whose quota is lost sooner. A login without a
- * reading keeps its threads, so a failed read moves none.
+ * and, when draining the earliest reset first, one whose week ends sooner. Only weeks are compared:
+ * a login whose week or whole reading is missing neither takes nor loses threads over it.
  */
 function subscriptionToLeaveFor(
   current: RankedRoutingCandidate,
-  rankedSubscriptions: ReadonlyArray<RankedRoutingCandidate>,
+  targets: ReadonlyArray<RankedRoutingCandidate>,
   strategy: ModelRoutingSettings["strategy"],
 ): RankedRoutingCandidate | undefined {
-  const best = rankedSubscriptions.find((candidate) => quotaRank(candidate.quota) === 0);
-  if (best === undefined || quotaRank(current.quota) === 2) return best;
-  if (strategy !== "earliest_reset_first" || current.quota.status !== "remaining") return undefined;
-  return drainDeadlineMs(current.quota) - drainDeadlineMs(best.quota) > SAME_RESET_TOLERANCE_MS
-    ? best
-    : undefined;
+  const roomy = targets.filter((candidate) => quotaRank(candidate.quota) === 0);
+  if (quotaRank(current.quota) === 2) return roomy[0];
+  if (strategy !== "earliest_reset_first" || !current.quota.hasWeeklyWindow) return undefined;
+  const currentWeekEndsAtMs = current.quota.weeklyResetAtMs ?? Number.POSITIVE_INFINITY;
+  return roomy.find(
+    ({ quota }) =>
+      quota.weeklyResetAtMs !== null &&
+      currentWeekEndsAtMs - quota.weeklyResetAtMs > SAME_RESET_TOLERANCE_MS &&
+      (quota.remainingPercent ?? 100) >= DRAIN_MOVE_MIN_ROOM_PERCENT,
+  );
 }
 
 /**
@@ -1471,6 +1481,11 @@ export function selectRoutedInstance(input: {
   readonly routingSettings: ModelRoutingSettings;
   readonly nowMs: number;
   readonly cooldowns?: ReadonlyMap<string, RuntimeCooldown> | undefined;
+  /**
+   * Logins that refused the model with no real change since. No thread leaves its own login for
+   * one, though a message may still go to one. Clients leave it out and read the snapshots.
+   */
+  readonly holds?: ReadonlyMap<string, RuntimeCooldown> | undefined;
   readonly preferStickyInstanceId?: ProviderInstanceId | null | undefined;
   readonly excludeInstanceIds?: ReadonlySet<ProviderInstanceId> | undefined;
 }): RoutedInstanceChoice | null {
@@ -1532,7 +1547,7 @@ export function selectRoutedInstance(input: {
             remainingPercent: null,
             allotmentResetAtMs: null,
             weeklyResetAtMs: null,
-            drainByMs: null,
+            hasWeeklyWindow: false,
             availableAtMs: null,
           }
         : evaluateRoutingQuota(provider, model.slug, input.nowMs);
@@ -1589,9 +1604,16 @@ export function selectRoutedInstance(input: {
         candidate.quota.status !== "exhausted" &&
         (candidate.tier !== "credits" || input.routingSettings.preferApiCreditsFirst),
     );
+    const holds = input.holds ?? heldLoginsFrom(input.providers);
+    const isHeld = ({ provider, model }: RankedRoutingCandidate) =>
+      activeCooldownFor(holds, provider.instanceId, model.slug, input.nowMs, provider) !== null;
     const next =
       current?.tier === "subscription"
-        ? subscriptionToLeaveFor(current, subscriptionLanes, input.routingSettings.strategy)
+        ? subscriptionToLeaveFor(
+            current,
+            subscriptionLanes.filter((candidate) => !isHeld(candidate)),
+            input.routingSettings.strategy,
+          )
         : undefined;
     if (next) {
       return {
@@ -1732,6 +1754,7 @@ export function pooledLoginAvailability(input: {
     routingSettings: settings.modelRouting,
     nowMs,
     cooldowns: cooldownsWithHolds(input.cooldowns, holds),
+    holds,
     preferStickyInstanceId: instanceId,
   });
   // API credits are a paid lane: a paused thread waits for a subscription.

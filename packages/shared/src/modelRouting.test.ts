@@ -927,6 +927,33 @@ describe("modelRouting", () => {
     const unstarted = login("unstarted", [50, "2027-01-02T07:30:00.000Z"], [100]);
     expect(route(null, [unstarted, soon])).toBe("soon");
     expect(route("unstarted", [unstarted, soon])).toBe("soon");
+
+    // Almost no session left: new threads use it up, and no running thread is handed over for it.
+    const sliver = login("soon", [2, soonSessionReset], soonWeek);
+    expect(route(null, [late, middle, sliver])).toBe("soon");
+    expect(route("soon", [late, middle, sliver])).toBe("soon");
+    expect(route("middle", [late, middle, sliver])).toBe("middle");
+    expect(route("late", [late, middle, sliver])).toBe("middle");
+
+    // It refused this model with no real change since: no thread leaves its own login for it.
+    const refused: ServerProvider = {
+      ...soon,
+      routingState: { resumeHolds: [{ model: "gemini-4-neon", until: soonSessionReset }] },
+    };
+    expect(route("middle", [late, middle, refused])).toBe("middle");
+    const middleSpent = login("middle", [1, soonSessionReset], [73, "2027-01-06T12:54:00.000Z"]);
+    expect(route("middle", [late, middleSpent, refused])).toBe("late");
+    expect(route("middle", [late, middle, refused], Date.parse(soonSessionReset))).toBe("soon");
+
+    // A streamed reading can show a session and no week. Its clock is not compared with a week's.
+    const streamed = login("streamed", [90, "2027-01-02T08:00:00.000Z"]);
+    const streamedLater = login("streamed_later", [90, "2027-01-02T11:00:00.000Z"]);
+    expect(route(null, [streamed, soon])).toBe("soon");
+    expect(route(null, [streamed, unstarted])).toBe("unstarted");
+    expect(route("soon", [streamed, soon])).toBe("soon");
+    expect(route("unstarted", [streamed, unstarted])).toBe("unstarted");
+    expect(route("streamed", [streamed, soon])).toBe("streamed");
+    expect(route("streamed_later", [streamed, streamedLater])).toBe("streamed_later");
   });
 
   it("holds a login that refused until something really changes", () => {
