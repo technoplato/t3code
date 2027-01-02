@@ -162,15 +162,20 @@ export function useRefreshAssetUrlSuccess(
   };
 }
 
+export interface RefreshedAssetUrl {
+  readonly url: string;
+  readonly fileRevision?: string;
+}
+
 /**
- * {@link useRefreshAssetUrl} for async tasks that resolve several resources at once. Resolves
- * null without a connection and rejects with the server's error when it refuses the URL.
+ * {@link useRefreshAssetUrl} for async tasks that also need the server's `fileRevision`
+ * (e.g. deterministic PDF disk cache keys).
  */
-export async function refreshAssetUrl(
+export async function refreshAssetUrlWithMetadata(
   environmentId: EnvironmentId,
   resource: AssetResource,
   signal?: AbortSignal,
-): Promise<string | null> {
+): Promise<RefreshedAssetUrl | null> {
   const connectionAtom = environmentSession.preparedConnectionValueAtom(environmentId);
   if (appAtomRegistry.get(connectionAtom)._tag === "None") return null;
   const atom = assetEnvironment.createUrl({ environmentId, input: { resource } });
@@ -185,7 +190,24 @@ export async function refreshAssetUrl(
   const connection = appAtomRegistry.get(connectionAtom);
   if (connection._tag === "None") return null;
   const state = assetUrlStateFromResult(result, connection.value.httpBaseUrl);
-  return state._tag === "Success" ? state.url : null;
+  if (state._tag !== "Success") return null;
+  return {
+    url: state.url,
+    ...(state.fileRevision !== undefined ? { fileRevision: state.fileRevision } : {}),
+  };
+}
+
+/**
+ * {@link useRefreshAssetUrl} for async tasks that resolve several resources at once. Resolves
+ * null without a connection and rejects with the server's error when it refuses the URL.
+ */
+export async function refreshAssetUrl(
+  environmentId: EnvironmentId,
+  resource: AssetResource,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const resolved = await refreshAssetUrlWithMetadata(environmentId, resource, signal);
+  return resolved?.url ?? null;
 }
 
 export interface AuthorizedAssetUrl {

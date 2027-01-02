@@ -1,5 +1,6 @@
 import { FilePasswordPrompt } from "../features/files/FilePasswordPrompt";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import type { PdfDownloadProgress } from "@t3tools/client-runtime/pdf-download";
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -10,22 +11,58 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { View } from "react-native";
 import Pdf from "react-native-pdf-jsi";
 
-import { FilePreviewLoading, FilePreviewNotice } from "../features/files/FilePreviewFeedback";
+import { FilePreviewNotice } from "../features/files/FilePreviewFeedback";
 import { isFileResponseMismatch } from "../lib/attachmentDownload";
 import { pdfInitialPage, pdfLinkUrl, preparePdfPreview } from "../lib/pdfPreview";
 import { tryOpenExternalUrl } from "../lib/openExternalUrl";
 import { ControlPill } from "./ui/ControlPill";
+import { PdfLoadingView } from "./ui/PdfLoadingOverlay";
 import type { PdfPreviewProps } from "./PdfPreview";
 
-const preparedPdfAtom = Atom.family((uri: string) =>
-  Atom.make(
-    // The downloaded copy lives as long as a viewer reads it; Retry refreshes the atom,
-    // which closes the scope and discards the copy before downloading again. Acquisition
-    // stays interruptible so closing the viewer aborts the download.
+const progressListenersByKey = new Map<string, Set<(progress: PdfDownloadProgress) => void>>();
+
+function emitPdfProgress(key: string, progress: PdfDownloadProgress): void {
+  const listeners = progressListenersByKey.get(key);
+  if (!listeners) return;
+  for (const listener of listeners) listener(progress);
+}
+
+function subscribePdfProgress(
+  key: string,
+  listener: (progress: PdfDownloadProgress) => void,
+): () => void {
+  let set = progressListenersByKey.get(key);
+  if (!set) {
+    set = new Set();
+    progressListenersByKey.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = progressListenersByKey.get(key);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) progressListenersByKey.delete(key);
+  };
+}
+
+function pdfAtomKey(uri: string, cacheKey?: string): string {
+  return JSON.stringify([uri, cacheKey ?? ""]);
+}
+
+const preparedPdfAtom = Atom.family((key: string) => {
+  const [uri, rawCacheKey] = JSON.parse(key) as readonly [string, string];
+  const cacheKey = rawCacheKey || undefined;
+  return Atom.make(
+    // The downloaded copy stays pinned in the bounded LRU disk cache while a viewer reads it;
+    // Retry refreshes the atom, releasing the pin before downloading again. Acquisition stays
+    // interruptible so closing/cancelling aborts the download and removes partial `.part` files.
     Effect.acquireRelease(
       Effect.tryPromise({
         try: (signal) => {
-          const prepared = preparePdfPreview(uri, signal);
+          const prepared = preparePdfPreview(uri, signal, {
+            ...(cacheKey ? { cacheKey } : {}),
+            onProgress: (progress) => emitPdfProgress(key, progress),
+          });
           // An interrupt can land after the copy exists but before acquireRelease owns it.
           signal.addEventListener("abort", () => {
             void prepared.then(
@@ -45,8 +82,18 @@ const preparedPdfAtom = Atom.family((uri: string) =>
       ),
       (file) => Effect.sync(file.dispose),
     ),
-  ).pipe(Atom.withLabel(`android-pdf-preview:${uri}`)),
-);
+  ).pipe(Atom.withLabel(`android-pdf-preview:${uri}`));
+});
+
+function fallbackTitleFromUri(uri: string, fallback: string): string {
+  const segment = uri.split(/[?#]/, 1)[0]?.split("/").at(-1) ?? "";
+  try {
+    const decoded = decodeURIComponent(segment);
+    return decoded || fallback;
+  } catch {
+    return segment || fallback;
+  }
+}
 
 export function PdfPreview(props: PdfPreviewProps) {
   // A retry can mint a URL on the connection's current address; a new opening URI replaces it.
@@ -56,9 +103,12 @@ export function PdfPreview(props: PdfPreviewProps) {
   const uri = retried?.from === props.uri ? retried.uri : props.uri;
   return (
     <PdfPreviewSession
-      key={uri}
+      key={`${uri}:${props.cacheKey ?? ""}`}
       uri={uri}
+      title={props.title}
+      cacheKey={props.cacheKey}
       refreshUri={props.refreshUri}
+      onCancel={props.onCancel}
       onNotPdf={props.onNotPdf}
       onRefreshedUri={(next) => setRetried({ from: props.uri, uri: next })}
     />
@@ -67,26 +117,36 @@ export function PdfPreview(props: PdfPreviewProps) {
 
 function PdfPreviewSession(props: {
   readonly uri: string;
+  readonly title?: string | undefined;
+  readonly cacheKey?: string | undefined;
   readonly refreshUri: PdfPreviewProps["refreshUri"];
+  readonly onCancel?: PdfPreviewProps["onCancel"];
   readonly onNotPdf: PdfPreviewProps["onNotPdf"];
   readonly onRefreshedUri: (uri: string) => void;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const atom = preparedPdfAtom(props.uri);
+  const key = pdfAtomKey(props.uri, props.cacheKey);
+  const atom = preparedPdfAtom(key);
   const prepared = useAtomValue(atom);
   const refresh = useAtomRefresh(atom);
   const [retrying, setRetrying] = useState(false);
+  const [progress, setProgress] = useState<PdfDownloadProgress | null>(null);
   const closed = useRef(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a retry that settles after the viewer closes must not start another download
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to throttled download progress while this viewer mounts
   useEffect(() => {
     closed.current = false;
+    const unsubscribe = subscribePdfProgress(key, (next) => {
+      if (!closed.current) setProgress(next);
+    });
     return () => {
       closed.current = true;
+      unsubscribe();
     };
-  }, []);
+  }, [key]);
   const retry = async () => {
     setRetrying(true);
+    setProgress(null);
     const next = await props.refreshUri?.().catch(() => null);
     if (closed.current) return;
     setRetrying(false);
@@ -115,19 +175,32 @@ function PdfPreviewSession(props: {
         ? (errorDisplayMessage(failure, m) ?? m(msg("The PDF could not be loaded.")))
         : null;
   const localUri = file?.uri ?? null;
+  const fileName = props.title || fallbackTitleFromUri(props.uri, gt`PDF`);
 
   if (error && !retrying) {
     return (
       <View className="flex-1 gap-4 bg-card">
         <FilePreviewNotice title={gt`Could not load PDF`}>{error}</FilePreviewNotice>
-        <View className="items-center">
+        <View className="flex-row items-center justify-center gap-3">
           <ControlPill label={gt`Try again`} variant="pill" onPress={() => void retry()} />
+          {props.onCancel ? (
+            <ControlPill label={gt`Cancel`} variant="pill" onPress={props.onCancel} />
+          ) : null}
         </View>
       </View>
     );
   }
-  if (localUri === null || retrying)
-    return <FilePreviewLoading message={gt`Loading PDF...`} background="card" />;
+  if (localUri === null || retrying) {
+    return (
+      <PdfLoadingView
+        variant="surface"
+        fileName={fileName}
+        phase={retrying ? "resolving" : "downloading"}
+        progress={retrying ? null : progress}
+        onCancel={props.onCancel}
+      />
+    );
+  }
 
   return (
     <View className="flex-1 bg-card">

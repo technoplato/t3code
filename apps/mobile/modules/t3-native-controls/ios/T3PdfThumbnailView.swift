@@ -3,6 +3,8 @@ import PDFKit
 import UIKit
 
 /// Renders page 1 of a local or remote PDF as a cached retina thumbnail off the main thread.
+/// Streams remote PDFs to disk via `downloadTask` into `T3PdfDiskCache` (never buffering
+/// multi-tens-of-MB PDFs in RAM) so tapping a rendered tile opens in ~0 ms without OOM.
 final class T3PdfThumbnailView: ExpoView {
   private static let thumbnailCache: NSCache<NSString, UIImage> = {
     let cache = NSCache<NSString, UIImage>()
@@ -24,7 +26,7 @@ final class T3PdfThumbnailView: ExpoView {
 
   private let imageView = UIImageView()
   private let spinner = UIActivityIndicatorView(style: .medium)
-  private var activeTask: URLSessionDataTask?
+  private var activeTask: URLSessionDownloadTask?
   private var loadGeneration = 0
 
   var uri: String? {
@@ -34,6 +36,16 @@ final class T3PdfThumbnailView: ExpoView {
       }
     }
   }
+
+  var cacheKey: String? {
+    didSet {
+      if oldValue != cacheKey {
+        reload()
+      }
+    }
+  }
+
+  var fileName: String?
 
   required init(appContext: AppContext? = nil) {
     super.init(appContext: appContext)
@@ -75,11 +87,12 @@ final class T3PdfThumbnailView: ExpoView {
       return
     }
 
-    let cacheKey = rawUri as NSString
-    if let cachedImage = Self.thumbnailCache.object(forKey: cacheKey) {
+    let stableKey = (cacheKey?.isEmpty == false ? cacheKey! : rawUri)
+    let memoryKey = stableKey as NSString
+    if let cachedImage = Self.thumbnailCache.object(forKey: memoryKey) {
       imageView.image = cachedImage
       spinner.stopAnimating()
-      let pages = Self.pageCountCache.object(forKey: cacheKey)?.intValue ?? 1
+      let pages = Self.pageCountCache.object(forKey: memoryKey)?.intValue ?? 1
       onPdfStatus(["status": "loaded", "pageCount": pages])
       return
     }
@@ -87,39 +100,40 @@ final class T3PdfThumbnailView: ExpoView {
     imageView.image = nil
     spinner.startAnimating()
     let targetWidth: CGFloat = max(bounds.width, 320) * max(traitCollection.displayScale, 2.0)
+    let diskCacheKey = cacheKey?.isEmpty == false ? cacheKey : nil
+    let preferredTitle = fileName ?? "Document.pdf"
 
+    // Local file:// URL or disk-cache hit: render off the main thread with zero network transfer.
     if url.isFileURL {
-      Self.renderQueue.async { [weak self] in
-        guard let document = PDFDocument(url: url),
-              let result = Self.renderFirstPage(document: document, maxPixelWidth: targetWidth)
-        else {
-          DispatchQueue.main.async {
-            guard let self, self.loadGeneration == generation else { return }
-            self.spinner.stopAnimating()
-            self.onPdfStatus(["status": "error", "pageCount": 0])
-          }
-          return
-        }
-        Self.thumbnailCache.setObject(result.image, forKey: cacheKey)
-        Self.pageCountCache.setObject(NSNumber(value: result.pageCount), forKey: cacheKey)
-        DispatchQueue.main.async {
-          guard let self, self.loadGeneration == generation else { return }
-          self.spinner.stopAnimating()
-          self.imageView.image = result.image
-          self.onPdfStatus(["status": "loaded", "pageCount": result.pageCount])
-        }
-      }
+      renderFromFileURL(
+        url,
+        memoryKey: memoryKey,
+        targetWidth: targetWidth,
+        generation: generation,
+        deleteAfterRender: false
+      )
+      return
+    }
+    if let diskCacheKey, !T3PdfDiskCache.isExternalUrlKey(diskCacheKey),
+       let cachedFileURL = T3PdfDiskCache.shared.cachedFileURL(forKey: diskCacheKey) {
+      renderFromFileURL(
+        cachedFileURL,
+        memoryKey: memoryKey,
+        targetWidth: targetWidth,
+        generation: generation,
+        deleteAfterRender: false
+      )
       return
     }
 
     var request = URLRequest(url: url)
     request.cachePolicy = .returnCacheDataElseLoad
-    request.timeoutInterval = 20
-    let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+    request.timeoutInterval = 60
+    let task = URLSession.shared.downloadTask(with: request) { [weak self] tempLocation, response, error in
       guard error == nil,
-            let data,
-            !data.isEmpty,
-            (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) ?? true
+            let tempLocation,
+            let httpResponse = response as? HTTPURLResponse,
+            (200...299).contains(httpResponse.statusCode)
       else {
         DispatchQueue.main.async {
           guard let self, self.loadGeneration == generation else { return }
@@ -128,10 +142,29 @@ final class T3PdfThumbnailView: ExpoView {
         }
         return
       }
+      let etag = httpResponse.value(forHTTPHeaderField: "ETag")
+      let lastModified = httpResponse.value(forHTTPHeaderField: "Last-Modified")
+
+      // Move out of URLSession's ephemeral temp location immediately (it is deleted once this closure returns).
+      let partURL = T3PdfDiskCache.shared.makePartFileURL()
+      do {
+        try FileManager.default.moveItem(at: tempLocation, to: partURL)
+      } catch {
+        DispatchQueue.main.async {
+          guard let self, self.loadGeneration == generation else { return }
+          self.spinner.stopAnimating()
+          self.onPdfStatus(["status": "error", "pageCount": 0])
+        }
+        return
+      }
+
       Self.renderQueue.async { [weak self] in
-        guard let document = PDFDocument(data: data),
-              let result = Self.renderFirstPage(document: document, maxPixelWidth: targetWidth)
-        else {
+        let rendered: (image: UIImage, pageCount: Int)? = autoreleasepool {
+          guard let document = PDFDocument(url: partURL) else { return nil }
+          return Self.renderFirstPage(document: document, maxPixelWidth: targetWidth)
+        }
+        guard let result = rendered else {
+          try? FileManager.default.removeItem(at: partURL)
           DispatchQueue.main.async {
             guard let self, self.loadGeneration == generation else { return }
             self.spinner.stopAnimating()
@@ -139,8 +172,27 @@ final class T3PdfThumbnailView: ExpoView {
           }
           return
         }
-        Self.thumbnailCache.setObject(result.image, forKey: cacheKey)
-        Self.pageCountCache.setObject(NSNumber(value: result.pageCount), forKey: cacheKey)
+
+        // Promote validated PDF atomically into shared disk cache so tapping opens in ~0 ms.
+        if let diskCacheKey {
+          do {
+            _ = try T3PdfDiskCache.shared.promote(
+              partFile: partURL,
+              key: diskCacheKey,
+              title: preferredTitle,
+              etag: etag,
+              lastModified: lastModified,
+              pin: false
+            )
+          } catch {
+            try? FileManager.default.removeItem(at: partURL)
+          }
+        } else {
+          try? FileManager.default.removeItem(at: partURL)
+        }
+
+        Self.thumbnailCache.setObject(result.image, forKey: memoryKey)
+        Self.pageCountCache.setObject(NSNumber(value: result.pageCount), forKey: memoryKey)
         DispatchQueue.main.async {
           guard let self, self.loadGeneration == generation else { return }
           self.spinner.stopAnimating()
@@ -151,6 +203,40 @@ final class T3PdfThumbnailView: ExpoView {
     }
     activeTask = task
     task.resume()
+  }
+
+  private func renderFromFileURL(
+    _ fileURL: URL,
+    memoryKey: NSString,
+    targetWidth: CGFloat,
+    generation: Int,
+    deleteAfterRender: Bool
+  ) {
+    Self.renderQueue.async { [weak self] in
+      defer {
+        if deleteAfterRender {
+          try? FileManager.default.removeItem(at: fileURL)
+        }
+      }
+      guard let document = PDFDocument(url: fileURL),
+            let result = Self.renderFirstPage(document: document, maxPixelWidth: targetWidth)
+      else {
+        DispatchQueue.main.async {
+          guard let self, self.loadGeneration == generation else { return }
+          self.spinner.stopAnimating()
+          self.onPdfStatus(["status": "error", "pageCount": 0])
+        }
+        return
+      }
+      Self.thumbnailCache.setObject(result.image, forKey: memoryKey)
+      Self.pageCountCache.setObject(NSNumber(value: result.pageCount), forKey: memoryKey)
+      DispatchQueue.main.async {
+        guard let self, self.loadGeneration == generation else { return }
+        self.spinner.stopAnimating()
+        self.imageView.image = result.image
+        self.onPdfStatus(["status": "loaded", "pageCount": result.pageCount])
+      }
+    }
   }
 
   private static func renderFirstPage(

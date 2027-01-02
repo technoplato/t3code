@@ -64,6 +64,7 @@ import {
   HEADER_IMAGE_EXTENSIONS,
   mediaFileRevision,
   openMediaFile,
+  readFileRevision,
   readImageDimensionsFromHeader,
   readImageDimensionsFromOpenFile,
   realPathWithoutNativeResolver,
@@ -591,6 +592,7 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
       ? yield* readImageDimensionsFromHeader(canonicalFile)
       : null;
     if (!/\.html?$/i.test(resolved.relativePath)) {
+      const fileRevision = (yield* readFileRevision(canonicalFile)) ?? undefined;
       return {
         claims: {
           version: 1 as const,
@@ -601,7 +603,7 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
         },
         fileName: path.basename(resolved.relativePath),
         imageDimensions,
-        fileRevision: undefined,
+        fileRevision,
       };
     }
     const revisions = yield* WorkspacePreviewRevisions.WorkspacePreviewRevisions;
@@ -795,6 +797,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
         expiresAt,
       };
       fileName = input.resource.fileName ?? path.basename(attachmentPath);
+      fileRevision = (yield* readFileRevision(attachmentPath)) ?? undefined;
       break;
     }
     case "project-favicon": {

@@ -45,7 +45,7 @@ vi.mock(import("./pdfDocument"), async (importOriginal) => {
 });
 
 import PdfViewer, { type PdfViewState } from "./PdfViewer";
-import { readPdfBinaryAsset } from "./pdfDocument";
+import { pdfByteCache, readPdfBinaryAsset } from "./pdfDocument";
 
 // Page 1 is a short banner whose title is drawn in two runs with a font change, so pdf.js
 // splits it into two text spans. Page 2 is a letter page rotated a quarter turn.
@@ -395,4 +395,102 @@ it("decodes inlined PDF binary assets without fetch, which desktop's CSP blocks 
 
   expect(await readPdfBinaryAsset(dataUrl, "cmaps")).toEqual(bytes);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it("streams determinate PDF download progress, supports Cancel + Try again, and reopens cached PDFs without refetching", async () => {
+  pdfByteCache.clear();
+  const pdfBytes = new Uint8Array(await testPdf().arrayBuffer());
+  const half = Math.floor(pdfBytes.byteLength / 2);
+  const url = "https://files.example.test/Tandem-Brand-Options-All-3.pdf";
+  const cacheKey = 't3-pdf:file:["env-1","","/repo/Tandem-Brand-Options-All-3.pdf","rev-1"]';
+  const gate = Promise.withResolvers<void>();
+  let calls = 0;
+  const originalFetch = globalThis.fetch;
+  const mockFetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_input, init) => {
+    calls += 1;
+    if (calls === 1) {
+      // First attempt streams chunk 1 then waits on `gate` so Cancel can interrupt mid-download.
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(pdfBytes.subarray(0, half));
+          init?.signal?.addEventListener("abort", () => {
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch {
+              // ignore
+            }
+          });
+          await gate.promise;
+          controller.enqueue(pdfBytes.subarray(half));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "content-type": "application/pdf",
+          "content-length": String(pdfBytes.byteLength),
+        },
+      });
+    }
+    return new Response(pdfBytes, {
+      status: 200,
+      headers: {
+        "content-type": "application/pdf",
+        "content-length": String(pdfBytes.byteLength),
+      },
+    });
+  });
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    input === url ? mockFetch(input, init) : originalFetch(input, init),
+  );
+  try {
+    const container = document.createElement("div");
+    container.style.cssText = "display:flex;width:500px;height:600px";
+    await using screen = await render(
+      <PdfViewer
+        src={url}
+        title="Tandem-Brand-Options-All-3.pdf"
+        cacheKey={cacheKey}
+        isLocalFile
+      />,
+      { container },
+    );
+
+    // Determinate progress bar & filename show immediately while streaming (even with isLocalFile=true).
+    await expect.element(screen.getByText("Tandem-Brand-Options-All-3.pdf")).toBeVisible();
+    await vi.waitFor(() => {
+      const bar = screen.container.querySelector('[role="progressbar"]');
+      expect(bar).not.toBeNull();
+      const now = Number(bar?.getAttribute("aria-valuenow"));
+      expect(now).toBeGreaterThan(0);
+      expect(now).toBeLessThan(100);
+    });
+
+    // Cancel aborts mid-download and offers Try again.
+    await screen.getByRole("button", { name: "Cancel" }).click();
+    await expect.element(screen.getByText("Download cancelled.")).toBeVisible();
+
+    // Try again downloads cleanly and caches bytes under `cacheKey`.
+    await screen.getByRole("button", { name: "Try again" }).click();
+    await expect.element(screen.getByText("1 / 2 pages"), { timeout: 10_000 }).toBeVisible();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(pdfByteCache.has(cacheKey)).toBe(true);
+
+    // Reopening a new viewer instance with the same cacheKey hits pdfByteCache (0 additional fetches).
+    await screen.rerender(
+      <PdfViewer
+        key="cached-reopen"
+        src="https://files.example.test/ephemeral-new-token/Tandem-Brand-Options-All-3.pdf"
+        title="Tandem-Brand-Options-All-3.pdf"
+        cacheKey={cacheKey}
+      />,
+    );
+    await expect.element(screen.getByText("1 / 2 pages"), { timeout: 10_000 }).toBeVisible();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  } finally {
+    gate.resolve();
+    pdfByteCache.clear();
+    vi.unstubAllGlobals();
+  }
 });

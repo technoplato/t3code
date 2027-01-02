@@ -92,6 +92,7 @@ import { useTheme } from "../../ui/theme.ts";
 import { shareFile, shareUrl, showAlert } from "../../ui/uikit.ts";
 import { openLocalPreview } from "../browser/openLocalPreview.ts";
 import { MediaMenu } from "../files/FilePreviews.tsx";
+import { registerPendingFileLookup } from "../files/pendingFileLookup.ts";
 import { openImagePreview } from "../files/openImagePreview.ts";
 import { VideoFilePreview } from "../files/VideoFilePreview.tsx";
 import { forgeMediaUri } from "../forge/forgeMediaSource.ts";
@@ -496,6 +497,18 @@ function openMessageLink(
       const lookup = startReplyFileLookup(threadRef, reply, path, directory, workspaceRoot);
       if (lookup === null) {
         open(paths.open);
+        return;
+      }
+      // For PDFs, push ThreadFile immediately at 0 ms so the user sees filename + progress + Cancel
+      // instead of a silent wait while the workspace lookup runs.
+      if (/\.pdf$/i.test(path) || /\.pdf$/i.test(paths.open)) {
+        const lookupId = registerPendingFileLookup(lookup);
+        navigation.push("ThreadFile", {
+          ...threadRef,
+          path: paths.open,
+          lookupId,
+          ...(target.line === undefined ? {} : { line: target.line }),
+        });
         return;
       }
       // The lookup asks the server, and the thread can be left before it answers.

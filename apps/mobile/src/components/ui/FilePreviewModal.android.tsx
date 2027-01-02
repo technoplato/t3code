@@ -26,6 +26,7 @@ export type {
   ResolvedFilePreviewSource,
 } from "./FilePreviewModal.types";
 import { PdfPreview } from "../PdfPreview";
+import { PdfLoadingView } from "./PdfLoadingOverlay";
 import { SheetHeader } from "./SheetHeader";
 import { AppText as Text } from "./AppText";
 
@@ -50,6 +51,9 @@ function PdfDocumentPreview(props: {
   );
   const save = media.actions.find((action) => action.id === "save");
   const addToChat = media.actions.find((action) => action.id === "add-to-chat");
+  const title = props.source.name ?? gt`PDF`;
+  const isResolving = props.source.resolutionPhase === "resolving" || !props.source.uri;
+  const isResolutionError = props.source.resolutionPhase === "error";
   return (
     <Modal
       animationType="slide"
@@ -63,7 +67,7 @@ function PdfDocumentPreview(props: {
       >
         <SheetHeader
           presentation="inline"
-          title={props.source.name ?? gt`PDF`}
+          title={title}
           onClose={props.onRequestClose}
           actions={[
             ...(addToChat
@@ -89,25 +93,46 @@ function PdfDocumentPreview(props: {
               : []),
           ]}
         />
-        <PdfPreview
-          uri={props.source.uri}
-          {...(remote
-            ? {
-                refreshUri: async () => {
-                  const url = await refreshAssetUrl();
-                  return url ? url + (props.source.srcFragment ?? "") : null;
-                },
-              }
-            : {})}
-          onNotPdf={
-            props.source.webLink
-              ? (error) => {
-                  props.onOpenError?.(error);
-                  props.onRequestClose();
+        {isResolutionError ? (
+          <PdfLoadingView
+            variant="surface"
+            fileName={title}
+            phase="error"
+            errorMessage={props.source.resolutionError}
+            onRetry={props.source.onRetryResolution}
+            onCancel={props.onRequestClose}
+          />
+        ) : isResolving ? (
+          <PdfLoadingView
+            variant="surface"
+            fileName={title}
+            phase="resolving"
+            onCancel={props.onRequestClose}
+          />
+        ) : (
+          <PdfPreview
+            uri={props.source.uri!}
+            title={title}
+            cacheKey={props.source.cacheKey}
+            onCancel={props.onRequestClose}
+            {...(remote
+              ? {
+                  refreshUri: async () => {
+                    const url = await refreshAssetUrl();
+                    return url ? url + (props.source.srcFragment ?? "") : null;
+                  },
                 }
-              : undefined
-          }
-        />
+              : {})}
+            onNotPdf={
+              props.source.webLink
+                ? (error) => {
+                    props.onOpenError?.(error);
+                    props.onRequestClose();
+                  }
+                : undefined
+            }
+          />
+        )}
       </View>
     </Modal>
   );
@@ -131,6 +156,7 @@ function DocumentPreview(props: {
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens the attachment in an external viewer and aborts the open on cleanup
   useEffect(() => {
+    if (!uri) return;
     const controller = new AbortController();
     const input = {
       uri,

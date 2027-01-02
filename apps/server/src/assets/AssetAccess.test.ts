@@ -1469,6 +1469,7 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         const suffix = result.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
         const separatorIndex = suffix.indexOf("/");
 
+        expect(result.fileRevision).toEqual(expect.any(String));
         expect(
           yield* resolveAsset(suffix.slice(0, separatorIndex), suffix.slice(separatorIndex + 1)),
         ).toEqual({
@@ -1479,6 +1480,68 @@ it.layer(layerOrchestrator, { excludeTestServices: true })("AssetAccess", (it) =
         });
       }
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "versions workspace-file-exact PDFs by fileRevision and serves PDF cache/range headers",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-workspace-pdf-rev-" });
+        const pdfPath = path.join(root, "spec.pdf");
+        const firstBytes = "%PDF-1.4\n%first\n";
+        const secondBytes = "%PDF-1.4\n%updated-second\n";
+        const firstTime = DateTime.toDateUtc(DateTime.makeUnsafe(1_000_000));
+        const secondTime = DateTime.toDateUtc(DateTime.makeUnsafe(2_000_000));
+        yield* fs.writeFileString(pdfPath, firstBytes);
+        yield* fs.utimes(pdfPath, firstTime, firstTime);
+
+        const input = {
+          resource: {
+            _tag: "workspace-file" as const,
+            threadId: ThreadId.make("thread-1"),
+            path: "spec.pdf",
+          },
+          workspaceRoot: root,
+        };
+        const original = yield* issueAssetUrl(input);
+        expect(original.fileRevision).toEqual(expect.any(String));
+
+        yield* TestClock.adjust("1 minute");
+        const renewed = yield* issueAssetUrl(input);
+        expect(renewed.relativeUrl).not.toBe(original.relativeUrl);
+        expect(renewed.fileRevision).toBe(original.fileRevision);
+
+        const suffix = renewed.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const separator = suffix.indexOf("/");
+        const resolved = yield* resolveAsset(
+          suffix.slice(0, separator),
+          suffix.slice(separator + 1),
+        );
+        expect(resolved?.kind).toBe("file");
+        if (resolved?.kind === "file") {
+          const response = HttpServerResponse.toWeb(yield* assetFileResponse(resolved));
+          expect(response.status).toBe(200);
+          expect(response.headers.get("content-type")).toBe("application/pdf");
+          expect(response.headers.get("content-length")).toBe(String(firstBytes.length));
+          expect(response.headers.get("accept-ranges")).toBe("bytes");
+          const etag = response.headers.get("etag");
+          expect(etag).toBeTruthy();
+
+          const notModified = HttpServerResponse.toWeb(
+            yield* assetFileResponse(resolved, undefined, undefined, "GET", false, {
+              ifNoneMatch: etag ?? undefined,
+            }),
+          );
+          expect(notModified.status).toBe(304);
+        }
+
+        yield* fs.writeFileString(pdfPath, secondBytes);
+        yield* fs.utimes(pdfPath, secondTime, secondTime);
+        const edited = yield* issueAssetUrl(input);
+        expect(edited.fileRevision).not.toBe(original.fileRevision);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("keeps inline requests for other attachment types as downloads", () =>

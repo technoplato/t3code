@@ -266,6 +266,7 @@
     "./pull-request-project-filter": "./src/pullRequestProjectFilter.ts",
     "./thread-pull-request-compatibility": "./src/threadPullRequestCompatibility.ts",
     "./file-preview": "./src/filePreview.ts",
+    "./pdf-download": "./src/pdfDownload.ts",
     "./sibling-files": "./src/siblingFiles.ts",
     "./signed-number": "./src/signedNumber.ts",
     "./device/frame": "./src/device/frame.ts",

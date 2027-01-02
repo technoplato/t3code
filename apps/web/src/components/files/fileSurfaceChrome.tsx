@@ -5,8 +5,13 @@ import {
   type ReactNode,
 } from "react";
 import { readFilePreviewSize } from "@t3tools/client-runtime/file-preview";
+import {
+  formatPdfDownloadProgress,
+  type PdfDownloadProgress,
+} from "@t3tools/client-runtime/pdf-download";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { resolveEventKeys } from "@t3tools/shared/keybindingMatching";
+import { FileTextIcon } from "lucide-react";
 
 import { T, useGT, useMessages } from "gt-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
@@ -84,18 +89,92 @@ export function FileSurfaceNotice(props: { readonly children: ReactNode }) {
   );
 }
 
-export function FileSurfaceLoading(props: { readonly className?: string }) {
+export function FileSurfaceLoading(props: {
+  readonly className?: string;
+  readonly title?: string | undefined;
+  readonly status?: string | undefined;
+  readonly progress?: PdfDownloadProgress | null | undefined;
+  readonly onCancel?: (() => void) | undefined;
+}) {
   const gt = useGT();
+  const hasRichState =
+    props.title !== undefined ||
+    props.status !== undefined ||
+    props.progress !== undefined ||
+    props.onCancel !== undefined;
+
+  if (!hasRichState) {
+    return (
+      <div
+        role="status"
+        aria-label={gt`Loading file`}
+        className={cn(
+          "flex min-h-0 flex-1 items-center justify-center text-muted-foreground",
+          props.className,
+        )}
+      >
+        <Spinner size="lg" />
+      </div>
+    );
+  }
+
+  const progressText = props.progress ? formatPdfDownloadProgress(props.progress) : null;
+  const fraction = props.progress?.fraction ?? null;
+  const percent = fraction !== null ? Math.round(fraction * 100) : null;
+  const statusLine = progressText ?? props.status ?? gt`Loading file…`;
+
   return (
     <div
       role="status"
-      aria-label={gt`Loading file`}
+      aria-label={props.title ? gt`Loading ${{ name: props.title }}` : gt`Loading file`}
       className={cn(
-        "flex min-h-0 flex-1 items-center justify-center text-muted-foreground",
+        "flex min-h-0 flex-1 items-center justify-center p-6 text-muted-foreground",
         props.className,
       )}
     >
-      <Spinner size="lg" />
+      <div className="flex w-full max-w-xs flex-col gap-3 rounded-xl border border-border/70 bg-card p-4 shadow-xs">
+        <div className="flex items-center gap-3">
+          <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-foreground">
+            {fraction === null ? (
+              <Spinner size="sm" />
+            ) : (
+              <FileTextIcon aria-hidden="true" className="size-4" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            {props.title ? (
+              <p dir="ltr" className="truncate text-xs font-medium text-foreground">
+                {props.title}
+              </p>
+            ) : null}
+            <p className="truncate text-2xs tabular-nums text-muted-foreground">{statusLine}</p>
+          </div>
+        </div>
+        <div
+          role="progressbar"
+          aria-label={statusLine}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent ?? undefined}
+          className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+        >
+          {percent !== null ? (
+            <div
+              className="h-full rounded-full bg-primary transition-[width] duration-100 ease-out"
+              style={{ width: `${Math.max(2, percent)}%` }}
+            />
+          ) : (
+            <div className="h-full w-1/3 rounded-full bg-primary/60 motion-safe:animate-pulse" />
+          )}
+        </div>
+        {props.onCancel ? (
+          <div className="flex justify-end">
+            <Button type="button" size="xs" variant="ghost" onClick={props.onCancel}>
+              <T>Cancel</T>
+            </Button>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

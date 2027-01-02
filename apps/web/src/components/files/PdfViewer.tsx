@@ -1,6 +1,12 @@
 import { FilePasswordPrompt } from "./FilePasswordPrompt";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  createPdfProgressThrottle,
+  normalizePdfDownloadProgress,
+  PDF_STALL_TIMEOUT_MS,
+  type PdfDownloadProgress,
+} from "@t3tools/client-runtime/pdf-download";
+import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -29,7 +35,7 @@ import {
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewErrorText } from "./previewFailureMessages";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
-import { openPdf } from "./pdfDocument";
+import { openPdf, pdfByteCache } from "./pdfDocument";
 import {
   currentPdfPage,
   foldPdfPageText,
@@ -270,6 +276,7 @@ function PdfPage(props: {
 export default function PdfViewer(props: {
   src: string;
   title: string;
+  cacheKey?: string | undefined;
   isLocalFile?: boolean | undefined;
   /** Raised when the connection came back: a document that had not loaded by then loads again. */
   reconnects?: number;
@@ -277,6 +284,7 @@ export default function PdfViewer(props: {
   initialView?: PdfViewState;
   onViewChange?: (view: PdfViewState) => void;
   onOpenLink?: (url: string, event: MouseEvent) => void;
+  onCancel?: (() => void) | undefined;
   actions?: ReactNode;
 }) {
   const m = useMessages();
@@ -291,11 +299,14 @@ export default function PdfViewer(props: {
   );
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [downloadProgress, setDownloadProgress] = useState<PdfDownloadProgress | null>(null);
+  const [cancelled, setCancelled] = useState(false);
   const [downloadTooLarge, setDownloadTooLarge] = useState<PreviewFailure | null>(null);
   const [loadAnyway, setLoadAnyway] = useState(false);
   const allowLargeFile = props.isLocalFile || loadAnyway;
   const [incorrectPassword, setIncorrectPassword] = useState<boolean | null>(null);
   const submitPassword = useRef<((password: string) => void) | null>(null);
+  const activeAbortController = useRef<AbortController | null>(null);
   const [revision, setRevision] = useState(0);
   // Signed URL renewals do not reload the document, but a retry follows them until its fetch succeeds.
   const [src, setSrc] = useState(props.src);
@@ -398,32 +409,71 @@ export default function PdfViewer(props: {
       },
     );
   }, [ready, view]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the PDF fetch, load timeout, and pdf.js document task across source changes, retries, and unmounts.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the PDF fetch, stall timeout, progress reporting, and pdf.js document task across source changes, retries, and unmounts.
   useEffect(() => {
+    if (cancelled) return;
     const controller = new AbortController();
+    activeAbortController.current = controller;
     let disposed = false;
     let task: ReturnType<typeof openPdf> | undefined;
-    const startTimeout = () =>
-      setTimeout(() => {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const clearStallTimeout = () => {
+      if (timeout !== undefined) {
+        clearTimeout(timeout);
+        timeout = undefined;
+      }
+    };
+    const resetStallTimeout = () => {
+      clearStallTimeout();
+      timeout = setTimeout(() => {
         setError(readMessages()(msg("This PDF took too long to load. Try again.")));
         controller.abort();
         void task?.destroy();
-      }, 30_000);
-    let timeout = allowLargeFile ? undefined : startTimeout();
-    void readBoundedDocument(src, controller.signal, allowLargeFile ? Infinity : 50 * 1024 * 1024, {
-      cache: revision > 0 ? "reload" : "default",
-    })
+      }, PDF_STALL_TIMEOUT_MS);
+    };
+    const throttle = createPdfProgressThrottle();
+    const cacheKey = props.cacheKey;
+    const cachedBytes = revision === 0 && cacheKey ? pdfByteCache.get(cacheKey) : undefined;
+    const loadBytes = cachedBytes
+      ? Promise.resolve(cachedBytes)
+      : (() => {
+          resetStallTimeout();
+          return readBoundedDocument(
+            src,
+            controller.signal,
+            allowLargeFile ? Infinity : 50 * 1024 * 1024,
+            {
+              cache: revision > 0 ? "reload" : "default",
+              onProgress: (loaded, total) => {
+                if (disposed || controller.signal.aborted) return;
+                // Any arriving bytes reset the inactivity stall timer so slow healthy downloads never fail mid-stream.
+                resetStallTimeout();
+                const normalized = normalizePdfDownloadProgress(loaded, total);
+                if (throttle.shouldEmit(normalized)) {
+                  setDownloadProgress(normalized);
+                }
+              },
+            },
+          ).then((bytes) => {
+            if (cacheKey && !disposed && !controller.signal.aborted) {
+              pdfByteCache.set(cacheKey, bytes);
+            }
+            return bytes;
+          });
+        })();
+
+    void loadBytes
       .then(async (bytes) => {
         controller.signal.throwIfAborted();
         setRetrying(false);
-        if (timeout === undefined) timeout = startTimeout();
+        resetStallTimeout();
         task = openPdf(bytes);
         task.onPassword = (updatePassword: (password: string) => void, reason: number) => {
           if (controller.signal.aborted) return;
-          clearTimeout(timeout);
+          clearStallTimeout();
           submitPassword.current = (password) => {
             submitPassword.current = null;
-            timeout = startTimeout();
+            resetStallTimeout();
             updatePassword(password);
           };
           setIncorrectPassword(reason === PasswordResponses.INCORRECT_PASSWORD);
@@ -462,22 +512,31 @@ export default function PdfViewer(props: {
           );
         }
       })
-      .finally(() => clearTimeout(timeout));
+      .finally(clearStallTimeout);
     return () => {
       disposed = true;
+      if (activeAbortController.current === controller) activeAbortController.current = null;
       submitPassword.current = null;
       controller.abort();
-      clearTimeout(timeout);
+      clearStallTimeout();
       void task?.destroy();
     };
-  }, [src, revision, initialPage, savedPosition, allowLargeFile]);
+  }, [src, props.cacheKey, revision, initialPage, savedPosition, allowLargeFile, cancelled]);
   const retry = () => {
     closeFind();
+    setCancelled(false);
     setError(null);
+    setDownloadProgress(null);
     setDownloadTooLarge(null);
     setPdf(null);
     setRetrying(true);
     setRevision((value) => value + 1);
+  };
+  const cancelDownload = () => {
+    activeAbortController.current?.abort();
+    setCancelled(true);
+    setDownloadProgress(null);
+    props.onCancel?.();
   };
   const showLoadAnyway = downloadTooLarge !== null && !allowLargeFile;
   const loadLargePdf = () => {
@@ -913,6 +972,12 @@ export default function PdfViewer(props: {
               downloadSize={{ src, sizeBytes: downloadTooLarge?.sizeBytes }}
               onLoadAnyway={showLoadAnyway ? loadLargePdf : undefined}
             />
+          ) : cancelled ? (
+            <FileSurfaceFailure
+              message={gt`Download cancelled.`}
+              actions={props.actions}
+              onRetry={retry}
+            />
           ) : incorrectPassword !== null ? (
             <FilePasswordPrompt
               incorrect={incorrectPassword}
@@ -922,7 +987,12 @@ export default function PdfViewer(props: {
               }}
             />
           ) : !pdf ? (
-            <FileSurfaceLoading />
+            <FileSurfaceLoading
+              title={props.title}
+              status={gt`Downloading PDF…`}
+              progress={downloadProgress}
+              onCancel={cancelDownload}
+            />
           ) : (
             <div
               className="relative"

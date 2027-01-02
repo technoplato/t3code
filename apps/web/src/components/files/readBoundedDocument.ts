@@ -8,6 +8,7 @@ import { isPreviewError, PreviewError } from "./previewFailure";
 interface ReadOptions {
   cache?: RequestCache;
   sizeBytes?: number | undefined;
+  onProgress?: ((loaded: number, total: number | undefined) => void) | undefined;
 }
 
 export function readBoundedDocument(
@@ -44,10 +45,11 @@ async function readOnce(src: string, signal: AbortSignal, limit: number, options
     void response.body?.cancel().catch(() => undefined);
     throw downloadError(response, new PreviewError({ code: "document-unavailable" }));
   }
-  if (limit === Infinity) return response.arrayBuffer();
+  if (limit === Infinity && options.onProgress === undefined) return response.arrayBuffer();
   const reader = response.body.getReader();
   const chunks: Uint8Array<ArrayBuffer>[] = [];
   let size = 0;
+  options.onProgress?.(0, sizeBytes);
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -55,6 +57,7 @@ async function readOnce(src: string, signal: AbortSignal, limit: number, options
       size += value.length;
       if (size > limit) throw new PreviewError({ code: "document-too-large" });
       chunks.push(value);
+      options.onProgress?.(size, sizeBytes);
     }
   } finally {
     await reader.cancel().catch(() => undefined);

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -26,9 +27,236 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Bounded LRU disk cache under `cacheDir/t3-pdf-cache/` (150 MB / 40 PDFs) shared by `HybridPdfView`.
+ * Never evicts pinned keys currently held by open PDF viewers.
+ */
+private object NitroPdfDiskCache {
+  private const val MAX_BYTES: Long = 150L * 1024L * 1024L
+  private const val MAX_ENTRIES: Int = 40
+  private const val CACHE_DIR_NAME = "t3-pdf-cache"
+  private const val MANIFEST_NAME = "manifest.json"
+
+  private data class Entry(
+    val key: String,
+    val fileName: String,
+    var sizeBytes: Long,
+    var lastAccessedAtMs: Long,
+    var etag: String?,
+    var lastModified: String?,
+  )
+
+  private val lock = Any()
+  private val entries = LinkedHashMap<String, Entry>()
+  private val pinnedCounts = HashMap<String, Int>()
+  private var initialized = false
+
+  fun isExternalUrlKey(key: String): Boolean = key.startsWith("t3-pdf:url:")
+
+  private fun cacheDir(): File {
+    val dir = File(AndroidHost.context.cacheDir, CACHE_DIR_NAME)
+    if (!dir.exists()) dir.mkdirs()
+    return dir
+  }
+
+  private fun sha256Hex(key: String): String {
+    val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+    val sb = StringBuilder(digest.size * 2)
+    for (byte in digest) {
+      sb.append(String.format("%02x", byte))
+    }
+    return sb.toString()
+  }
+
+  private fun ensureInitializedLocked(dir: File) {
+    if (initialized) return
+    initialized = true
+    val manifest = File(dir, MANIFEST_NAME)
+    if (manifest.isFile) {
+      runCatching {
+        val array = JSONArray(manifest.readText(Charsets.UTF_8))
+        for (i in 0 until array.length()) {
+          val obj = array.optJSONObject(i) ?: continue
+          val key = obj.optString("key", "")
+          val fileName = obj.optString("fileName", "")
+          if (key.isEmpty() || fileName.isEmpty()) continue
+          val file = File(dir, fileName)
+          if (!file.isFile) continue
+          entries[key] = Entry(
+            key = key,
+            fileName = fileName,
+            sizeBytes = obj.optLong("sizeBytes", file.length()),
+            lastAccessedAtMs = obj.optLong("lastAccessedAtMs", file.lastModified()),
+            etag = obj.optString("etag").takeIf { it.isNotEmpty() },
+            lastModified = obj.optString("lastModified").takeIf { it.isNotEmpty() },
+          )
+        }
+      }
+    }
+    dir.listFiles()?.forEach { child ->
+      if (child.name.endsWith(".part")) {
+        runCatching { child.delete() }
+      }
+    }
+  }
+
+  private fun saveManifestLocked(dir: File) {
+    runCatching {
+      val array = JSONArray()
+      for (entry in entries.values) {
+        val obj = JSONObject()
+        obj.put("key", entry.key)
+        obj.put("fileName", entry.fileName)
+        obj.put("sizeBytes", entry.sizeBytes)
+        obj.put("lastAccessedAtMs", entry.lastAccessedAtMs)
+        if (entry.etag != null) obj.put("etag", entry.etag)
+        if (entry.lastModified != null) obj.put("lastModified", entry.lastModified)
+        array.put(obj)
+      }
+      val temp = File(dir, "$MANIFEST_NAME.tmp")
+      temp.writeText(array.toString(), Charsets.UTF_8)
+      val target = File(dir, MANIFEST_NAME)
+      if (!temp.renameTo(target)) {
+        target.writeText(array.toString(), Charsets.UTF_8)
+        temp.delete()
+      }
+    }
+  }
+
+  private fun evictLocked(dir: File, protectKey: String? = null) {
+    var totalBytes = 0L
+    for (entry in entries.values) {
+      totalBytes += max(0L, entry.sizeBytes)
+    }
+    if (totalBytes <= MAX_BYTES && entries.size <= MAX_ENTRIES) return
+
+    val candidates = entries.values
+      .filter { it.key != protectKey && (pinnedCounts[it.key] ?: 0) == 0 }
+      .sortedWith(compareBy<Entry>({ it.lastAccessedAtMs }, { it.key }))
+
+    var count = entries.size
+    for (candidate in candidates) {
+      if (totalBytes <= MAX_BYTES && count <= MAX_ENTRIES) break
+      entries.remove(candidate.key)
+      runCatching { File(dir, candidate.fileName).delete() }
+      totalBytes = max(0L, totalBytes - max(0L, candidate.sizeBytes))
+      count -= 1
+    }
+  }
+
+  fun makePartFile(): File = synchronized(lock) {
+    val dir = cacheDir()
+    ensureInitializedLocked(dir)
+    File(dir, "part-${UUID.randomUUID()}.part")
+  }
+
+  fun pin(key: String): File? {
+    if (key.isEmpty()) return null
+    return synchronized(lock) {
+      val dir = cacheDir()
+      ensureInitializedLocked(dir)
+      val entry = entries[key] ?: return null
+      val file = File(dir, entry.fileName)
+      if (!file.isFile) {
+        entries.remove(key)
+        saveManifestLocked(dir)
+        return null
+      }
+      entry.lastAccessedAtMs = System.currentTimeMillis()
+      pinnedCounts[key] = (pinnedCounts[key] ?: 0) + 1
+      saveManifestLocked(dir)
+      file
+    }
+  }
+
+  fun validators(key: String): Triple<String?, String?, File?> {
+    if (key.isEmpty()) return Triple(null, null, null)
+    return synchronized(lock) {
+      val dir = cacheDir()
+      ensureInitializedLocked(dir)
+      val entry = entries[key] ?: return Triple(null, null, null)
+      val file = File(dir, entry.fileName)
+      if (!file.isFile) {
+        entries.remove(key)
+        saveManifestLocked(dir)
+        return Triple(null, null, null)
+      }
+      Triple(entry.etag, entry.lastModified, file)
+    }
+  }
+
+  fun touchValidators(key: String, etag: String?, lastModified: String?) {
+    if (key.isEmpty()) return
+    synchronized(lock) {
+      val dir = cacheDir()
+      ensureInitializedLocked(dir)
+      val entry = entries[key] ?: return
+      entry.lastAccessedAtMs = System.currentTimeMillis()
+      if (!etag.isNullOrEmpty()) entry.etag = etag
+      if (!lastModified.isNullOrEmpty()) entry.lastModified = lastModified
+      saveManifestLocked(dir)
+    }
+  }
+
+  fun unpin(key: String) {
+    if (key.isEmpty()) return
+    synchronized(lock) {
+      val dir = cacheDir()
+      ensureInitializedLocked(dir)
+      val count = pinnedCounts[key] ?: return
+      if (count <= 1) pinnedCounts.remove(key) else pinnedCounts[key] = count - 1
+      evictLocked(dir)
+      saveManifestLocked(dir)
+    }
+  }
+
+  fun promote(
+    partFile: File,
+    key: String,
+    etag: String?,
+    lastModified: String?,
+    pin: Boolean,
+  ): File = synchronized(lock) {
+    val dir = cacheDir()
+    ensureInitializedLocked(dir)
+    val fileName = "${sha256Hex(key)}.pdf"
+    val destination = File(dir, fileName)
+    if (destination.exists() && (pinnedCounts[key] ?: 0) == 0) {
+      destination.delete()
+    }
+    if (!destination.exists()) {
+      if (!partFile.renameTo(destination)) {
+        partFile.copyTo(destination, overwrite = true)
+        partFile.delete()
+      }
+    } else {
+      partFile.delete()
+    }
+    entries[key] = Entry(
+      key = key,
+      fileName = fileName,
+      sizeBytes = destination.length(),
+      lastAccessedAtMs = System.currentTimeMillis(),
+      etag = etag,
+      lastModified = lastModified,
+    )
+    if (pin) {
+      pinnedCounts[key] = (pinnedCounts[key] ?: 0) + 1
+    }
+    evictLocked(dir, protectKey = key)
+    saveManifestLocked(dir)
+    destination
+  }
+}
 
 class HybridPdfView
 private constructor(
@@ -38,10 +266,15 @@ private constructor(
 ) : HybridPdfViewSpec(), NativeView, ViewOperations by nativeState {
   private val mainHandler = Handler(Looper.getMainLooper())
   private var loadedUrl = ""
+  private var loadedCacheKey = ""
   private var appliedPassword = ""
+  private val pinLock = Any()
   @Volatile private var loadGeneration = 0L
   private var cachedFile: File? = null
-  @Volatile private var tempFile: File? = null
+  @Volatile private var ownedTempFile: File? = null
+  private var pinnedCacheKey: String? = null
+  @Volatile private var activeConnection: HttpURLConnection? = null
+  private var onProgressListener: Callback<(bytesWritten: Double, totalBytes: Double) -> Unit>? = null
   private var onLoadEndListener: Callback<(pageCount: Double) -> Unit>? = null
   private var onPasswordRequiredListener: Callback<(incorrect: Boolean) -> Unit>? = null
   private var onErrorListener: Callback<(message: String) -> Unit>? = null
@@ -49,8 +282,15 @@ private constructor(
 
   override var url: String = ""
   override var title: String = ""
+  override var cacheKey: String = ""
   override var password: String = ""
   override var initialPage: Double = 1.0
+
+  override fun setOnProgress(
+    listener: Callback<(bytesWritten: Double, totalBytes: Double) -> Unit>?,
+  ) {
+    onProgressListener = listener
+  }
 
   override fun setOnLoadEnd(listener: Callback<(pageCount: Double) -> Unit>?) {
     onLoadEndListener = listener
@@ -71,10 +311,11 @@ private constructor(
 
   override fun afterUpdate() {
     nativeState.afterUpdate()
-    if (url != loadedUrl) {
+    if (url != loadedUrl || cacheKey != loadedCacheKey) {
       loadedUrl = url
+      loadedCacheKey = cacheKey
       appliedPassword = password
-      loadPdf(url, password, initialPage.toInt())
+      loadPdf(url, cacheKey, password, initialPage.toInt())
     } else if (password != appliedPassword) {
       appliedPassword = password
       val existing = cachedFile
@@ -84,48 +325,210 @@ private constructor(
     }
   }
 
-  private fun loadPdf(urlString: String, pwd: String, startPage: Int) {
+  private fun claimPin(key: String, gen: Long): Boolean = synchronized(pinLock) {
+    if (loadGeneration != gen) {
+      NitroPdfDiskCache.unpin(key)
+      return false
+    }
+    pinnedCacheKey?.let { NitroPdfDiskCache.unpin(it) }
+    pinnedCacheKey = key
+    true
+  }
+
+  private fun releasePreviousDownload() {
+    runCatching { activeConnection?.disconnect() }
+    activeConnection = null
+    synchronized(pinLock) {
+      pinnedCacheKey?.let { NitroPdfDiskCache.unpin(it) }
+      pinnedCacheKey = null
+    }
+    ownedTempFile?.let { runCatching { it.delete() } }
+    ownedTempFile = null
+    cachedFile = null
+  }
+
+  private fun loadPdf(urlString: String, rawCacheKey: String, pwd: String, startPage: Int) {
     val gen = ++loadGeneration
     mainHandler.post { container.removeAllViews() }
-    tempFile?.delete()
-    tempFile = null
-    cachedFile = null
+    releasePreviousDownload()
     if (urlString.isBlank()) return
+    val normalizedKey = rawCacheKey.trim()
 
     ioExecutor.execute {
+      var partFile: File? = null
       try {
-        val file = if (urlString.startsWith("file://")) {
-          File(Uri.parse(urlString).path ?: "")
-        } else {
-          val dest = File.createTempFile("t3pdf_", ".pdf", AndroidHost.context.cacheDir)
-          val conn = URL(urlString).openConnection() as HttpURLConnection
-          conn.connectTimeout = 15_000
-          conn.readTimeout = 30_000
-          val status = conn.responseCode
-          if (status >= 400) {
-            dest.delete()
-            mainHandler.post {
-              if (loadGeneration == gen) onErrorListener?.callAndForget("HTTP $status")
+        val file = when {
+          urlString.startsWith("file://") -> {
+            File(Uri.parse(urlString).path ?: "")
+          }
+          normalizedKey.isNotEmpty() && !NitroPdfDiskCache.isExternalUrlKey(normalizedKey) -> {
+            val hit = NitroPdfDiskCache.pin(normalizedKey)
+            if (hit != null) {
+              if (!claimPin(normalizedKey, gen)) return@execute
+              hit
+            } else {
+              partFile = NitroPdfDiskCache.makePartFile()
+              downloadStream(urlString, partFile, normalizedKey, null, null, null, gen)
             }
-            return@execute
           }
-          conn.inputStream.use { input ->
-            FileOutputStream(dest).use { output -> input.copyTo(output) }
+          else -> {
+            val validators = if (normalizedKey.isNotEmpty() && NitroPdfDiskCache.isExternalUrlKey(normalizedKey)) {
+              NitroPdfDiskCache.validators(normalizedKey)
+            } else {
+              Triple(null, null, null)
+            }
+            partFile = if (normalizedKey.isNotEmpty()) {
+              NitroPdfDiskCache.makePartFile()
+            } else {
+              File.createTempFile("t3pdf_", ".part", AndroidHost.context.cacheDir)
+            }
+            downloadStream(
+              urlString,
+              partFile,
+              normalizedKey,
+              validators.first,
+              validators.second,
+              validators.third,
+              gen,
+            )
           }
-          tempFile = dest
-          if (loadGeneration != gen) dest.delete()
-          dest
         }
-        if (loadGeneration != gen) return@execute
+        if (file == null || loadGeneration != gen) return@execute
         cachedFile = file
         renderFile(file, pwd, startPage, gen)
       } catch (error: Throwable) {
+        partFile?.let { runCatching { it.delete() } }
         mainHandler.post {
           if (loadGeneration == gen) {
             onErrorListener?.callAndForget(error.message ?: "Could not load PDF.")
           }
         }
       }
+    }
+  }
+
+  private fun downloadStream(
+    urlString: String,
+    partFile: File,
+    normalizedKey: String,
+    etag: String?,
+    lastModified: String?,
+    cachedFallback: File?,
+    gen: Long,
+  ): File? {
+    val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+      connectTimeout = 15_000
+      readTimeout = 30_000
+      if (!etag.isNullOrEmpty()) setRequestProperty("If-None-Match", etag)
+      if (!lastModified.isNullOrEmpty()) setRequestProperty("If-Modified-Since", lastModified)
+    }
+    activeConnection = conn
+    try {
+      val status = conn.responseCode
+      if (status == HttpURLConnection.HTTP_NOT_MODIFIED && cachedFallback != null && cachedFallback.isFile) {
+        partFile.delete()
+        if (normalizedKey.isNotEmpty()) {
+          NitroPdfDiskCache.touchValidators(
+            normalizedKey,
+            conn.getHeaderField("ETag"),
+            conn.getHeaderField("Last-Modified"),
+          )
+          val pinned = NitroPdfDiskCache.pin(normalizedKey)
+          if (pinned != null) {
+            if (!claimPin(normalizedKey, gen)) return null
+            return pinned
+          }
+          return cachedFallback
+        }
+        return cachedFallback
+      }
+      if (status >= 400) {
+        partFile.delete()
+        mainHandler.post {
+          if (loadGeneration == gen) onErrorListener?.callAndForget("HTTP $status")
+        }
+        return null
+      }
+
+      val totalBytes = conn.contentLengthLong
+      var bytesWritten = 0L
+      var lastEmitMs = 0L
+      var lastFraction = -1.0
+
+      fun emitProgress(force: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        val fraction = if (totalBytes > 0L) {
+          min(1.0, max(0.0, bytesWritten.toDouble() / totalBytes.toDouble()))
+        } else {
+          -1.0
+        }
+        val elapsed = (now - lastEmitMs) >= 80L
+        val step = fraction >= 0.0 && lastFraction >= 0.0 && abs(fraction - lastFraction) >= 0.01
+        if (!force && lastEmitMs != 0L && !elapsed && !step) return
+        lastEmitMs = now
+        lastFraction = fraction
+        val writtenDouble = bytesWritten.toDouble()
+        val totalDouble = totalBytes.toDouble()
+        mainHandler.post {
+          if (loadGeneration == gen) {
+            onProgressListener?.callAndForget(writtenDouble, totalDouble)
+          }
+        }
+      }
+
+      emitProgress(force = true)
+      val buffer = ByteArray(16 * 1024)
+      conn.inputStream.use { input ->
+        FileOutputStream(partFile).use { output ->
+          while (true) {
+            if (loadGeneration != gen) {
+              partFile.delete()
+              return null
+            }
+            val read = input.read(buffer)
+            if (read == -1) break
+            output.write(buffer, 0, read)
+            bytesWritten += read
+            emitProgress(force = false)
+          }
+        }
+      }
+      if (loadGeneration != gen) {
+        partFile.delete()
+        return null
+      }
+      emitProgress(force = true)
+
+      if (normalizedKey.isNotEmpty()) {
+        val promoted = NitroPdfDiskCache.promote(
+          partFile = partFile,
+          key = normalizedKey,
+          etag = conn.getHeaderField("ETag"),
+          lastModified = conn.getHeaderField("Last-Modified"),
+          pin = true,
+        )
+        if (!claimPin(normalizedKey, gen)) return null
+        return promoted
+      }
+
+      ownedTempFile = partFile
+      return partFile
+    } catch (error: Throwable) {
+      partFile.delete()
+      if (loadGeneration == gen && cachedFallback != null && cachedFallback.isFile) {
+        if (normalizedKey.isNotEmpty()) {
+          val pinned = NitroPdfDiskCache.pin(normalizedKey)
+          if (pinned != null) {
+            if (!claimPin(normalizedKey, gen)) return null
+            return pinned
+          }
+        }
+        return cachedFallback
+      }
+      throw error
+    } finally {
+      if (activeConnection === conn) activeConnection = null
+      runCatching { conn.disconnect() }
     }
   }
 
@@ -218,18 +621,16 @@ private constructor(
   }
 
   /**
-   * Stops drawing and frees the pages once the PDF is closed. JS can keep a closed view alive for
-   * long, and does not know how much memory the pages take.
-   * PdfView.tsx clears the listener when React removes the view. Detaching alone is not a close: a
-   * recreated Activity attaches the view again.
+   * Stops drawing and frees the pages once the PDF is closed. Cached files stay in `NitroPdfDiskCache`
+   * (only unpinned) so reopening an unchanged PDF opens instantaneously.
    */
   private fun releaseIfClosed() {
     mainHandler.post {
       if (onLoadEndListener != null || scrollView.isAttachedToWindow) return@post
       loadGeneration++
-      // A view that is shown again loads its file again.
       loadedUrl = ""
-      tempFile?.delete()
+      loadedCacheKey = ""
+      releasePreviousDownload()
       for (i in 0 until container.childCount) {
         ((container.getChildAt(i) as ImageView).drawable as BitmapDrawable).bitmap.recycle()
       }

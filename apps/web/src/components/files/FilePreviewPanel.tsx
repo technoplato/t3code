@@ -1,4 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { pdfAssetCacheKey } from "@t3tools/client-runtime/pdf-download";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import {
   DownloadIcon,
@@ -513,16 +514,21 @@ export function WorkspaceBrowserPreview(props: {
     (pdf && assetUrl.fileRevision === undefined && assetUrl.waiting)
   ) {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center text-muted-foreground">
-        <Spinner size="lg" />
-      </div>
+      <FileSurfaceLoading
+        title={props.title}
+        status={pdf ? messages(msg("Preparing PDF…")) : undefined}
+      />
     );
   }
   const documentId = `${props.environmentId}:${resource._tag}:${props.threadRef.threadId}:${props.absolutePath}`;
+  const pdfCacheKey = pdf
+    ? pdfAssetCacheKey(props.environmentId, resource, fileRevision)
+    : undefined;
   return (
     <BrowserDocumentFrame
       src={`${url}${revisionSuffix}`}
       documentKey={`${documentId}:${revision}${pdf ? "" : `:${frame?.renewAt}:${frame?.reconnects}`}`}
+      cacheKey={pdfCacheKey}
       documentId={documentId}
       reconnects={reconnects}
       title={props.title}
@@ -743,7 +749,7 @@ function WorkspaceDocumentPreview(props: {
       : (resolved ?? shown);
   // Waiting on the first revision keeps the preview from mounting twice when it opens.
   if (revisioned && revision === undefined && assetUrl._tag === "Loading") {
-    return <FileSurfaceLoading />;
+    return <FileSurfaceLoading title={props.name} />;
   }
   return (
     <AttachmentFilePreview

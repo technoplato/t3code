@@ -9,6 +9,7 @@ import WidgetKit
 @ExpoModule("T3NativeControls")
 public final class T3NativeControlsModule: Module {
   private let presentationSources = T3PresentationSources()
+  private let fileDownloadManager = T3FileDownloadManager()
   private var videoPresentation: T3NativeVideoPresentation?
   private var filePresentation: T3NativeFilePresentation?
   private var imageViewer: T3NativeImageViewer?
@@ -22,7 +23,13 @@ public final class T3NativeControlsModule: Module {
   @MainActor private static var consumedLaunchURL: String?
 
   public func definition() -> ModuleDefinition {
-    Events("videoPlaybackChange", "appIntentNavigate", "filePreviewPageChange", "requestDragUri")
+    Events(
+      "videoPlaybackChange",
+      "appIntentNavigate",
+      "filePreviewPageChange",
+      "filePreviewDownloadProgress",
+      "requestDragUri"
+    )
     OnCreate {
       Task { [weak self] in
         await T3DragURLRequestRegistry.shared.setDispatcher { [weak self] requestId, resolverId, target in
@@ -115,6 +122,8 @@ public final class T3NativeControlsModule: Module {
       ViewName("PdfThumbnail")
       Events("onPdfStatus")
       Prop("uri") { (view: T3PdfThumbnailView, value: String?) in view.uri = value }
+      Prop("cacheKey") { (view: T3PdfThumbnailView, value: String?) in view.cacheKey = value }
+      Prop("fileName") { (view: T3PdfThumbnailView, value: String?) in view.fileName = value }
     }
 
     View(T3DraggableMediaView.self) {
@@ -211,11 +220,54 @@ public final class T3NativeControlsModule: Module {
       )
     }.runOnQueue(.main)
 
-    AsyncFunction("presentFile") { (url: URL, title: String, sourceIdentifier: String, identifier: String, webLink: Bool, promise: Promise) in
+    AsyncFunction("presentFile") { (url: URL, title: String, sourceIdentifier: String, identifier: String, webLink: Bool, cacheKey: String?, promise: Promise) in
       let file = try self.makeFilePresentation(
         sourceIdentifier: sourceIdentifier, identifier: identifier, promise: promise)
-      self.presentFile(file, url: url, title: title, webLink: webLink)
+      self.presentFile(file, url: url, title: title, webLink: webLink, cacheKey: cacheKey)
     }.runOnQueue(.main)
+
+    AsyncFunction("downloadFile") { (url: URL, title: String, identifier: String, webLink: Bool, cacheKey: String?, promise: Promise) in
+      self.fileDownloadManager.download(
+        url: url,
+        title: title,
+        identifier: identifier,
+        webLink: webLink,
+        cacheKey: cacheKey,
+        onProgress: { [weak self] phase, bytesWritten, totalBytes in
+          DispatchQueue.main.async {
+            self?.sendEvent(
+              "filePreviewDownloadProgress",
+              [
+                "identifier": identifier,
+                "phase": phase,
+                "bytesWritten": Double(bytesWritten),
+                "totalBytes": Double(totalBytes),
+              ]
+            )
+          }
+        },
+        completion: { result in
+          switch result {
+          case .success(let prepared):
+            promise.resolve([
+              "localUri": prepared.fileURL.absoluteString,
+              "cacheDirUri": T3PdfDiskCache.shared.directoryURL.absoluteString,
+              "cached": prepared.isCached,
+            ])
+          case .failure(let error):
+            promise.reject(error)
+          }
+        }
+      )
+    }
+
+    AsyncFunction("cancelFileDownload") { (identifier: String) in
+      self.fileDownloadManager.cancel(identifier: identifier)
+    }
+
+    Function("isPdfCached") { (cacheKey: String) -> Bool in
+      T3PdfDiskCache.shared.hasReusableCachedFile(forKey: cacheKey)
+    }
 
     // A nil URL is still resolving in JS and arrives later through updateFile.
     AsyncFunction("presentFiles") { (urls: [URL?], titles: [String], selectedIndex: Int, sourceIdentifiers: [String], identifier: String, promise: Promise) in
@@ -289,6 +341,7 @@ public final class T3NativeControlsModule: Module {
         await T3DragURLRequestRegistry.shared.setDispatcher(nil)
       }
       T3AppIntentNavigationStore.shared.stopListening(owner: self)
+      self.fileDownloadManager.cancelAll()
       let presentation = self.videoPresentation
       let file = self.filePresentation
       let images = self.imageViewer
@@ -551,14 +604,37 @@ public final class T3NativeControlsModule: Module {
 
   private func makeFilePresentation(sourceIdentifier: String, identifier: String,
                                     promise: Promise) throws -> T3NativeFilePresentation {
-    guard filePresentation == nil, videoPresentation == nil, imageViewer == nil,
+    // Synchronously preempt any prior file presentation (downloading or closing) so rapid
+    // PDF A -> PDF B switches never throw URLError(.cannotLoadFromNetwork).
+    if let existing = filePresentation {
+      filePresentation = nil
+      existing.finishImmediately()
+    }
+    guard videoPresentation == nil, imageViewer == nil,
       appContext?.utilities?.currentViewController() != nil
     else { throw URLError(.cannotLoadFromNetwork) }
     let file = T3NativeFilePresentation(
-      identifier: identifier, sources: presentationSources, sourceIdentifier: sourceIdentifier,
+      identifier: identifier,
+      sources: presentationSources,
+      sourceIdentifier: sourceIdentifier,
+      onProgress: { [weak self] phase, bytesWritten, totalBytes in
+        DispatchQueue.main.async {
+          self?.sendEvent(
+            "filePreviewDownloadProgress",
+            [
+              "identifier": identifier,
+              "phase": phase,
+              "bytesWritten": Double(bytesWritten),
+              "totalBytes": Double(totalBytes),
+            ]
+          )
+        }
+      },
       onFinish: { [weak self] in self?.setFinishedFilePreview(identifier) },
       completion: { [weak self] error in
-        self?.filePresentation = nil
+        if self?.filePresentation?.identifier == identifier {
+          self?.filePresentation = nil
+        }
         if let error { promise.reject(error) } else { promise.resolve(nil) }
       }
     )
@@ -613,9 +689,15 @@ public final class T3NativeControlsModule: Module {
     viewer.present(urls: urls, titles: titles, selectedIndex: selectedIndex, from: presenter)
   }
 
-  private func presentFile(_ file: T3NativeFilePresentation, url: URL, title: String, webLink: Bool) {
+  private func presentFile(
+    _ file: T3NativeFilePresentation,
+    url: URL,
+    title: String,
+    webLink: Bool,
+    cacheKey: String?
+  ) {
     guard let presenter = appContext?.utilities?.currentViewController() else { file.dismiss(); return }
-    file.present(url: url, title: title, webLink: webLink, from: presenter)
+    file.present(url: url, title: title, webLink: webLink, cacheKey: cacheKey, from: presenter)
   }
 
   private func dismissFilePresentation(identifier: String) {

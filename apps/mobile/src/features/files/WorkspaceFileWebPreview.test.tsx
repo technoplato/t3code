@@ -42,6 +42,7 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: (props: { readonly children?: ReactNode }) => <span>{props.children}</span>,
 }));
 vi.mock("../../components/ui/LoadingStrip", () => ({ LoadingStrip: () => null }));
+vi.mock("../../components/ui/PdfLoadingOverlay", () => ({ PdfLoadingView: () => null }));
 vi.mock("../../components/ui/ControlPill", () => ({ ControlPill: () => null }));
 vi.mock("../../components/PdfPreview", () => ({ PdfPreview: () => null }));
 vi.mock("../../components/ui/useBarInset", () => ({

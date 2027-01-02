@@ -8,6 +8,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { downloadWithRetry, readFilePreviewResponse } from "@t3tools/client-runtime/file-preview";
+import { pdfAssetCacheKey } from "@t3tools/client-runtime/pdf-download";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
@@ -447,7 +448,10 @@ export function AttachmentFilePreview(props: {
       wordWrap={wordWrap}
     />
   ) : !url || (needsText && !content && !unsupported) ? (
-    <FileSurfaceLoading />
+    <FileSurfaceLoading
+      title={props.name}
+      status={kind === "pdf" ? gt`Preparing PDF…` : undefined}
+    />
   ) : needsText && content ? (
     delimiter && rendered ? (
       <LargeTextPreview
@@ -522,6 +526,15 @@ export function AttachmentFilePreview(props: {
             ? blobKey(props.file)
             : props.asset && "attachmentId" in props.asset
               ? `${props.asset.environmentId}:${props.asset.attachmentId}`
+              : undefined
+      }
+      cacheKey={
+        kind !== "pdf"
+          ? undefined
+          : props.file
+            ? `t3-pdf:blob:${blobKey(props.file)}`
+            : props.asset && resource
+              ? pdfAssetCacheKey(props.asset.environmentId, resource)
               : undefined
       }
     />

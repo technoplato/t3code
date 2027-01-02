@@ -127,6 +127,7 @@ function PdfDocument(props: {
   src: string;
   title: string;
   documentKey: string;
+  cacheKey?: string | undefined;
   isLocalFile: boolean;
   threadRef: ScopedThreadRef | undefined;
   reconnects: number;
@@ -138,6 +139,7 @@ function PdfDocument(props: {
       key={props.documentKey}
       src={props.src}
       title={props.title}
+      cacheKey={props.cacheKey}
       isLocalFile={props.isLocalFile}
       positionKey={props.documentKey}
       initialView={view}
@@ -153,6 +155,7 @@ function PdfDocument(props: {
 function PdfDocumentRevision(props: {
   src: string;
   title: string;
+  cacheKey?: string | undefined;
   isLocalFile: boolean;
   positionKey: string;
   initialView: PdfViewState;
@@ -182,6 +185,7 @@ function PdfDocumentRevision(props: {
     <PdfViewer
       src={props.src}
       title={props.title}
+      cacheKey={props.cacheKey}
       isLocalFile={props.isLocalFile}
       positionKey={props.positionKey}
       reconnects={props.reconnects}
@@ -208,6 +212,8 @@ export function BrowserDocumentFrame(props: {
   readonly threadRef?: ScopedThreadRef | undefined;
   /** Stable resource identity and revision; defaults to src for callers that reload on URL changes. */
   readonly documentKey?: string | undefined;
+  /** Deterministic byte-cache key shared with inline PDF thumbnails so opening a tile reuses bytes in 0 ms. */
+  readonly cacheKey?: string | undefined;
   /** Resource identity without its revision, so PDF reloads can retain the reading position. */
   readonly documentId?: string | undefined;
   /** Raised when the connection came back: a PDF that had not loaded by then loads from `src`. */
@@ -222,6 +228,7 @@ export function BrowserDocumentFrame(props: {
     <PdfDocument
       key={props.documentId ?? key}
       documentKey={key}
+      cacheKey={props.cacheKey}
       isLocalFile={props.isLocalFile === true || props.src.startsWith("blob:")}
       src={props.src}
       title={props.title}

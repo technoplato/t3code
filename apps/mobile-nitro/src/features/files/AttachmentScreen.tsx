@@ -5,6 +5,7 @@ import {
   downloadWithRetry,
   filePreviewResponseSize,
 } from "@t3tools/client-runtime/file-preview";
+import { pdfAssetCacheKey } from "@t3tools/client-runtime/pdf-download";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { voiceMessageDuration } from "@t3tools/shared/speech";
@@ -195,19 +196,26 @@ function AttachmentContent(props: {
   const m = useMessages();
   const locale = useFormattingLocale();
   const { attachment } = props;
-  const { state: asset } = useShownAssetUrl(
-    props.environmentId,
+  const attachmentResource =
     "id" in attachment
-      ? {
+      ? ({
           _tag: "attachment",
           attachmentId: attachment.id,
           fileName: attachment.name,
           mimeType: attachment.mimeType,
           disposition: "inline",
-        }
-      : null,
-  );
+        } as const)
+      : null;
+  const { state: asset } = useShownAssetUrl(props.environmentId, attachmentResource);
   const url = asset._tag === "Success" ? asset.url : null;
+  const pdfCacheKey =
+    attachmentResource !== null
+      ? pdfAssetCacheKey(
+          props.environmentId,
+          attachmentResource,
+          asset._tag === "Success" ? asset.fileRevision : undefined,
+        )
+      : undefined;
   // The file cannot be had (refused, or never loaded and the environment is away): say so instead
   // of loading forever. A URL that already resolved stays a Success through a dropped connection,
   // so a viewer that is already open does not close.
@@ -266,7 +274,7 @@ function AttachmentContent(props: {
           ) : viewer === "image" ? (
             <FittedImage url={url} />
           ) : viewer === "pdf" ? (
-            <PdfFilePreview url={url} title={attachment.name} />
+            <PdfFilePreview url={url} title={attachment.name} cacheKey={pdfCacheKey} />
           ) : viewer === "video" ? (
             <VideoFilePreview
               url={url}

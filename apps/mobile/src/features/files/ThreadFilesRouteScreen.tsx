@@ -3,6 +3,7 @@ import {
   formatFilePathForClipboard,
 } from "@t3tools/client-runtime/media-actions";
 import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
+import { pdfAssetCacheKey } from "@t3tools/client-runtime/pdf-download";
 import {
   deriveSiblingImages,
   siblingDirectoryQuery,
@@ -258,9 +259,11 @@ function FileContent(props: {
   readonly cwd: string;
   readonly environmentId: EnvironmentId;
   readonly previewUri: string | null;
+  readonly previewCacheKey?: string | undefined;
   readonly previewFailure: AssetUrlFailureReason | null;
   readonly previewRevision: number;
   readonly onRetryPreview: () => void;
+  readonly refreshPreviewUri?: () => Promise<string | null>;
   readonly videoSource: MediaVideoPreviewSource | null;
   readonly mediaSource?: MediaActionsSource;
   readonly resolveVideoUri: () => Promise<string | null>;
@@ -388,6 +391,9 @@ function FileContent(props: {
       <WorkspaceFileWebPreview
         uri={file.url}
         isPdf={isPdf}
+        title={basename(props.relativePath)}
+        cacheKey={props.previewCacheKey}
+        refreshUri={props.refreshPreviewUri}
         chromeHidden={props.chromeHidden}
         onScrollSample={props.onScrollSample}
         {...loadEvents}
@@ -916,6 +922,12 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
     draftCwd: threadId === null ? cwd : null,
   });
   const assetPreviewUri = assetPreview._tag === "Success" ? assetPreview.url : null;
+  const assetPreviewFileRevision =
+    assetPreview._tag === "Success" ? assetPreview.fileRevision : undefined;
+  const pdfCacheKey =
+    isPdf && environmentId !== null && assetPreview.resource !== null
+      ? pdfAssetCacheKey(environmentId, assetPreview.resource, assetPreviewFileRevision)
+      : undefined;
   // The server reads only UTF-8. Like web, a file it rejects is decoded from its downloaded bytes,
   // which covers GBK/GB18030; mobile never saves, so the decoded text cannot rewrite the file.
   const needsDecodedText =
@@ -1226,6 +1238,8 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
                 kind: "pdf",
                 uri: previewUri,
                 name: basename(relativePath),
+                ...(pdfCacheKey ? { cacheKey: pdfCacheKey } : {}),
+                ...(assetPreviewFileRevision ? { fileRevision: assetPreviewFileRevision } : {}),
                 ...(environmentId !== null && assetPreview.resource !== null
                   ? {
                       actionsSource: {
@@ -1402,9 +1416,11 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           cwd={cwd}
           environmentId={environmentId}
           previewUri={previewUri}
+          previewCacheKey={pdfCacheKey}
           previewFailure={assetPreview._tag === "Failure" ? assetPreview.reason : null}
           previewRevision={previewRevision}
           onRetryPreview={handleRetryPreview}
+          refreshPreviewUri={assetPreview.refresh}
           videoSource={videoSource}
           mediaSource={mediaSource}
           resolveVideoUri={assetPreview.refresh}

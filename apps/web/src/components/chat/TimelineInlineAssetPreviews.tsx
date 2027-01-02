@@ -8,6 +8,7 @@ import {
   type InlinePdfPreviewLink,
   type InlinePreviewDisplayLabel,
 } from "@t3tools/client-runtime/thread-artifacts";
+import { pdfAssetCacheKey, pdfExternalUrlCacheKey } from "@t3tools/client-runtime/pdf-download";
 import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -20,7 +21,7 @@ import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useEnvironmentScope } from "~/state/session";
 import { useNativeMediaDrag } from "~/useNativeMediaDrag";
-import { openPdf } from "../files/pdfDocument";
+import { openPdf, pdfByteCache } from "../files/pdfDocument";
 import { getProjectFileQueryAtom } from "../files/projectFilesQueryState";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -128,77 +129,92 @@ function useStaticGifFrame(src: string | null, isGif: boolean): string | null {
   return frameState && frameState.src === src ? frameState.dataUrl : null;
 }
 
-function usePdfPageOneThumb(url: string | null): {
+async function renderPdfPageOneThumbnail(
+  url: string,
+  cacheKey: string | undefined,
+  signal: AbortSignal,
+): Promise<CachedPdfThumb | null> {
+  let loadingTask: ReturnType<typeof openPdf> | undefined;
+  try {
+    let bytes = cacheKey ? pdfByteCache.get(cacheKey) : undefined;
+    if (!bytes) {
+      const response = await fetch(url, { signal });
+      if (!response.ok || signal.aborted) return null;
+      bytes = await response.arrayBuffer();
+      if (signal.aborted) return null;
+      if (cacheKey) {
+        pdfByteCache.set(cacheKey, bytes);
+      }
+    }
+    loadingTask = openPdf(bytes);
+    const pdf = await loadingTask.promise;
+    try {
+      if (signal.aborted) return null;
+      const page = await pdf.getPage(1);
+      try {
+        if (signal.aborted) return null;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const unscaled = page.getViewport({ scale: 1 });
+        const scale = (PDF_THUMB_WIDTH * dpr) / Math.max(1, unscaled.width);
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(PDF_THUMB_WIDTH * dpr);
+        canvas.height = Math.round(PDF_THUMB_HEIGHT * dpr);
+        const context = canvas.getContext("2d");
+        if (!context) return null;
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvas, canvasContext: context, viewport }).promise;
+        if (signal.aborted) return null;
+        return {
+          dataUrl: canvas.toDataURL("image/png"),
+          pageCount: pdf.numPages,
+        };
+      } finally {
+        page.cleanup();
+      }
+    } finally {
+      await loadingTask.destroy();
+    }
+  } catch {
+    void loadingTask?.destroy();
+    return null;
+  }
+}
+
+function usePdfPageOneThumb(
+  url: string | null,
+  cacheKey: string | undefined,
+): {
   readonly dataUrl: string | null;
   readonly pageCount: number | null;
 } {
-  const cached = url ? getCachedPdfThumb(url) : undefined;
+  const thumbKey = cacheKey ?? url;
+  const cached = thumbKey ? getCachedPdfThumb(thumbKey) : undefined;
   const [rendered, setRendered] = useState<{
-    readonly url: string;
+    readonly key: string;
     readonly entry: CachedPdfThumb;
   } | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- renders PDF page 1 once via the shared pdf.js worker and stores it in a module-level LRU
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- renders PDF page 1 once via the shared pdf.js worker and populates pdfByteCache so opening the tile reuses bytes in 0 ms
   useEffect(() => {
-    if (!url || getCachedPdfThumb(url)) return;
+    if (!url || !thumbKey || getCachedPdfThumb(thumbKey)) return;
     const controller = new AbortController();
-    let cancelled = false;
-
-    let loadingTask: ReturnType<typeof openPdf> | undefined;
-    void (async () => {
-      try {
-        const response = await fetch(url, { signal: controller.signal });
-        if (!response.ok || cancelled) return;
-        const bytes = await response.arrayBuffer();
-        if (cancelled) return;
-        loadingTask = openPdf(bytes);
-        const pdf = await loadingTask.promise;
-        try {
-          if (cancelled) return;
-          const page = await pdf.getPage(1);
-          try {
-            if (cancelled) return;
-            const dpr = Math.min(window.devicePixelRatio || 1, 2);
-            const unscaled = page.getViewport({ scale: 1 });
-            const scale = (PDF_THUMB_WIDTH * dpr) / Math.max(1, unscaled.width);
-            const viewport = page.getViewport({ scale });
-            const canvas = document.createElement("canvas");
-            canvas.width = Math.round(PDF_THUMB_WIDTH * dpr);
-            canvas.height = Math.round(PDF_THUMB_HEIGHT * dpr);
-            const context = canvas.getContext("2d");
-            if (!context) return;
-            context.fillStyle = "#ffffff";
-            context.fillRect(0, 0, canvas.width, canvas.height);
-            await page.render({ canvas, canvasContext: context, viewport }).promise;
-            if (cancelled) return;
-            const entry: CachedPdfThumb = {
-              dataUrl: canvas.toDataURL("image/png"),
-              pageCount: pdf.numPages,
-            };
-            setCachedPdfThumb(url, entry);
-            setRendered({ url, entry });
-          } finally {
-            page.cleanup();
-          }
-        } finally {
-          await loadingTask.destroy();
-        }
-      } catch {
-        // Failed PDF render falls back gracefully to the static document cover.
-      }
-    })();
+    void renderPdfPageOneThumbnail(url, cacheKey, controller.signal).then((entry) => {
+      if (!entry || controller.signal.aborted) return;
+      setCachedPdfThumb(thumbKey, entry);
+      setRendered({ key: thumbKey, entry });
+    });
 
     return () => {
-      cancelled = true;
       controller.abort();
-      void loadingTask?.destroy();
     };
-  }, [url]);
+  }, [url, thumbKey, cacheKey]);
 
   if (cached) {
     return { dataUrl: cached.dataUrl, pageCount: cached.pageCount };
   }
-  if (rendered && rendered.url === url) {
+  if (rendered && rendered.key === thumbKey) {
     return { dataUrl: rendered.entry.dataUrl, pageCount: rendered.entry.pageCount };
   }
   return { dataUrl: null, pageCount: null };
@@ -378,7 +394,17 @@ function InlinePdfThumbnailTile({
       ? assetState.url
       : null
     : (link.directUrl ?? null);
-  const { dataUrl, pageCount } = usePdfPageOneThumb(url);
+  const pdfCacheKey =
+    link.resource && ctx.activeThreadEnvironmentId
+      ? pdfAssetCacheKey(
+          ctx.activeThreadEnvironmentId,
+          link.resource,
+          assetState._tag === "Success" ? assetState.fileRevision : undefined,
+        )
+      : link.directUrl
+        ? pdfExternalUrlCacheKey(link.directUrl)
+        : undefined;
+  const { dataUrl, pageCount } = usePdfPageOneThumb(url, pdfCacheKey);
   const dragProps = useNativeMediaDrag({
     environmentId: link.resource ? ctx.activeThreadEnvironmentId : null,
     path: link.path,

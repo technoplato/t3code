@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
 import { buildFileDragAssetResource } from "@t3tools/client-runtime/media-actions";
+import { pdfAssetCacheKey, pdfExternalUrlCacheKey } from "@t3tools/client-runtime/pdf-download";
 import {
   disambiguateInlinePreviewLabels,
   extractInlinePreviewLinks,
@@ -193,18 +194,30 @@ function InlinePdfThumbnailTile(props: {
       ? assetState.url
       : null
     : (link.directUrl ?? null);
+  const fileRevision =
+    link.resource && assetState._tag === "Success" ? assetState.fileRevision : undefined;
+  const cacheKey = link.resource
+    ? pdfAssetCacheKey(props.environmentId, link.resource, fileRevision)
+    : link.directUrl
+      ? pdfExternalUrlCacheKey(link.directUrl)
+      : undefined;
   const [pageCount, setPageCount] = useState<number | null>(null);
   const [renderFailed, setRenderFailed] = useState(false);
 
   const handleOpen = () => {
     void Haptics.selectionAsync();
     if (link.resource) {
+      const hasFreshUrl =
+        assetState._tag === "Success" && assetState.expiresAt > Date.now() + 60_000;
       props.onPressPreview({
         kind: "pdf",
         name: link.title,
         mimeType: "application/pdf",
         environmentId: props.environmentId,
         resource: link.resource,
+        ...(cacheKey ? { cacheKey } : {}),
+        ...(fileRevision ? { fileRevision } : {}),
+        ...(hasFreshUrl && cacheKey ? { resolvedUri: assetState.url } : {}),
       });
     } else if (link.directUrl) {
       props.onPressPreview({
@@ -212,6 +225,7 @@ function InlinePdfThumbnailTile(props: {
         name: link.title,
         mimeType: "application/pdf",
         uri: link.directUrl,
+        ...(cacheKey ? { cacheKey } : {}),
       });
     }
   };
@@ -238,6 +252,8 @@ function InlinePdfThumbnailTile(props: {
         {Platform.OS === "ios" && uri && !renderFailed ? (
           <NativePdfThumbnail
             uri={uri}
+            cacheKey={cacheKey ?? null}
+            fileName={label.fullName}
             style={{ width: TILE_WIDTH, height: THUMB_HEIGHT }}
             onPdfStatus={({ nativeEvent }) => {
               if (nativeEvent.status === "loaded" && nativeEvent.pageCount > 0) {

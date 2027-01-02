@@ -12,10 +12,13 @@ export declare class PdfView extends View {
   url: string;
   /** Optional display filename used when dragging the PDF out to another app. */
   title: string;
+  /** Optional stable cache key derived from environmentId + resource + fileRevision, or external URL. */
+  cacheKey: string;
   /** Optional password to unlock an encrypted PDF. */
   password: string;
   /** 1-based page number to open at (clamped to document bounds). */
   initialPage: number;
+  setOnProgress(listener: ((bytesWritten: number, totalBytes: number) => void) | undefined): void;
   setOnLoadEnd(listener: ((pageCount: number) => void) | undefined): void;
   setOnPasswordRequired(listener: ((incorrect: boolean) => void) | undefined): void;
   setOnError(listener: ((message: string) => void) | undefined): void;

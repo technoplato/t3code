@@ -222,7 +222,12 @@ export function isFileResponseMismatch(cause: unknown): boolean {
 }
 
 /** Saves the file a web link names, unless the server answers with an error or a web page. */
-async function downloadWebLink(uri: string, file: ExpoFile, signal: AbortSignal): Promise<void> {
+async function downloadWebLink(
+  uri: string,
+  file: ExpoFile,
+  signal: AbortSignal,
+  onProgress?: (data: { readonly bytesWritten: number; readonly totalBytes: number }) => void,
+): Promise<void> {
   // expo/fetch, not File.downloadFileAsync: that one does not return the Content-Type.
   const { fetch } = await import("expo/fetch");
   const response = await fetch(uri, { signal });
@@ -232,7 +237,34 @@ async function downloadWebLink(uri: string, file: ExpoFile, signal: AbortSignal)
     throw new FileResponseMismatchError({ message: "The link did not serve the file." });
   }
   if (!response.body) throw new Error("The link returned no content.");
-  await response.body.pipeTo(file.writableStream(), { signal });
+  if (onProgress) {
+    const contentLength = Number(response.headers.get("content-length"));
+    const totalBytes =
+      Number.isSafeInteger(contentLength) && contentLength > 0 ? contentLength : -1;
+    const reader = response.body.getReader();
+    const writer = file.writableStream().getWriter();
+    let bytesWritten = 0;
+    onProgress({ bytesWritten: 0, totalBytes });
+    try {
+      while (true) {
+        if (signal.aborted) {
+          throw new Error("Download cancelled.");
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        await writer.write(value);
+        bytesWritten += value.byteLength;
+        onProgress({ bytesWritten, totalBytes });
+      }
+      await writer.close();
+    } catch (error) {
+      await reader.cancel().catch(() => undefined);
+      await writer.abort().catch(() => undefined);
+      throw error;
+    }
+  } else {
+    await response.body.pipeTo(file.writableStream(), { signal });
+  }
   if (mimeType !== "text/html" && mimeType !== "application/xhtml+xml") return;
   // Servers also label real documents text/html, so the bytes have to look like markup too.
   const { FileMode } = await import("expo-file-system");
@@ -289,6 +321,10 @@ export async function downloadAttachmentForPreview(input: {
   readonly attachment: AttachmentFileMetadata;
   readonly signal: AbortSignal;
   readonly allowInlineImage?: boolean;
+  readonly onProgress?: (data: {
+    readonly bytesWritten: number;
+    readonly totalBytes: number;
+  }) => void;
 }): Promise<AttachmentPreviewFile | null> {
   if (input.signal.aborted) return null;
   const { File } = await import("expo-file-system");
@@ -316,7 +352,10 @@ export async function downloadAttachmentForPreview(input: {
         await cached.file.write(Uint8Array.from(bytes));
       }
     } else {
-      await File.downloadFileAsync(input.url, cached.file, { signal: input.signal });
+      await File.downloadFileAsync(input.url, cached.file, {
+        signal: input.signal,
+        ...(input.onProgress ? { onProgress: input.onProgress } : {}),
+      });
     }
     if (input.signal.aborted) {
       cached.preview.dispose();

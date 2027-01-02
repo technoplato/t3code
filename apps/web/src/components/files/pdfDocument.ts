@@ -1,3 +1,4 @@
+import { createPdfByteCache } from "@t3tools/client-runtime/pdf-download";
 import { getDocument, GlobalWorkerOptions, PDFWorker } from "pdfjs-dist";
 import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import fallbackUrl from "pdfjs-dist/wasm/openjpeg_nowasm_fallback.js?url";
@@ -49,6 +50,9 @@ export class BinaryDataFactory {
     return readPdfBinaryAsset(url, directory);
   }
 }
+
+// Shared bounded in-memory LRU cache (64 MB / 8 PDFs) between inline thumbnails and PdfViewer.
+export const pdfByteCache = createPdfByteCache();
 
 // Without a shared worker, pdf.js starts a worker and recompiles its 1.3 MB script for every document.
 let worker: PDFWorker | undefined;

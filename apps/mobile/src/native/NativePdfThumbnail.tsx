@@ -7,6 +7,8 @@ export interface PdfThumbnailStatusEvent {
 
 export interface NativePdfThumbnailProps extends ViewProps {
   readonly uri: string | null;
+  readonly cacheKey?: string | null;
+  readonly fileName?: string | null;
   readonly onPdfStatus?: (event: { readonly nativeEvent: PdfThumbnailStatusEvent }) => void;
 }
 

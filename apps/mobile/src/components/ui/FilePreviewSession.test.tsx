@@ -34,9 +34,21 @@ vi.mock("../../lib/attachmentDownload", () => ({
 }));
 vi.mock("../../lib/previewPresentation", () => ({ usePreviewPresentation: () => {} }));
 vi.mock("./Dialog", () => ({ alert: harness.alert }));
-vi.mock("./Button", () => ({ Button: () => null }));
+vi.mock("./Button", () => ({
+  Button: ({ label, onPress }: { label: string; onPress: () => void }) => (
+    <button onClick={onPress}>{label}</button>
+  ),
+}));
 vi.mock("./SheetHeader", () => ({ SheetHeader: () => null }));
-vi.mock("./AppText", () => ({ AppText: () => null }));
+vi.mock("./AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+}));
+vi.mock("./AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("./Progress", () => ({
+  Progress: ({ value, label }: { value?: number; label?: string }) => (
+    <div role="progressbar" aria-label={label} data-progress={value ?? "indeterminate"} />
+  ),
+}));
 vi.mock("../PdfPreview", () => import("../PdfPreview.android"));
 vi.mock("../../features/files/FilePasswordPrompt", () => ({ FilePasswordPrompt: () => null }));
 vi.mock("../../features/files/FilePreviewFeedback", () => ({
@@ -339,6 +351,67 @@ it("loads a workspace PDF when retried after reconnecting through a new address"
   const retry = [...preview.container.querySelectorAll("button")].find(
     (button) => button.textContent === "Try again",
   )!;
+  await act(async () => retry.click());
+  expect(preview.container.textContent).toBe("Project manual");
+});
+
+it("renders immediate 0 ms PDF loading feedback with filename and Cancel while resolving metadata/URL", async () => {
+  const pendingUrl = Promise.withResolvers<string>();
+  harness.refreshAssetUrl.mockImplementation(() => pendingUrl.promise);
+  const resource = {
+    _tag: "media-file",
+    threadId: ThreadId.make("thread"),
+    path: "/repo/Tandem-Brand-Options-All-3.pdf",
+  } as const;
+  const pdf: FilePreviewItem = {
+    kind: "pdf",
+    name: "Tandem-Brand-Options-All-3.pdf",
+    environmentId,
+    resource,
+  };
+  await using preview = await openGallery(pdf, [], false);
+
+  expect(preview.container.textContent).toContain("Tandem-Brand-Options-All-3.pdf");
+  expect(preview.container.textContent).toContain("Preparing PDF");
+  const cancel = [...preview.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Cancel",
+  )!;
+  expect(cancel).toBeDefined();
+  await act(async () => cancel.click());
+  expect(preview.onRequestClose).toHaveBeenCalledOnce();
+});
+
+it("shows inline error with working Retry when PDF URL resolution fails", async () => {
+  let shouldFail = true;
+  harness.refreshAssetUrl.mockImplementation(async () => {
+    if (shouldFail) throw new Error("Network unreachable");
+    return "https://reconnected.test/report.pdf";
+  });
+  harness.download.mockResolvedValue({
+    uri: "file:///cache/report.pdf",
+    share: async () => {},
+    dispose: () => {},
+  });
+  const pdf: FilePreviewItem = {
+    kind: "pdf",
+    name: "report.pdf",
+    environmentId,
+    resource: {
+      _tag: "media-file",
+      threadId: ThreadId.make("thread"),
+      path: "/repo/report.pdf",
+    },
+  };
+  await using preview = await openGallery(pdf, [], false);
+  expect(harness.alert).not.toHaveBeenCalled();
+  expect(preview.onRequestClose).not.toHaveBeenCalled();
+  expect(preview.container.textContent).toContain("report.pdf");
+
+  shouldFail = false;
+  const retry = [...preview.container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Try again",
+  )!;
+  expect(retry).toBeDefined();
   await act(async () => retry.click());
   expect(preview.container.textContent).toBe("Project manual");
 });

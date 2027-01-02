@@ -15,6 +15,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { FilePreviewLoading } from "./FilePreviewFeedback";
 import { LoadingStrip } from "../../components/ui/LoadingStrip";
 import { PdfPreview } from "../../components/PdfPreview";
+import { PdfLoadingView } from "../../components/ui/PdfLoadingOverlay";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { useHardwareBack } from "../../lib/backHandler";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
@@ -31,6 +32,9 @@ interface LoadHandlers {
 
 interface WorkspaceFileWebPreviewOptions extends LoadHandlers {
   readonly isPdf?: boolean;
+  readonly title?: string | undefined;
+  readonly cacheKey?: string | undefined;
+  readonly refreshUri?: () => Promise<string | null>;
   readonly chromeHidden?: boolean;
   readonly onScrollSample?: (sample: ReaderScrollSample) => void;
 }
@@ -47,6 +51,11 @@ export function WorkspaceFileWebPreview(
 ) {
   const gt = useGT();
   if (props.uri === null) {
+    if (props.isPdf) {
+      return (
+        <PdfLoadingView variant="surface" fileName={props.title ?? gt`PDF`} phase="resolving" />
+      );
+    }
     return <FilePreviewLoading message={gt`Preparing preview...`} background="card" />;
   }
   // WKWebView reads a local page that declares no encoding as Windows-1252; Android assumes UTF-8.
@@ -104,7 +113,13 @@ function DocumentWebPreview(
     return (
       <View className="flex-1" style={{ paddingTop: effectiveTopInset }}>
         <View className="flex-1 bg-card" style={{ paddingBottom: bottomInset }}>
-          <PdfPreview uri={props.uri} onScrollSample={props.onScrollSample} />
+          <PdfPreview
+            uri={props.uri}
+            title={props.title}
+            cacheKey={props.cacheKey}
+            refreshUri={props.refreshUri}
+            onScrollSample={props.onScrollSample}
+          />
         </View>
       </View>
     );

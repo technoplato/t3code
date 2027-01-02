@@ -1,4 +1,5 @@
-import { projectEntryPath } from "@t3tools/client-runtime/project-entry-path";
+import { projectEntryPath, projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
+import { pdfAssetCacheKey } from "@t3tools/client-runtime/pdf-download";
 import {
   deriveSiblingImages,
   siblingDirectoryQuery,
@@ -43,7 +44,7 @@ import {
 } from "../../navigation/splitView.ts";
 import { copyText } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
-import { useAssetUrl } from "../../state/assets.ts";
+import { useAssetUrl, useShownAssetUrl } from "../../state/assets.ts";
 import { useFilesystemReadAccess } from "../../state/filesystem.ts";
 import { formatQueryError } from "../../state/forge.ts";
 import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
@@ -74,6 +75,7 @@ import { FittedImage, urlMenuItems } from "./FilePreviews.tsx";
 import { HtmlFilePreview } from "./HtmlFilePreview.tsx";
 import { ThreadFilesInspectorPane } from "./FilesScreen.tsx";
 import { PdfFilePreview } from "./PdfFilePreview.tsx";
+import { getPendingFileLookup } from "./pendingFileLookup.ts";
 import {
   buildSourceCommentLines,
   sourceLineRowId,
@@ -154,6 +156,30 @@ export function ThreadFileScreen() {
   const subtitle = isAbsolutePath(params.path)
     ? parent
     : [projectName, parent].filter(Boolean).join(" · ");
+  const [resolvedLookupId, setResolvedLookupId] = useState<string | null>(null);
+  const pendingLookup = params.lookupId ? getPendingFileLookup(params.lookupId) : null;
+  const lookupPending =
+    params.lookupId !== undefined && pendingLookup !== null && resolvedLookupId !== params.lookupId;
+  useEffect(() => {
+    const id = params.lookupId;
+    if (!id || pendingLookup === null) return;
+    let active = true;
+    void pendingLookup.then((found) => {
+      if (!active) return;
+      setResolvedLookupId(id);
+      if (found !== null) {
+        const nextPath = projectPanelPath(found);
+        if (nextPath !== params.path) {
+          navigation.setParams({ path: nextPath, lookupId: undefined });
+          return;
+        }
+      }
+      navigation.setParams({ lookupId: undefined });
+    });
+    return () => {
+      active = false;
+    };
+  }, [navigation, params.lookupId, params.path, pendingLookup]);
 
   const inspectorConfig = useMemo<SplitInspectorConfig | null>(
     () =>
@@ -247,6 +273,14 @@ export function ThreadFileScreen() {
         : siblingCounter
       : subtitle;
 
+  if (lookupPending && view === "pdf") {
+    return (
+      <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
+        <NavigationBar title={{ text: title, subtitle }} />
+        <PdfFilePreview url={null} title={title} />
+      </View>
+    );
+  }
   const blocked = !access.canReadFiles
     ? access.isPending
       ? { icon: "ellipsis", title: m(msg("Checking file access...")), detail: "" }
@@ -350,10 +384,17 @@ function AssetFile(
 ) {
   const theme = useTheme();
   const m = useMessages();
-  const url = useAssetUrl(
-    props.threadRef.environmentId,
-    workspaceAssetResource(props.threadRef, props.cwd, props.path),
-  );
+  const resource = workspaceAssetResource(props.threadRef, props.cwd, props.path);
+  const { state: assetState } = useShownAssetUrl(props.threadRef.environmentId, resource);
+  const url = assetState._tag === "Success" ? assetState.url : null;
+  const pdfCacheKey =
+    props.view === "pdf"
+      ? pdfAssetCacheKey(
+          props.threadRef.environmentId,
+          resource,
+          assetState._tag === "Success" ? assetState.fileRevision : undefined,
+        )
+      : undefined;
   const [resolvedSiblings, setResolvedSiblings] = useState<Readonly<Record<string, string>>>({});
   const handleSiblingResolved = useCallback((siblingPath: string, signedUrl: string | null) => {
     setResolvedSiblings((current) => {
@@ -445,7 +486,7 @@ function AssetFile(
               })}
         />
       ) : props.view === "pdf" ? (
-        <PdfFilePreview url={url} title={props.title} />
+        <PdfFilePreview url={url} title={props.title} cacheKey={pdfCacheKey} />
       ) : props.view === "video" ? (
         <VideoFilePreview url={url} media={{ name: props.title }} />
       ) : props.view === "audio" ? (

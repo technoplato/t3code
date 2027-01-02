@@ -4,6 +4,7 @@ import {
   sanitizeFileDragName,
 } from "@t3tools/client-runtime/media-actions";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
+import { pdfExternalUrlCacheKey } from "@t3tools/client-runtime/pdf-download";
 import { projectPanelPath } from "@t3tools/client-runtime/project-entry-path";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -4758,6 +4759,59 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         typeof mediaPath === "string" &&
         readEnvironmentScope(props.environmentId, AuthFilesystemReadScope)
       ) {
+        if (media.kind === "pdf") {
+          // Present the PDF loading sheet at 0 ms while fileMetadata / workspace lookup runs.
+          openPreview(scope, {
+            file: {
+              ...media.source,
+              resolveTarget: async (signal) => {
+                const result = await executeAtomQuery(
+                  appAtomRegistry,
+                  projectEnvironment.fileMetadata({
+                    environmentId: props.environmentId,
+                    input: { path: mediaPath },
+                  }),
+                  { signal, reportFailure: false, reportDefect: false },
+                ).catch(() => null);
+                if (signal.aborted) return null;
+                if (result?._tag === "Success" && result.value?.kind === "directory") {
+                  navigation.navigate("ThreadFile", {
+                    environmentId: String(props.environmentId),
+                    threadId: String(props.threadId),
+                    path: fileRoutePathSegments(mediaPath),
+                  });
+                  return null;
+                }
+                if (result?._tag === "Success" && result.value === null) {
+                  const presentation = resolveMarkdownLinkPresentation(href);
+                  if (presentation.kind === "file") {
+                    const target = await findFileLinkTarget(
+                      presentation.path,
+                      mediaPath,
+                      signal,
+                      reply,
+                    );
+                    if (signal.aborted) return null;
+                    const fullPath =
+                      props.workspaceRoot && !isAbsolutePath(target)
+                        ? resolveWorkspaceFilePath(props.workspaceRoot, target)
+                        : target;
+                    if (fullPath !== mediaPath) {
+                      const retargeted = retargetMarkdownMediaPreview(
+                        media,
+                        fullPath,
+                        props.workspaceRoot,
+                      );
+                      return retargeted.kind === "video" ? media.source : retargeted.source;
+                    }
+                  }
+                }
+                return media.source;
+              },
+            },
+          });
+          return;
+        }
         void executeAtomQuery(
           appAtomRegistry,
           projectEnvironment.fileMetadata({
@@ -4824,8 +4878,17 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
 
     if (presentation.href) {
       if (/^https?:\/\//i.test(presentation.href) && isPdfFile({ name: presentation.href })) {
+        const externalCacheKey = pdfExternalUrlCacheKey(presentation.href);
+        const externalName =
+          presentation.href.split(/[?#]/, 1)[0]?.split("/").at(-1)?.trim() || "Document.pdf";
         openPreview(markdownLinkScope, {
-          file: { kind: "pdf", uri: presentation.href, name: "Document.pdf", webLink: true },
+          file: {
+            kind: "pdf",
+            uri: presentation.href,
+            name: externalName,
+            webLink: true,
+            ...(externalCacheKey ? { cacheKey: externalCacheKey } : {}),
+          },
         });
         return;
       }

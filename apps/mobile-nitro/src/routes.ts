@@ -204,6 +204,8 @@ export type DetailRoutes = AddProjectRoutes & {
     readonly path: string;
     /** A 1-based line the source opens at, selected, as a markdown file link names it. */
     readonly line?: number;
+    /** Optional in-flight relative-path lookup registered before pushing at 0 ms. */
+    readonly lookupId?: string;
   };
   /** A file attached to one of the thread's messages. */
   ThreadAttachment: {
