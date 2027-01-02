@@ -5,7 +5,10 @@ import * as NodeOS from "node:os";
 import { assert, it } from "vite-plus/test";
 
 import { devAppPattern } from "./dev-app-cleanup.ts";
-import { makeDevelopmentEnvironmentScript } from "./electron-launcher.mjs";
+import {
+  makeDevelopmentEnvironmentScript,
+  resolveMacBundleInfoPlistStrings,
+} from "./electron-launcher.mjs";
 
 it
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Native pgrep is unavailable on Windows.
@@ -72,5 +75,13 @@ it("dev environment script carries the desktop user data override into link cold
   assert.include(
     script,
     `if [ -z "\${T3CODE_DESKTOP_USER_DATA_DIR:-}" ]; then export T3CODE_DESKTOP_USER_DATA_DIR='/tmp/side-by-side-profile'; fi`,
+  );
+});
+
+it("macOS bundle Info.plist strings declare Bluetooth usage description", () => {
+  const strings = resolveMacBundleInfoPlistStrings("Electron");
+  assert.equal(
+    strings.NSBluetoothAlwaysUsageDescription,
+    "T3 Code lets commands run by terminals and coding agents discover and communicate with nearby Bluetooth devices.",
   );
 });

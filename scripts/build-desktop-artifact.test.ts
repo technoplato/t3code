@@ -1012,9 +1012,29 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     );
     assert.match(entitlements, /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\/>/u);
     assert.match(entitlements, /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/u);
+    assert.match(entitlements, /<key>com\.apple\.security\.device\.bluetooth<\/key>\s*<true\/>/u);
     assert.notInclude(entitlements, "keychain-access-groups");
     assert.notInclude(entitlements, "com.apple.developer.web-browser.public-key-credential");
   });
+
+  it.effect("declares macOS Bluetooth usage description in packaged Info.plist extendInfo", () =>
+    Effect.gen(function* () {
+      const config = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.0.33",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const extendInfo = (config.mac as { extendInfo: Record<string, unknown> }).extendInfo;
+      assert.equal(
+        extendInfo.NSBluetoothAlwaysUsageDescription,
+        "T3 Code lets commands run by terminals and coding agents discover and communicate with nearby Bluetooth devices.",
+      );
+    }),
+  );
 
   it("grants in-app browser passkey entitlements only when the provisioning profile does", () => {
     const configuration = { appId: "com.t3tools.t3code", teamId: "ABC1234567" };

@@ -18,7 +18,7 @@ const APP_BUNDLE_ID = isDevelopment
   ? `com.t3tools.t3code.dev.${devBundleIdSuffix || "local"}`
   : "com.t3tools.t3code";
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["t3code-dev", "t3-thread"] : ["t3code", "t3-thread"];
-const LAUNCHER_VERSION = 23;
+const LAUNCHER_VERSION = 24;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,
   "assets",
@@ -260,7 +260,7 @@ function ensureMacIconIcns(runtimeDir) {
   }
 }
 
-function resolveMacBundleInfoPlistStrings(executableName) {
+export function resolveMacBundleInfoPlistStrings(executableName) {
   return {
     CFBundleDisplayName: APP_DISPLAY_NAME,
     CFBundleName: APP_DISPLAY_NAME,
@@ -270,6 +270,8 @@ function resolveMacBundleInfoPlistStrings(executableName) {
     NSScreenCaptureUsageDescription:
       "T3 Code captures the active window when you use the snapshot shortcut.",
     NSDocumentsFolderUsageDescription: "T3 Code reads project files you open in the desktop app.",
+    NSBluetoothAlwaysUsageDescription:
+      "T3 Code lets commands run by terminals and coding agents discover and communicate with nearby Bluetooth devices.",
   };
 }
 
