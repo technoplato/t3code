@@ -1,9 +1,4 @@
-import {
-  CheckpointRef,
-  MessageId,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts/baseSchemas";
+import { CheckpointRef, MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   PROVENANCE_SCHEMA_VERSION,
@@ -32,11 +27,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import {
-  mergeAndSortSpans,
-  normalizeRepoRelativePath,
-  spansMatchFileLine,
-} from "./diffSpans.ts";
+import { mergeAndSortSpans, normalizeRepoRelativePath, spansMatchFileLine } from "./diffSpans.ts";
 import {
   blameFileLine,
   diffRefsUnifiedZero,
@@ -84,7 +75,9 @@ const CheckpointRefRowPayloadSchema = Schema.Struct({
   ref: Schema.optional(Schema.String),
 });
 
-const decodeThreadPayload = Schema.decodeUnknownOption(Schema.fromJsonString(ThreadRowPayloadSchema));
+const decodeThreadPayload = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ThreadRowPayloadSchema),
+);
 const decodeMessagePayload = Schema.decodeUnknownOption(
   Schema.fromJsonString(MessageRowPayloadSchema),
 );
@@ -168,7 +161,10 @@ function mergeLookupEntries(
   sqliteEntries: ReadonlyArray<Provenance>,
   noteEntries: ReadonlyArray<Provenance>,
   limit: number,
-): { readonly entries: ReadonlyArray<Provenance>; readonly source: ProvenanceLookupResult["source"] } {
+): {
+  readonly entries: ReadonlyArray<Provenance>;
+  readonly source: ProvenanceLookupResult["source"];
+} {
   const hasSqlite = sqliteEntries.length > 0;
   const hasNotes = noteEntries.length > 0;
   if (!hasSqlite && !hasNotes) {
@@ -237,7 +233,9 @@ const make = Effect.gen(function* () {
   const vcsProcess = yield* VcsProcess.VcsProcess;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const environmentIdentity = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity);
+  const environmentIdentity = yield* Effect.serviceOption(
+    ServerEnvironment.ServerEnvironmentIdentity,
+  );
 
   const provideEnv = <A, E>(
     effect: Effect.Effect<A, E, VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path>,
@@ -310,12 +308,15 @@ const make = Effect.gen(function* () {
           captain,
         });
 
-        let parentId = payload?.lineage?.parentThreadId?.trim() || null;
+        let parentId: string | null = payload?.lineage?.parentThreadId?.trim() || null;
         if (parentId === null) {
-          const subagentRows = yield* sql<{ readonly thread_id: string }>`
+          const currentThreadId = cursor;
+          const subagentRows: ReadonlyArray<{ readonly thread_id: string }> = yield* sql<{
+            readonly thread_id: string;
+          }>`
             SELECT thread_id
             FROM orchestration_v2_projection_subagents
-            WHERE child_thread_id = ${cursor}
+            WHERE child_thread_id = ${currentThreadId}
             ORDER BY updated_at DESC
             LIMIT 1
           `.pipe(Effect.orElseSucceed(() => []));
@@ -499,8 +500,7 @@ const make = Effect.gen(function* () {
       .filter((value) => value.length > 0)
       .map((filePath) => ({ path: filePath, startLine: 0, endLine: 0 }));
 
-    const fileRanges =
-      diffSpans.length > 0 ? diffSpans : mergeAndSortSpans(fallbackSpans);
+    const fileRanges = diffSpans.length > 0 ? diffSpans : mergeAndSortSpans(fallbackSpans);
     if (fileRanges.length === 0) return null;
 
     const completedIso = DateTime.formatIso(input.completedAt);
@@ -562,7 +562,9 @@ const make = Effect.gen(function* () {
       };
     }
 
-    const commitInfo = yield* provideEnv(resolveCommitInfo({ cwd: input.cwd, ref: input.commitSha }));
+    const commitInfo = yield* provideEnv(
+      resolveCommitInfo({ cwd: input.cwd, ref: input.commitSha }),
+    );
     if (commitInfo === null) {
       return {
         bound: false,
@@ -592,7 +594,9 @@ const make = Effect.gen(function* () {
       const turnSpansForCommit = uncommittedTurns.flatMap((turn) =>
         commitPathSet.size === 0
           ? turn.fileRanges
-          : turn.fileRanges.filter((span) => commitPathSet.has(normalizeRepoRelativePath(span.path))),
+          : turn.fileRanges.filter((span) =>
+              commitPathSet.has(normalizeRepoRelativePath(span.path)),
+            ),
       );
       const fileRanges = mergeAndSortSpans(
         commitInfo.fileRanges.length > 0 ? commitInfo.fileRanges : turnSpansForCommit,

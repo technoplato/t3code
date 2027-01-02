@@ -69,11 +69,7 @@ function FileProvenanceSheetContent(props: Parameters<typeof FileProvenanceSheet
         const spanSummary = formatProvenanceSummarySpans(spans);
         const promptText = provenancePrimaryPrompt(entry);
         const lineageLabel = provenanceLineageLabel(entry);
-        const sectionTitle = [
-          sha ?? m(msg("Uncommitted turn")),
-          spanSummary,
-          entry.model,
-        ]
+        const sectionTitle = [sha ?? m(msg("Uncommitted turn")), spanSummary, entry.model]
           .filter(Boolean)
           .join(" · ");
         const rootTitle = entry.ancestorChain[0]?.title || m(msg("Originating thread"));

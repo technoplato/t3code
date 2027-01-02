@@ -490,7 +490,9 @@ export const layer: Layer.Layer<
                   },
                 ];
           }),
-        ].filter((target) => target.checkpoint.status === "ready" && target.checkpoint.files.length > 0);
+        ].filter(
+          (target) => target.checkpoint.status === "ready" && target.checkpoint.files.length > 0,
+        );
 
         yield* Effect.forEach(
           provenanceTargets,

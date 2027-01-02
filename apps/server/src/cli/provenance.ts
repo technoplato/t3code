@@ -97,10 +97,7 @@ function formatMomentTime(seconds: number): string {
  * Formats provenance results for narrow terminals (`<= 80` cols) while keeping URLs unbroken
  * on their own lines so terminals keep them 1-click clickable.
  */
-export function formatProvenanceNarrow(
-  result: ProvenanceLookupResult,
-  header: string,
-): string {
+export function formatProvenanceNarrow(result: ProvenanceLookupResult, header: string): string {
   const lines: string[] = [];
   const heading = header.length <= NARROW_WIDTH ? header : `${header.slice(0, NARROW_WIDTH - 1)}…`;
   lines.push(heading);
@@ -192,9 +189,7 @@ const makeProvenanceCliLayer = Effect.fn("cli.provenance.layer")(function* (opti
     .pipe(Effect.orElseSucceed(() => false));
 
   if (!options.readonly && !dbExists) {
-    yield* fileSystem
-      .makeDirectory(derivedPaths.stateDir, { recursive: true })
-      .pipe(Effect.ignore);
+    yield* fileSystem.makeDirectory(derivedPaths.stateDir, { recursive: true }).pipe(Effect.ignore);
   }
 
   const sqliteLayer =

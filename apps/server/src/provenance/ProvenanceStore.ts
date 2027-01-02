@@ -181,14 +181,13 @@ const make = Effect.gen(function* () {
     const limit = input.limit ?? 50;
     const normalizedPaths = Array.from(
       new Set(
-        (input.paths ?? [])
-          .map(normalizeRepoRelativePath)
-          .filter((value) => value.length > 0),
+        (input.paths ?? []).map(normalizeRepoRelativePath).filter((value) => value.length > 0),
       ),
     );
-    const rows = yield* (normalizedPaths.length > 0
-      ? input.threadId !== undefined
-        ? sql<PayloadRow>`
+    const rows = yield* (
+      normalizedPaths.length > 0
+        ? input.threadId !== undefined
+          ? sql<PayloadRow>`
             SELECT DISTINCT p.payload_json
             FROM provenance p
             LEFT JOIN attribution a ON a.provenance_id = p.id
@@ -199,7 +198,7 @@ const make = Effect.gen(function* () {
             ORDER BY p.recorded_at DESC
             LIMIT ${limit}
           `
-        : sql<PayloadRow>`
+          : sql<PayloadRow>`
             SELECT DISTINCT p.payload_json
             FROM provenance p
             INNER JOIN attribution a ON a.provenance_id = p.id
@@ -210,8 +209,8 @@ const make = Effect.gen(function* () {
             ORDER BY p.recorded_at DESC
             LIMIT ${limit}
           `
-      : input.threadId !== undefined
-        ? sql<PayloadRow>`
+        : input.threadId !== undefined
+          ? sql<PayloadRow>`
             SELECT payload_json
             FROM provenance
             WHERE repo_dir = ${input.repoDir}
@@ -221,7 +220,7 @@ const make = Effect.gen(function* () {
             ORDER BY recorded_at DESC
             LIMIT ${limit}
           `
-        : sql<PayloadRow>`
+          : sql<PayloadRow>`
             SELECT payload_json
             FROM provenance
             WHERE repo_dir = ${input.repoDir}
@@ -277,8 +276,9 @@ const make = Effect.gen(function* () {
     const normalizedPath = normalizeRepoRelativePath(input.path);
     if (normalizedPath.length === 0) return [];
     const limit = input.limit ?? 20;
-    const rows = yield* (input.line !== undefined
-      ? sql<PayloadRow>`
+    const rows = yield* (
+      input.line !== undefined
+        ? sql<PayloadRow>`
           SELECT DISTINCT p.payload_json, p.recorded_at
           FROM attribution a
           INNER JOIN provenance p ON p.id = a.provenance_id
@@ -288,7 +288,7 @@ const make = Effect.gen(function* () {
           ORDER BY p.recorded_at DESC
           LIMIT ${limit}
         `
-      : sql<PayloadRow>`
+        : sql<PayloadRow>`
           SELECT DISTINCT p.payload_json, p.recorded_at
           FROM attribution a
           INNER JOIN provenance p ON p.id = a.provenance_id

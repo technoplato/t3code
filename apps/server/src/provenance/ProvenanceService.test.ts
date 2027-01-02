@@ -7,10 +7,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import {
-  PROVENANCE_GIT_NOTES_REF,
-  PROVENANCE_SCHEMA_VERSION,
-} from "@t3tools/contracts/provenance";
+import { PROVENANCE_GIT_NOTES_REF, PROVENANCE_SCHEMA_VERSION } from "@t3tools/contracts/provenance";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -196,9 +193,14 @@ describe("ProvenanceService", () => {
         );
         yield* git(repoDir, ["add", "app.ts"]);
         const treeSha = (yield* git(repoDir, ["write-tree"])).stdout.trim();
-        const snapshotSha = (
-          yield* git(repoDir, ["commit-tree", treeSha, "-p", headSha, "-m", "checkpoint"])
-        ).stdout.trim();
+        const snapshotSha = (yield* git(repoDir, [
+          "commit-tree",
+          treeSha,
+          "-p",
+          headSha,
+          "-m",
+          "checkpoint",
+        ])).stdout.trim();
         yield* git(repoDir, ["update-ref", turnRef, snapshotSha]);
 
         const recorded = yield* service.recordTurn({
@@ -226,8 +228,13 @@ describe("ProvenanceService", () => {
           recorded!.ancestorChain.map((node) => `${node.role}:${node.title}`),
           ["captain:chief", "captain:captain t3", "worker:Implement #5090"],
         );
-        assert.strictEqual(recorded!.promptText, "Track end-to-end provenance across all providers.");
-        assert.deepStrictEqual(recorded!.fileRanges, [{ path: "app.ts", startLine: 2, endLine: 3 }]);
+        assert.strictEqual(
+          recorded!.promptText,
+          "Track end-to-end provenance across all providers.",
+        );
+        assert.deepStrictEqual(recorded!.fileRanges, [
+          { path: "app.ts", startLine: 2, endLine: 3 },
+        ]);
         assert.strictEqual(recorded!.tandemMoments.length, 1);
         assert.include(recorded!.tandemMoments[0]!.url, "d92e9aac-701b-430f-9545-051d0a7d10aa");
 
@@ -259,9 +266,12 @@ describe("ProvenanceService", () => {
           noteEntries[0]!.promptText,
           "Track end-to-end provenance across all providers.",
         );
-        const rewriteRefs = (
-          yield* git(repoDir, ["config", "--local", "--get-all", "notes.rewriteRef"])
-        ).stdout;
+        const rewriteRefs = (yield* git(repoDir, [
+          "config",
+          "--local",
+          "--get-all",
+          "notes.rewriteRef",
+        ])).stdout;
         assert.include(rewriteRefs, PROVENANCE_GIT_NOTES_REF);
         const localConfig = (yield* git(repoDir, ["config", "--local", "--list"])).stdout;
         assert.notInclude(localConfig, "remote.");
@@ -322,7 +332,9 @@ describe("ProvenanceService", () => {
       assert.strictEqual(noteEntries[0]!.threadLink, "t3-thread://redacted");
       assert.isNull(noteEntries[0]!.promptText);
       assert.deepStrictEqual(noteEntries[0]!.tandemMoments, []);
-      assert.deepStrictEqual(noteEntries[0]!.fileRanges, [{ path: "app.ts", startLine: 1, endLine: 1 }]);
+      assert.deepStrictEqual(noteEntries[0]!.fileRanges, [
+        { path: "app.ts", startLine: 1, endLine: 1 },
+      ]);
 
       // Off mode: writes zero Git Notes while keeping SQLite record locally.
       yield* git(repoDir, ["config", "--local", "t3.provenance.notes", "off"]);

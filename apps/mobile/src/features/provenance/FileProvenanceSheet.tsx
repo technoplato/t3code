@@ -52,11 +52,7 @@ export function FileProvenanceSheet(props: {
           const spanSummary = formatProvenanceSummarySpans(spans);
           const promptText = provenancePrimaryPrompt(entry);
           const lineageLabel = provenanceLineageLabel(entry);
-          const sectionTitle = [
-            sha ?? gt`Uncommitted turn`,
-            spanSummary,
-            entry.model,
-          ]
+          const sectionTitle = [sha ?? gt`Uncommitted turn`, spanSummary, entry.model]
             .filter(Boolean)
             .join(" · ");
           const rootTitle = entry.ancestorChain[0]?.title || gt`Originating thread`;
@@ -99,7 +95,7 @@ export function FileProvenanceSheet(props: {
                   description={moment.excerpt || undefined}
                   detail={formatProvenanceTimestamp(moment.timestampSec)}
                   onPress={() => {
-                    void tryOpenExternalUrl(moment.url, "file-provenance");
+                    void tryOpenExternalUrl(moment.url, "external-link");
                   }}
                 />
               ))}

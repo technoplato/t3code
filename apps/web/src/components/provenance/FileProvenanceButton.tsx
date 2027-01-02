@@ -12,7 +12,13 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { Provenance } from "@t3tools/contracts/provenance";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { part, plural, T, useGT } from "gt-react";
-import { AudioLinesIcon, ExternalLinkIcon, GitCommitHorizontalIcon, HistoryIcon, MessagesSquareIcon } from "lucide-react";
+import {
+  AudioLinesIcon,
+  ExternalLinkIcon,
+  GitCommitHorizontalIcon,
+  HistoryIcon,
+  MessagesSquareIcon,
+} from "lucide-react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
 import { Button } from "~/components/ui/button";
@@ -140,10 +146,7 @@ function ProvenanceEntryCard(props: {
           className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs font-medium text-primary hover:underline"
         >
           <MessagesSquareIcon className="size-3 shrink-0" />
-          <span
-            dir={textDirection(props.entry.ancestorChain[0]?.title ?? "")}
-            className="truncate"
-          >
+          <span dir={textDirection(props.entry.ancestorChain[0]?.title ?? "")} className="truncate">
             {props.entry.ancestorChain[0]?.title || gt`Originating thread`}
           </span>
         </Link>

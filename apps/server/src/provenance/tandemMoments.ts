@@ -39,7 +39,9 @@ const TranscriptLineSchema = Schema.Struct({
 });
 
 const decodeMeta = Schema.decodeUnknownOption(Schema.fromJsonString(RecordingMetaSchema));
-const decodeTranscriptLine = Schema.decodeUnknownOption(Schema.fromJsonString(TranscriptLineSchema));
+const decodeTranscriptLine = Schema.decodeUnknownOption(
+  Schema.fromJsonString(TranscriptLineSchema),
+);
 
 export interface TandemMomentLookupInput {
   readonly windowStartMs: number;
@@ -117,8 +119,7 @@ function parseMatchingSegments(
       typeof line.start === "number" && Number.isFinite(line.start) && line.start >= 0
         ? line.start
         : 0;
-    const atMs =
-      parseTimestampMs(line.atMs, line.at) ?? Math.round(recStartMs + startSec * 1000);
+    const atMs = parseTimestampMs(line.atMs, line.at) ?? Math.round(recStartMs + startSec * 1000);
     if (atMs < startMs || atMs > endMs) continue;
     const sectionId = line.id?.trim() || undefined;
     const speaker = line.speakerLabel?.trim() || line.speaker?.trim() || undefined;
@@ -195,103 +196,103 @@ const resolveCandidateRecordingsDirs = Effect.fnUntraced(function* (override?: s
  * Read-only lookup of active Tandem recordings spanning `[windowStartMs - lookback, windowEndMs + grace]`.
  * Gracefully returns `[]` when Tandem is not installed or no recording overlaps the window.
  */
-export const findTandemMoments = Effect.fn("Provenance.findTandemMoments")(
-  function* (input: TandemMomentLookupInput): Effect.fn.Return<ReadonlyArray<Moment>, never, FileSystem.FileSystem | Path.Path> {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
+export const findTandemMoments = Effect.fn("Provenance.findTandemMoments")(function* (
+  input: TandemMomentLookupInput,
+): Effect.fn.Return<ReadonlyArray<Moment>, never, FileSystem.FileSystem | Path.Path> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
 
-    const lookbackMs = input.lookbackMs ?? DEFAULT_LOOKBACK_MS;
-    const afterGraceMs = input.afterGraceMs ?? DEFAULT_AFTER_GRACE_MS;
-    const startMs = Math.min(input.windowStartMs, input.windowEndMs) - lookbackMs;
-    const endMs = Math.max(input.windowStartMs, input.windowEndMs) + afterGraceMs;
-    const dayMarginMs = 36 * 60 * 60 * 1000;
+  const lookbackMs = input.lookbackMs ?? DEFAULT_LOOKBACK_MS;
+  const afterGraceMs = input.afterGraceMs ?? DEFAULT_AFTER_GRACE_MS;
+  const startMs = Math.min(input.windowStartMs, input.windowEndMs) - lookbackMs;
+  const endMs = Math.max(input.windowStartMs, input.windowEndMs) + afterGraceMs;
+  const dayMarginMs = 36 * 60 * 60 * 1000;
 
-    const candidateDirs = yield* resolveCandidateRecordingsDirs(input.recordingsDir);
-    let recordingsDir: string | null = null;
-    for (const candidate of candidateDirs) {
-      const exists = yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false));
-      if (exists) {
-        recordingsDir = candidate;
-        break;
-      }
+  const candidateDirs = yield* resolveCandidateRecordingsDirs(input.recordingsDir);
+  let recordingsDir: string | null = null;
+  for (const candidate of candidateDirs) {
+    const exists = yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false));
+    if (exists) {
+      recordingsDir = candidate;
+      break;
     }
-    if (recordingsDir === null) return [];
+  }
+  if (recordingsDir === null) return [];
 
-    const folderNames = yield* fileSystem
-      .readDirectory(recordingsDir)
-      .pipe(Effect.orElseSucceed(() => [] as string[]));
-    if (folderNames.length === 0) return [];
+  const folderNames = yield* fileSystem
+    .readDirectory(recordingsDir)
+    .pipe(Effect.orElseSucceed(() => [] as string[]));
+  if (folderNames.length === 0) return [];
 
-    // Narrow to folders whose embedded calendar date could plausibly overlap the window,
-    // or fall back to the newest folders when custom fixture names omit dates.
-    const datedMatches = folderNames.filter((name) => {
-      const dateMs = folderDatePrefixMs(name);
-      if (dateMs === null) return true;
-      return dateMs >= startMs - dayMarginMs && dateMs <= endMs + dayMarginMs;
-    });
-    const candidates = datedMatches
-      .toSorted((left, right) => right.localeCompare(left))
-      .slice(0, MAX_CANDIDATE_FOLDERS);
+  // Narrow to folders whose embedded calendar date could plausibly overlap the window,
+  // or fall back to the newest folders when custom fixture names omit dates.
+  const datedMatches = folderNames.filter((name) => {
+    const dateMs = folderDatePrefixMs(name);
+    if (dateMs === null) return true;
+    return dateMs >= startMs - dayMarginMs && dateMs <= endMs + dayMarginMs;
+  });
+  const candidates = datedMatches
+    .toSorted((left, right) => right.localeCompare(left))
+    .slice(0, MAX_CANDIDATE_FOLDERS);
 
-    const moments: Moment[] = [];
-    for (const folder of candidates) {
-      if (moments.length >= MAX_TOTAL_MOMENTS) break;
-      const folderPath = path.join(recordingsDir, folder);
-      const metaRaw = yield* fileSystem
-        .readFileString(path.join(folderPath, "meta.json"))
-        .pipe(Effect.orElseSucceed(() => null));
-      if (metaRaw === null) continue;
-      const decodedMeta = decodeMeta(metaRaw);
-      if (decodedMeta._tag === "None") continue;
-      const meta = decodedMeta.value;
-      const recordingId = meta.id.trim();
-      if (recordingId.length === 0) continue;
+  const moments: Moment[] = [];
+  for (const folder of candidates) {
+    if (moments.length >= MAX_TOTAL_MOMENTS) break;
+    const folderPath = path.join(recordingsDir, folder);
+    const metaRaw = yield* fileSystem
+      .readFileString(path.join(folderPath, "meta.json"))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (metaRaw === null) continue;
+    const decodedMeta = decodeMeta(metaRaw);
+    if (decodedMeta._tag === "None") continue;
+    const meta = decodedMeta.value;
+    const recordingId = meta.id.trim();
+    if (recordingId.length === 0) continue;
 
-      const recStartMs = parseTimestampMs(meta.startedAtMs, meta.startedAt);
-      if (recStartMs === null) continue;
-      const durationMs =
-        typeof meta.durationSeconds === "number" && Number.isFinite(meta.durationSeconds)
-          ? meta.durationSeconds * 1000
-          : 0;
-      const recEndMs = Math.max(
+    const recStartMs = parseTimestampMs(meta.startedAtMs, meta.startedAt);
+    if (recStartMs === null) continue;
+    const durationMs =
+      typeof meta.durationSeconds === "number" && Number.isFinite(meta.durationSeconds)
+        ? meta.durationSeconds * 1000
+        : 0;
+    const recEndMs = Math.max(
+      recStartMs + durationMs,
+      parseTimestampMs(meta.closedAtMs, meta.closedAt) ??
+        parseTimestampMs(meta.updatedAtMs, meta.updatedAt) ??
         recStartMs + durationMs,
-        parseTimestampMs(meta.closedAtMs, meta.closedAt) ??
-          parseTimestampMs(meta.updatedAtMs, meta.updatedAt) ??
-          recStartMs + durationMs,
-      );
+    );
 
-      if (recEndMs < startMs || recStartMs > endMs) continue;
+    if (recEndMs < startMs || recStartMs > endMs) continue;
 
-      const title = meta.title?.trim() || undefined;
-      const transcriptRaw = yield* fileSystem
-        .readFileString(path.join(folderPath, "transcript.jsonl"))
-        .pipe(Effect.orElseSucceed(() => null));
-      const matchedSegments =
-        transcriptRaw === null
-          ? []
-          : parseMatchingSegments(transcriptRaw, recStartMs, startMs, endMs);
+    const title = meta.title?.trim() || undefined;
+    const transcriptRaw = yield* fileSystem
+      .readFileString(path.join(folderPath, "transcript.jsonl"))
+      .pipe(Effect.orElseSucceed(() => null));
+    const matchedSegments =
+      transcriptRaw === null
+        ? []
+        : parseMatchingSegments(transcriptRaw, recStartMs, startMs, endMs);
 
-      const recordingMoments = clusterSegmentsToMoments(recordingId, title, matchedSegments);
-      if (recordingMoments.length > 0) {
-        for (const moment of recordingMoments) {
-          if (moments.length >= MAX_TOTAL_MOMENTS) break;
-          moments.push(moment);
-        }
-      } else {
-        const offsetSec = Math.max(
-          0,
-          Math.round(((Math.max(input.windowStartMs, recStartMs) - recStartMs) / 1000) * 100) / 100,
-        );
-        moments.push({
-          recordingId,
-          ...(title ? { title } : {}),
-          timestampSec: offsetSec,
-          url: buildTandemRecordingUrl(recordingId, offsetSec),
-          excerpt: title ?? `Active Tandem recording ${recordingId.slice(0, 8)}`,
-        });
+    const recordingMoments = clusterSegmentsToMoments(recordingId, title, matchedSegments);
+    if (recordingMoments.length > 0) {
+      for (const moment of recordingMoments) {
+        if (moments.length >= MAX_TOTAL_MOMENTS) break;
+        moments.push(moment);
       }
+    } else {
+      const offsetSec = Math.max(
+        0,
+        Math.round(((Math.max(input.windowStartMs, recStartMs) - recStartMs) / 1000) * 100) / 100,
+      );
+      moments.push({
+        recordingId,
+        ...(title ? { title } : {}),
+        timestampSec: offsetSec,
+        url: buildTandemRecordingUrl(recordingId, offsetSec),
+        excerpt: title ?? `Active Tandem recording ${recordingId.slice(0, 8)}`,
+      });
     }
+  }
 
-    return moments;
-  },
-);
+  return moments;
+});

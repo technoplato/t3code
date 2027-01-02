@@ -1,11 +1,12 @@
 import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type * as Atom from "effect/reactivity/Atom";
 
-import {
-  createEnvironmentRpcQueryAtomFamily,
-  type EnvironmentAtomRuntime,
-} from "./runtime.ts";
+import type * as EnvironmentRegistry from "../connection/registry.ts";
+import { createEnvironmentRpcQueryAtomFamily } from "./runtime.ts";
 
-export function createProvenanceEnvironmentAtoms(runtime: EnvironmentAtomRuntime) {
+export function createProvenanceEnvironmentAtoms<R, ER>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
+) {
   const lookup = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:provenance:lookup",
     tag: WS_METHODS.provenanceLookup,

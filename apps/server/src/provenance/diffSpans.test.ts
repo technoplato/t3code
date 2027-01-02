@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  mergeAndSortSpans,
-  parseUnifiedZeroDiffSpans,
-  spansMatchFileLine,
-} from "./diffSpans.ts";
+import { mergeAndSortSpans, parseUnifiedZeroDiffSpans, spansMatchFileLine } from "./diffSpans.ts";
 
 describe("diffSpans", () => {
   it("extracts exact line spans from git diff --unified=0 including multi-hunk, single-line, deletion, and binary", () => {
@@ -66,8 +62,8 @@ describe("diffSpans", () => {
     expect(spansMatchFileLine(merged, "src/app.ts", 7)).toBe(true);
     expect(spansMatchFileLine(merged, "src/app.ts", 26)).toBe(true);
     expect(spansMatchFileLine(merged, "src/app.ts", 15)).toBe(false);
-    expect(spansMatchFileLine([{ path: "src/bin.dat", startLine: 0, endLine: 0 }], "src/bin.dat", 99)).toBe(
-      true,
-    );
+    expect(
+      spansMatchFileLine([{ path: "src/bin.dat", startLine: 0, endLine: 0 }], "src/bin.dat", 99),
+    ).toBe(true);
   });
 });

@@ -107,7 +107,10 @@ describe("CLI provenance & blame", () => {
 
     const output = formatProvenanceNarrow(sample, "Provenance for src/app.ts:12");
     assert.include(output, "t3-thread://v2/env-1/captain-1");
-    assert.include(output, "https://og.pisspoursoftware.xyz/recording/d92e9aac-701b-430f-9545-051d0a7d10aa");
+    assert.include(
+      output,
+      "https://og.pisspoursoftware.xyz/recording/d92e9aac-701b-430f-9545-051d0a7d10aa",
+    );
     // Every non-URL prose line respects the 80-column budget.
     for (const line of output.split("\n")) {
       if (line.trim().startsWith("https://") || line.trim().startsWith("t3-thread://")) continue;
@@ -115,64 +118,66 @@ describe("CLI provenance & blame", () => {
     }
   });
 
-  it.live("runs `t3 provenance bind-commit`, `t3 provenance <commit> --json`, and `t3 blame <file:line>` end-to-end", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const vcs = yield* VcsProcess.VcsProcess;
+  it.live(
+    "runs `t3 provenance bind-commit`, `t3 provenance <commit> --json`, and `t3 blame <file:line>` end-to-end",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const vcs = yield* VcsProcess.VcsProcess;
 
-      const repoDir = yield* fs.realPath(
-        yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-prov-repo-" }),
-      );
-      const baseDir = yield* fs.realPath(
-        yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-prov-base-" }),
-      );
+        const repoDir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-prov-repo-" }),
+        );
+        const baseDir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-prov-base-" }),
+        );
 
-      const runGit = (args: ReadonlyArray<string>) =>
-        vcs.run({ operation: "cli.provenance.test.git", command: "git", args, cwd: repoDir });
+        const runGit = (args: ReadonlyArray<string>) =>
+          vcs.run({ operation: "cli.provenance.test.git", command: "git", args, cwd: repoDir });
 
-      yield* runGit(["init", "-b", "main"]);
-      yield* runGit(["config", "user.email", "test@example.com"]);
-      yield* runGit(["config", "user.name", "Test User"]);
-      yield* fs.writeFileString(path.join(repoDir, "hello.ts"), "export const v = 1;\n");
-      yield* runGit(["add", "hello.ts"]);
-      yield* runGit(["commit", "-m", "feat: add hello"]);
-      const sha = (yield* runGit(["rev-parse", "HEAD"])).stdout.trim();
+        yield* runGit(["init", "-b", "main"]);
+        yield* runGit(["config", "user.email", "test@example.com"]);
+        yield* runGit(["config", "user.name", "Test User"]);
+        yield* fs.writeFileString(path.join(repoDir, "hello.ts"), "export const v = 1;\n");
+        yield* runGit(["add", "hello.ts"]);
+        yield* runGit(["commit", "-m", "feat: add hello"]);
+        const sha = (yield* runGit(["rev-parse", "HEAD"])).stdout.trim();
 
-      yield* runCliWith(
-        [
-          "provenance",
-          "bind-commit",
-          "HEAD",
-          "--cwd",
-          repoDir,
-          "--base-dir",
-          baseDir,
-          "--thread-id",
-          "thread-cli-test",
-          "--json",
-        ],
-        { version: "0.0.0" },
-      );
+        yield* runCliWith(
+          [
+            "provenance",
+            "bind-commit",
+            "HEAD",
+            "--cwd",
+            repoDir,
+            "--base-dir",
+            baseDir,
+            "--thread-id",
+            "thread-cli-test",
+            "--json",
+          ],
+          { version: "0.0.0" },
+        );
 
-      yield* runCliWith(
-        ["blame", "hello.ts:1", "--cwd", repoDir, "--base-dir", baseDir, "--json"],
-        { version: "0.0.0" },
-      );
+        yield* runCliWith(
+          ["blame", "hello.ts:1", "--cwd", repoDir, "--base-dir", baseDir, "--json"],
+          { version: "0.0.0" },
+        );
 
-      const lines = (yield* TestConsole.logLines).map(String);
-      assert.isAtLeast(lines.length, 2);
-      const bindPayload = JSON.parse(lines[0]!) as { bound: boolean; commitSha: string };
-      assert.isTrue(bindPayload.bound);
-      assert.strictEqual(bindPayload.commitSha, sha);
+        const lines = (yield* TestConsole.logLines).map(String);
+        assert.isAtLeast(lines.length, 2);
+        const bindPayload = JSON.parse(lines[0]!) as { bound: boolean; commitSha: string };
+        assert.isTrue(bindPayload.bound);
+        assert.strictEqual(bindPayload.commitSha, sha);
 
-      const blamePayload = JSON.parse(lines[1]!) as ProvenanceLookupResult;
-      assert.strictEqual(blamePayload.schemaVersion, PROVENANCE_SCHEMA_VERSION);
-      assert.strictEqual(blamePayload.entries.length, 1);
-      assert.strictEqual(blamePayload.entries[0]!.commitSha, sha);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(Layer.merge(CliTestLayer, Layer.fresh(TestConsole.layer))),
-    ),
+        const blamePayload = JSON.parse(lines[1]!) as ProvenanceLookupResult;
+        assert.strictEqual(blamePayload.schemaVersion, PROVENANCE_SCHEMA_VERSION);
+        assert.strictEqual(blamePayload.entries.length, 1);
+        assert.strictEqual(blamePayload.entries[0]!.commitSha, sha);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.merge(CliTestLayer, Layer.fresh(TestConsole.layer))),
+      ),
   );
 });

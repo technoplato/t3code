@@ -5591,17 +5591,17 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(
-                Option.match(goldStandard, {
-                  onNone: () => Layer.empty,
-                  onSome: (service) =>
-                    Layer.succeed(GoldStandardService.GoldStandardService, service),
-                }),
-              ),
-              Layer.provide(
-                Option.match(provenance, {
-                  onNone: () => Layer.empty,
-                  onSome: (service) => Layer.succeed(ProvenanceService.ProvenanceService, service),
-                }),
+                Layer.merge(
+                  Option.match(goldStandard, {
+                    onNone: () => Layer.empty,
+                    onSome: (service) =>
+                      Layer.succeed(GoldStandardService.GoldStandardService, service),
+                  }),
+                  Option.match(provenance, {
+                    onNone: () => Layer.empty,
+                    onSome: (service) => Layer.succeed(ProvenanceService.ProvenanceService, service),
+                  }),
+                ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),

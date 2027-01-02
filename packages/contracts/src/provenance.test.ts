@@ -13,6 +13,14 @@ import {
   ProvenanceLookupResult,
 } from "./provenance.ts";
 
+const encodeProvenanceJson = Schema.encodeSync(ProvenanceJson);
+const decodeProvenanceJson = Schema.decodeSync(ProvenanceJson);
+const decodeProvenanceExit = Schema.decodeUnknownExit(Provenance);
+const encodeNoteJson = Schema.encodeSync(NoteJson);
+const decodeNoteJson = Schema.decodeSync(NoteJson);
+const decodeLookupInput = Schema.decodeSync(ProvenanceLookupInput);
+const decodeLookupResult = Schema.decodeSync(ProvenanceLookupResult);
+
 const sampleTurn: Provenance = {
   id: "turn:run-1:repo-hash",
   schemaVersion: PROVENANCE_SCHEMA_VERSION,
@@ -55,7 +63,9 @@ const sampleTurn: Provenance = {
       createdAt: "2027-01-02T01:15:05.462Z",
     },
   ],
-  fileRanges: [{ path: "apps/server/src/provenance/ProvenanceService.ts", startLine: 1, endLine: 42 }],
+  fileRanges: [
+    { path: "apps/server/src/provenance/ProvenanceService.ts", startLine: 1, endLine: 42 },
+  ],
   tandemMoments: [
     {
       recordingId: "d92e9aac-701b-430f-9545-051d0a7d10aa",
@@ -81,20 +91,19 @@ const sampleCommit: Provenance = {
 
 describe("Provenance versioned ADT contracts", () => {
   it("round-trips turn and commit ADT variants through JSON schema", () => {
-    const encodedTurn = Schema.encodeSync(ProvenanceJson)(sampleTurn);
-    const decodedTurn = Schema.decodeUnknownSync(ProvenanceJson)(encodedTurn);
+    const encodedTurn = encodeProvenanceJson(sampleTurn);
+    const decodedTurn = decodeProvenanceJson(encodedTurn);
     expect(decodedTurn).toEqual(sampleTurn);
 
-    const encodedCommit = Schema.encodeSync(ProvenanceJson)(sampleCommit);
-    const decodedCommit = Schema.decodeUnknownSync(ProvenanceJson)(encodedCommit);
+    const encodedCommit = encodeProvenanceJson(sampleCommit);
+    const decodedCommit = decodeProvenanceJson(encodedCommit);
     expect(decodedCommit).toEqual(sampleCommit);
   });
 
   it("rejects mismatched schemaVersion and invalid commit variant without commitSha", () => {
-    const decode = Schema.decodeUnknownExit(Provenance);
-    expect(Exit.isFailure(decode({ ...sampleTurn, schemaVersion: 2 }))).toBe(true);
-    expect(Exit.isFailure(decode({ ...sampleCommit, commitSha: null }))).toBe(true);
-    expect(Exit.isFailure(decode({ ...sampleTurn, kind: "unknown" }))).toBe(true);
+    expect(Exit.isFailure(decodeProvenanceExit({ ...sampleTurn, schemaVersion: 2 }))).toBe(true);
+    expect(Exit.isFailure(decodeProvenanceExit({ ...sampleCommit, commitSha: null }))).toBe(true);
+    expect(Exit.isFailure(decodeProvenanceExit({ ...sampleTurn, kind: "unknown" }))).toBe(true);
   });
 
   it("round-trips Git Notes payload and lookup RPC payloads", () => {
@@ -105,10 +114,10 @@ describe("Provenance versioned ADT contracts", () => {
       recordedAt: sampleCommit.recordedAt,
       entries: [sampleCommit],
     };
-    const encoded = Schema.encodeSync(NoteJson)(note);
-    expect(Schema.decodeUnknownSync(NoteJson)(encoded)).toEqual(note);
+    const encoded = encodeNoteJson(note);
+    expect(decodeNoteJson(encoded)).toEqual(note);
 
-    const lookupInput = Schema.decodeUnknownSync(ProvenanceLookupInput)({
+    const lookupInput = decodeLookupInput({
       cwd: "/repo",
       relativePath: "src/index.ts",
       line: 12,
@@ -116,7 +125,7 @@ describe("Provenance versioned ADT contracts", () => {
     });
     expect(lookupInput.line).toBe(12);
 
-    const lookupResult = Schema.decodeUnknownSync(ProvenanceLookupResult)({
+    const lookupResult = decodeLookupResult({
       schemaVersion: PROVENANCE_SCHEMA_VERSION,
       entries: [sampleCommit, sampleTurn],
       source: "merged",

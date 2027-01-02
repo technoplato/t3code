@@ -72,7 +72,11 @@ export interface RepoContext {
 
 export const resolveRepoContext = Effect.fn("Provenance.resolveRepoContext")(function* (
   cwd: string,
-): Effect.fn.Return<RepoContext | null, ProvenanceError, VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path> {
+): Effect.fn.Return<
+  RepoContext | null,
+  ProvenanceError,
+  VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path
+> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const result = yield* runGit({
@@ -264,7 +268,11 @@ export const writeCommitNote = Effect.fn("Provenance.writeCommitNote")(function*
   readonly cwd: string;
   readonly commitSha: string;
   readonly entries: ReadonlyArray<Provenance>;
-}): Effect.fn.Return<{ readonly written: boolean; readonly mode: NotesPrivacyMode }, ProvenanceError, VcsProcess.VcsProcess> {
+}): Effect.fn.Return<
+  { readonly written: boolean; readonly mode: NotesPrivacyMode },
+  ProvenanceError,
+  VcsProcess.VcsProcess
+> {
   const mode = yield* readNotesPrivacyMode(input.cwd);
   if (mode === "off") {
     return { written: false, mode };
@@ -347,8 +355,7 @@ export const resolveCommitInfo = Effect.fn("Provenance.resolveCommitInfo")(funct
       commitSha,
     ],
   });
-  const fileRanges =
-    diffResult.exitCode === 0 ? parseUnifiedZeroDiffSpans(diffResult.stdout) : [];
+  const fileRanges = diffResult.exitCode === 0 ? parseUnifiedZeroDiffSpans(diffResult.stdout) : [];
 
   return { commitSha, subject, fileRanges };
 });
@@ -432,7 +439,11 @@ export interface PostCommitHookResult {
 
 const resolvePostCommitHookPath = Effect.fn("Provenance.resolvePostCommitHookPath")(function* (
   cwd: string,
-): Effect.fn.Return<string, ProvenanceError, VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path> {
+): Effect.fn.Return<
+  string,
+  ProvenanceError,
+  VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path
+> {
   const path = yield* Path.Path;
   const hooksPathResult = yield* runGit({
     operation: "Provenance.resolveHooksPath",
@@ -446,7 +457,10 @@ const resolvePostCommitHookPath = Effect.fn("Provenance.resolvePostCommitHookPat
     });
   }
   const hooksDir = hooksPathResult.stdout.trim();
-  return path.join(path.isAbsolute(hooksDir) ? hooksDir : path.resolve(cwd, hooksDir), "post-commit");
+  return path.join(
+    path.isAbsolute(hooksDir) ? hooksDir : path.resolve(cwd, hooksDir),
+    "post-commit",
+  );
 });
 
 function stripHookBlock(contents: string): string {
@@ -487,18 +501,16 @@ export const installPostCommitHook = Effect.fn("Provenance.installPostCommitHook
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const hookPath = yield* resolvePostCommitHookPath(cwd);
-  yield* fileSystem
-    .makeDirectory(path.dirname(hookPath), { recursive: true })
-    .pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProvenanceError({
-            operation: "installPostCommitHook",
-            detail: "Failed to create hooks directory.",
-            cause,
-          }),
-      ),
-    );
+  yield* fileSystem.makeDirectory(path.dirname(hookPath), { recursive: true }).pipe(
+    Effect.mapError(
+      (cause) =>
+        new ProvenanceError({
+          operation: "installPostCommitHook",
+          detail: "Failed to create hooks directory.",
+          cause,
+        }),
+    ),
+  );
   const existing = yield* fileSystem
     .readFileString(hookPath)
     .pipe(Effect.orElseSucceed(() => null));
@@ -509,19 +521,17 @@ export const installPostCommitHook = Effect.fn("Provenance.installPostCommitHook
     existing === null || existing.trim().length === 0
       ? `#!/bin/sh\n${POST_COMMIT_HOOK_BLOCK}\n`
       : `${existing.trimEnd()}\n\n${POST_COMMIT_HOOK_BLOCK}\n`;
-  yield* fileSystem
-    .writeFileString(hookPath, nextContent)
-    .pipe(
-      Effect.andThen(fileSystem.chmod(hookPath, 0o755)),
-      Effect.mapError(
-        (cause) =>
-          new ProvenanceError({
-            operation: "installPostCommitHook",
-            detail: "Failed to write post-commit hook.",
-            cause,
-          }),
-      ),
-    );
+  yield* fileSystem.writeFileString(hookPath, nextContent).pipe(
+    Effect.andThen(fileSystem.chmod(hookPath, 0o755)),
+    Effect.mapError(
+      (cause) =>
+        new ProvenanceError({
+          operation: "installPostCommitHook",
+          detail: "Failed to write post-commit hook.",
+          cause,
+        }),
+    ),
+  );
   return { hookPath, installed: true, action: "installed" };
 });
 
@@ -542,31 +552,27 @@ export const uninstallPostCommitHook = Effect.fn("Provenance.uninstallPostCommit
   }
   const cleaned = stripHookBlock(existing).trim();
   if (cleaned.length === 0 || cleaned === "#!/bin/sh") {
-    yield* fileSystem
-      .remove(hookPath)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProvenanceError({
-              operation: "uninstallPostCommitHook",
-              detail: "Failed to remove post-commit hook.",
-              cause,
-            }),
-        ),
-      );
+    yield* fileSystem.remove(hookPath).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProvenanceError({
+            operation: "uninstallPostCommitHook",
+            detail: "Failed to remove post-commit hook.",
+            cause,
+          }),
+      ),
+    );
   } else {
-    yield* fileSystem
-      .writeFileString(hookPath, `${cleaned}\n`)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProvenanceError({
-              operation: "uninstallPostCommitHook",
-              detail: "Failed to update post-commit hook.",
-              cause,
-            }),
-        ),
-      );
+    yield* fileSystem.writeFileString(hookPath, `${cleaned}\n`).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProvenanceError({
+            operation: "uninstallPostCommitHook",
+            detail: "Failed to update post-commit hook.",
+            cause,
+          }),
+      ),
+    );
   }
   return { hookPath, installed: false, action: "uninstalled" };
 });
