@@ -1159,10 +1159,10 @@ export const layer = Layer.effect(
     // The run already started the thread, so a failed write only costs the binding.
     // A thread deleted before the binding landed already ran its task cleanup, so apply that
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
-    // An edit during the launch can flip `hidden`: a thread of the other visibility stays unbound,
-    // and the next run starts one that matches.
     const bindThread = Effect.fn("ScheduledTaskService.bindThread")(
       function* (task: ScheduledTask, threadId: ThreadId) {
+        // An edit during the launch can flip `hidden`. That thread stays unbound, and the next
+        // run starts one that matches.
         yield* sql`
           UPDATE scheduled_tasks SET thread_id = ${threadId}
           WHERE task_id = ${task.id} AND created_at = ${task.createdAt}
@@ -2544,36 +2544,8 @@ export const layer = Layer.effect(
       // binding at commit time so a concurrent unbind cannot restore the old thread.
       const threadId = input.threadId === initial?.threadId ? null : (input.threadId ?? null);
       const effectiveHidden = input.hidden === undefined ? initial?.hidden === true : input.hidden;
-      const effectiveThreadMode = resolveThreadMode(input, initial);
       if (threadId !== null && input.threadMode !== "new_thread") {
         yield* requireDestinationThread(threadId, input.projectId, id, effectiveHidden);
-      } else if (
-        effectiveThreadMode !== "new_thread" &&
-        input.unbindThread !== true &&
-        initial?.threadId != null &&
-        initial.projectId === input.projectId
-      ) {
-        const existingDestination = yield* threadManagement
-          .getThreadShell(initial.threadId)
-          .pipe(
-            Effect.mapError((cause) =>
-              taskError("Could not read the destination thread.", { taskId: id, cause }),
-            ),
-          );
-        if (existingDestination !== null) {
-          if (effectiveHidden && existingDestination.lineage.hidden !== true) {
-            return yield* taskError(
-              "Hidden scheduled tasks cannot be bound to a visible thread. Use a new thread or unbind the destination thread first.",
-              { taskId: id },
-            );
-          }
-          if (!effectiveHidden && existingDestination.lineage.hidden === true) {
-            return yield* taskError(
-              "Visible scheduled tasks cannot be bound to a hidden thread. Use a new thread or unbind the destination thread first.",
-              { taskId: id },
-            );
-          }
-        }
       }
       const workspaceStrategy = yield* resolveWorkspaceStrategy(
         input.projectId,

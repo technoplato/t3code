@@ -254,7 +254,8 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
     hidden: Schema.optional(
       Schema.Boolean.annotate({
-        description: "Set between linked environments; ignored from you. Hidden threads launch hidden.",
+        description:
+          "Set between linked environments; ignored from you. Hidden threads launch hidden.",
       }),
     ),
   }),
