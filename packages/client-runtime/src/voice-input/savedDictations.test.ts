@@ -118,7 +118,10 @@ describe("createJournalDictationStore", () => {
 });
 
 describe("transcribeSavedDictation", () => {
-  const run = (saved: PendingDictationRecord, device = async () => ({ kind: "empty" }) as const) => {
+  const run = (
+    saved: PendingDictationRecord,
+    device = async () => ({ kind: "empty" }) as const,
+  ) => {
     const upload = vi.fn(async () => ({ kind: "transcribed", text: "uploaded" }) as const);
     return {
       upload,

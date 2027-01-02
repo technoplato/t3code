@@ -160,27 +160,34 @@ it("reports a failed save until the draft is on disk", async () => {
 it.each([
   { shows: "the thread's draft", suffix: "", live: true },
   { shows: "a queued message", suffix: "~queued-edit~run", live: false },
-])("recovered dictation lands in the thread while its composer shows $shows", ({ suffix, live }) => {
-  const key = `env:recovered${suffix}`;
-  const editor = { text: "Typed but not saved yet" };
-  setComposerDraftText("env:recovered", "Saved draft");
-  draftLoaders.set("env:recovered", {
-    draftKey: key,
-    replace: (text) => {
-      editor.text = text;
-    },
-    selection: { current: null },
-    editor: {
-      current: { readDocument: () => ({ text: editor.text, selectionStart: 0, selectionEnd: 0 }) },
-    },
-  });
-  expect(readLiveDraftText("env:recovered")).toBe(live ? "Typed but not saved yet" : "Saved draft");
-  commitLiveDraftText("env:recovered", "With dictation", { start: 14, end: 14 });
-  draftLoaders.delete("env:recovered");
-  // Text written under a mounted editor would be lost at its next keystroke.
-  expect(editor.text).toBe(live ? "With dictation" : "Typed but not saved yet");
-  expect(readComposerDraft("env:recovered").text).toBe(live ? "Saved draft" : "With dictation");
-});
+])(
+  "recovered dictation lands in the thread while its composer shows $shows",
+  ({ suffix, live }) => {
+    const key = `env:recovered${suffix}`;
+    const editor = { text: "Typed but not saved yet" };
+    setComposerDraftText("env:recovered", "Saved draft");
+    draftLoaders.set("env:recovered", {
+      draftKey: key,
+      replace: (text) => {
+        editor.text = text;
+      },
+      selection: { current: null },
+      editor: {
+        current: {
+          readDocument: () => ({ text: editor.text, selectionStart: 0, selectionEnd: 0 }),
+        },
+      },
+    });
+    expect(readLiveDraftText("env:recovered")).toBe(
+      live ? "Typed but not saved yet" : "Saved draft",
+    );
+    commitLiveDraftText("env:recovered", "With dictation", { start: 14, end: 14 });
+    draftLoaders.delete("env:recovered");
+    // Text written under a mounted editor would be lost at its next keystroke.
+    expect(editor.text).toBe(live ? "With dictation" : "Typed but not saved yet");
+    expect(readComposerDraft("env:recovered").text).toBe(live ? "Saved draft" : "With dictation");
+  },
+);
 
 it("merges a draft it can read again into the new chat typed since, files included", async () => {
   await waitForComposerDraftsLoaded();

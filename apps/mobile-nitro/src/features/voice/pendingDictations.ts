@@ -113,9 +113,9 @@ async function transcribeRecoveredRecord(
 
 async function runRecoveryPass({ coldStart }: { readonly coldStart: boolean }) {
   if (coldStart) {
-    await nitroPendingDictationStore.sweepOrphans().catch((error) =>
-      console.warn("[dictation] could not clean up old recordings", error),
-    );
+    await nitroPendingDictationStore
+      .sweepOrphans()
+      .catch((error) => console.warn("[dictation] could not clean up old recordings", error));
   }
   if ((await nitroPendingDictationStore.list()).length === 0) return null;
   await waitForComposerDraftsLoaded();

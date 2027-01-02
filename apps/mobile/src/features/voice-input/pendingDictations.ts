@@ -145,9 +145,9 @@ async function runMobileRecoveryPass(
   readLocalTranscriber: ReadLocalTranscriber,
 ) {
   if (coldStart) {
-    await mobilePendingDictationStore.sweepOrphans().catch((error) =>
-      console.warn("[dictation] could not clean up old recordings", error),
-    );
+    await mobilePendingDictationStore
+      .sweepOrphans()
+      .catch((error) => console.warn("[dictation] could not clean up old recordings", error));
   }
   if ((await mobilePendingDictationStore.list()).length === 0) return null;
   await waitForComposerDraftsLoaded();
