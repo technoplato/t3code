@@ -684,7 +684,7 @@ it("records from the first connected microphone in the saved order", async () =>
     .not.toBeInTheDocument();
 });
 
-it("keeps device-only voice preferences read-only while a project is selected", async () => {
+it("locks device-only voice preferences, but not read aloud, while a project is selected", async () => {
   using _scope = vi.mocked(useOptionalSettingsScope).mockImplementation(() => {
     const context = useSettingsScope();
     return { ...context, scope: { ...context.scope, kind: "project" } as typeof context.scope };
@@ -697,9 +697,10 @@ it("keeps device-only voice preferences read-only while a project is selected", 
   for (const locator of [
     screen.getByRole("switch", { name: "Clean up transcripts" }),
     screen.getByRole("textbox", { name: "Add a word or phrase to the dictionary" }),
-    screen.getByRole("combobox", { name: "Read-aloud provider" }),
   ])
     expect(locator.element().closest("[inert]")).not.toBeNull();
+  const readAloud = screen.getByRole("combobox", { name: "Read-aloud provider" });
+  expect(readAloud.element().closest("[inert]")).toBeNull();
 });
 
 it("keeps Refresh microphones live while a project is selected", async () => {
