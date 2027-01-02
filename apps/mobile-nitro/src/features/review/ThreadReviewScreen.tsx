@@ -72,6 +72,8 @@ import {
 } from "./reviewModel.ts";
 import { useFloatingBottom } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { provenanceEnvironment } from "../../state/provenance.ts";
+import { FileProvenanceSheet } from "../provenance/FileProvenanceSheet.tsx";
 
 /**
  * A git preview of the thread's folder, or nothing while it cannot be read. It follows Git
@@ -386,6 +388,22 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
       : null;
 
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
+  const activeReviewFile =
+    (selectedFileId !== null ? data.files.find((file) => file.id === selectedFileId) : undefined) ??
+    data.files[0];
+  const provenanceResult = useOptionalAtomValue(
+    gitCwd !== null && activeReviewFile !== undefined
+      ? provenanceEnvironment.lookup({
+          environmentId,
+          input: { cwd: gitCwd, relativePath: activeReviewFile.path, limit: 12 },
+        })
+      : null,
+  );
+  const provenanceEntries =
+    provenanceResult === null
+      ? []
+      : (AsyncResult.getOrElse(provenanceResult, () => null)?.entries ?? []);
   const scrollToChangedFile = (fileId: string) => {
     setSelectedFileId(fileId);
     setCollapsed((current) => {
@@ -472,8 +490,11 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
           ...(subtitle ? { subtitle } : {}),
         }}
         actions={{
-          items:
-            inspector === undefined
+          items: [
+            ...(provenanceEntries.length > 0
+              ? [{ id: "provenance", title: m(msg("Why this exists")), systemImage: "clock" }]
+              : []),
+            ...(inspector === undefined
               ? [{ id: "files", title: m(msg("Jump to file")), systemImage: "list.bullet" }]
               : [
                   {
@@ -481,9 +502,11 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
                     title: m(msg("Expand")),
                     systemImage: "arrow.up.left.and.arrow.down.right",
                   },
-                ],
+                ]),
+          ],
           onSelect: (id) => {
-            if (id === "maximize") inspector?.onMaximize();
+            if (id === "provenance") setProvenanceOpen(true);
+            else if (id === "maximize") inspector?.onMaximize();
             else jumpToFile();
           },
         }}
@@ -634,6 +657,14 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
             {m(msg("Quoted in draft"))}
           </Text>
         </View>
+      ) : null}
+      {provenanceOpen && activeReviewFile !== undefined && provenanceEntries.length > 0 ? (
+        <FileProvenanceSheet
+          environmentId={environmentId}
+          relativePath={activeReviewFile.path}
+          entries={provenanceEntries}
+          onClose={() => setProvenanceOpen(false)}
+        />
       ) : null}
     </View>
   );

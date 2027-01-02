@@ -63,6 +63,8 @@ import { refreshAssetUrl, useFreshAssetUrl, useUnloadedAssetUrl } from "../../st
 import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentConnection } from "../../state/presentation";
 import { projectEnvironment } from "../../state/projects";
+import { provenanceEnvironment } from "../../state/provenance";
+import { FileProvenanceSheet } from "../provenance/FileProvenanceSheet";
 import type { AssetUrlFailureReason } from "../../state/asset-url-state";
 import {
   Inspector,
@@ -147,6 +149,8 @@ function FileHeader(props: {
   readonly onToggleFullScreen: () => void;
   readonly onBack: () => void;
   readonly onReturnToThread: () => void;
+  readonly hasProvenance: boolean;
+  readonly onOpenProvenance: () => void;
   readonly actions: ReadonlyArray<{
     readonly id: string;
     readonly title: string;
@@ -177,6 +181,18 @@ function FileHeader(props: {
           : undefined
       }
       actions={[
+        ...(props.hasProvenance
+          ? [
+              {
+                identifier: "file-provenance",
+                accessibilityLabel: gt`Why this exists`,
+                icon: "clock" as const,
+                visibilityPriority: "high" as const,
+                separateBackground: false,
+                onPress: props.onOpenProvenance,
+              },
+            ]
+          : []),
         {
           identifier: "reader-full-screen",
           accessibilityLabel: props.fullScreen ? gt`Exit full screen` : gt`Full screen`,
@@ -781,7 +797,17 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   } | null>(null);
   const [textSelectionPath, setTextSelectionPath] = useState<string | null>(null);
   const [previewRevision, setPreviewRevision] = useState(0);
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
   const previewKey = JSON.stringify([environmentId, cwd, relativePath, previewRevision]);
+  const provenanceQuery = useEnvironmentQuery(
+    canReadFiles && environmentId !== null && cwd !== null && relativePath !== null
+      ? provenanceEnvironment.lookup({
+          environmentId,
+          input: { cwd, relativePath, limit: 12 },
+        })
+      : null,
+  );
+  const provenanceEntries = provenanceQuery.data?.entries ?? [];
   const [fullScreenPreview, setFullScreenPreview] = useState<FilePreviewSource | null>(null);
   const [imageFullScreenOpen, setImageFullScreenOpen] = useState(false);
   const isVideoFile = relativePath !== null && isVideoPreviewFile(relativePath);
@@ -1160,6 +1186,15 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onPress: () => setModeOverride({ path: relativePath, mode: "source" }),
           } as const)
         : null,
+      provenanceEntries.length > 0
+        ? ({
+            id: "provenance",
+            title: gt`Why this exists`,
+            icon: "clock",
+            inline: false,
+            onPress: () => setProvenanceOpen(true),
+          } as const)
+        : null,
       {
         id: "full-screen",
         title: readerChrome.fullScreen ? gt`Exit full screen` : gt`Full screen`,
@@ -1407,6 +1442,8 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         onToggleFullScreen={readerChrome.toggleFullScreen}
         onBack={handleBack}
         onReturnToThread={handleReturnToThread}
+        hasProvenance={provenanceEntries.length > 0}
+        onOpenProvenance={() => setProvenanceOpen(true)}
         actions={fileMenuActions}
       />
       <ScreenContent>
@@ -1459,6 +1496,13 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
       <FilePreviewModal
         source={fullScreenPreview}
         onRequestClose={() => setFullScreenPreview(null)}
+      />
+      <FileProvenanceSheet
+        open={provenanceOpen}
+        environmentId={environmentId}
+        relativePath={relativePath}
+        entries={provenanceEntries}
+        onClose={() => setProvenanceOpen(false)}
       />
       {quotedToastCount > 0 ? (
         <View

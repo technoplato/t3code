@@ -28,6 +28,7 @@ import type { installCommand } from "./cli/install.ts";
 import type { pairCommand } from "./cli/pair.ts";
 import type { policyCommand } from "./cli/policy.ts";
 import type { projectCommand } from "./cli/project.ts";
+import type { blameCommand, provenanceCommand } from "./cli/provenance.ts";
 import type { serveCommand, startCommand } from "./cli/serverCommand.ts";
 import { sharedServerCommandFlags } from "./cli/serverFlags.ts";
 import type { serviceCommand } from "./cli/service.ts";
@@ -131,6 +132,8 @@ type LoadedCliSubcommand =
   | typeof mcpCommand
   | typeof browserCommand
   | typeof projectCommand
+  | typeof provenanceCommand
+  | typeof blameCommand
   | typeof threadCommand
   | typeof feedbackCommand
   | typeof usageCommand
@@ -229,6 +232,16 @@ function makeSubcommandEntries(
       name: "project",
       description: "Manage projects.",
       load: () => import("./cli/project.ts").then((m) => m.projectCommand),
+    },
+    {
+      name: "provenance",
+      description: "Inspect code-to-T3-to-Tandem provenance for a file, line, or commit.",
+      load: () => import("./cli/provenance.ts").then((m) => m.provenanceCommand),
+    },
+    {
+      name: "blame",
+      description: "Show T3 thread and Tandem recording provenance for a file or line.",
+      load: () => import("./cli/provenance.ts").then((m) => m.blameCommand),
     },
     {
       name: "thread",
@@ -437,6 +450,8 @@ const LOCAL_ONLY_CLI_SUBCOMMANDS = new Set([
   "mcp",
   "browser",
   "project",
+  "provenance",
+  "blame",
   "thread",
   "usage",
   "workflow",
@@ -475,6 +490,8 @@ const SUBCOMMAND_BOOLEAN_FLAGS = new Set([
   "--yes",
   "--force",
   "--quiet",
+  "--status",
+  "--uninstall",
   "--verbose",
   "--connect",
   "--headless",

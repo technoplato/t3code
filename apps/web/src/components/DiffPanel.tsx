@@ -93,6 +93,7 @@ import {
 import { useClientSettings, updateClientSettings } from "../hooks/useSettings";
 import { formatShortTimestamp } from "../timestampFormat";
 import { DiffFilePathCopyButton } from "./DiffFilePathCopyButton";
+import { FileProvenanceButton } from "./provenance/FileProvenanceButton";
 import { DiffPanelLoadingState, DiffPanelShell, type DiffPanelMode } from "./DiffPanelShell";
 import { useDiffWorkerPool, useDiffWorkerPoolReady } from "./DiffWorkerPoolProvider";
 import { DiffStatLabel } from "./chat/DiffStatLabel";
@@ -221,6 +222,8 @@ const DiffFileCollapseToggle = memo(function DiffFileCollapseToggle({
 });
 
 const DiffFileHeaderSuffix = memo(function DiffFileHeaderSuffix({
+  environmentId,
+  threadRef,
   filePath,
   workspaceRoot,
   hasStat,
@@ -228,6 +231,8 @@ const DiffFileHeaderSuffix = memo(function DiffFileHeaderSuffix({
   truncated,
   onRetry,
 }: {
+  environmentId: ScopedThreadRef["environmentId"] | undefined;
+  threadRef: ScopedThreadRef | null | undefined;
   filePath: string;
   workspaceRoot: string | undefined;
   hasStat: boolean;
@@ -237,8 +242,17 @@ const DiffFileHeaderSuffix = memo(function DiffFileHeaderSuffix({
 }) {
   return (
     <>
-      <span data-diff-copy-path className="inline-flex">
+      <span data-diff-copy-path className="inline-flex items-center gap-0.5">
         <DiffFilePathCopyButton filePath={filePath} workspaceRoot={workspaceRoot} />
+        {environmentId && workspaceRoot ? (
+          <FileProvenanceButton
+            environmentId={environmentId}
+            cwd={workspaceRoot}
+            relativePath={filePath}
+            threadRef={threadRef}
+            compact
+          />
+        ) : null}
       </span>
       {hasStat && (error || truncated) ? (
         <DiffFileStatus error={error} retry={() => onRetry(filePath)} />
@@ -2120,10 +2134,13 @@ export default function DiffPanel({
                     renderHeaderFilenameSuffix={(fileDiff) => {
                       const path = resolveFileDiffPath(fileDiff);
                       const state = fileStates.get(path);
+                      const repositoryFile = repositoryFileTarget(path);
                       return (
                         <DiffFileHeaderSuffix
-                          filePath={path}
-                          workspaceRoot={activeCwd}
+                          environmentId={activeThread?.environmentId}
+                          threadRef={panelThreadRef}
+                          filePath={repositoryFile?.path ?? path}
+                          workspaceRoot={repositoryFile?.cwd ?? activeCwd}
                           hasStat={fileStats.has(path)}
                           error={state?.error ?? false}
                           truncated={state?.truncated ?? false}

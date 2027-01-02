@@ -49,6 +49,8 @@ import { useFilesystemReadAccess } from "../../state/filesystem.ts";
 import { formatQueryError } from "../../state/forge.ts";
 import { useOptionalAtomValue } from "../../state/optionalAtom.ts";
 import { projectEnvironment } from "../../state/projects.ts";
+import { provenanceEnvironment } from "../../state/provenance.ts";
+import { FileProvenanceSheet } from "../provenance/FileProvenanceSheet.tsx";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { addReviewComment } from "../../state/reviewComments.ts";
 import { Button } from "../../ui/Button.tsx";
@@ -441,6 +443,25 @@ function AssetFile(
         : undefined,
     [props.view, resolvedSiblings, siblingIndex, siblings, url, windowSet],
   );
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
+  const provenanceResult = useOptionalAtomValue(
+    provenanceEnvironment.lookup({
+      environmentId: props.threadRef.environmentId,
+      input: { cwd: props.cwd, relativePath: props.path, limit: 12 },
+    }),
+  );
+  const provenanceEntries =
+    provenanceResult === null
+      ? []
+      : (AsyncResult.getOrElse(provenanceResult, () => null)?.entries ?? []);
+  const navActionItems = [
+    ...(provenanceEntries.length > 0
+      ? [{ id: "provenance", title: m(msg("Why this exists")), systemImage: "clock" }]
+      : []),
+    ...(props.onToggleFilesInspector === undefined
+      ? []
+      : [{ id: "files", title: m(msg("Files")), systemImage: "sidebar.right" }]),
+  ];
   return (
     <View layout={{ flex: 1 }} style={{ background: theme.screen }}>
       {windowIndices.map((index) => {
@@ -458,17 +479,30 @@ function AssetFile(
       })}
       <NavigationBar
         title={{ text: props.title, subtitle: props.subtitle }}
-        {...(props.onToggleFilesInspector === undefined
+        {...(navActionItems.length === 0
           ? {}
           : {
               actions: {
-                items: [{ id: "files", title: m(msg("Files")), systemImage: "sidebar.right" }],
-                onSelect: props.onToggleFilesInspector,
+                items: navActionItems,
+                onSelect: (id) => {
+                  if (id === "provenance") setProvenanceOpen(true);
+                  else props.onToggleFilesInspector?.();
+                },
               },
             })}
         menu={{
           title: m(msg("File actions")),
           items: [
+            ...(provenanceEntries.length > 0
+              ? [
+                  {
+                    id: "provenance",
+                    title: m(msg("Why this exists")),
+                    icon: "clock",
+                    onPress: () => setProvenanceOpen(true),
+                  },
+                ]
+              : []),
             {
               id: "copy-path",
               title: m(msg("Copy path")),
@@ -511,6 +545,14 @@ function AssetFile(
       ) : (
         <ZipArchiveView name={props.title} url={url} />
       )}
+      {provenanceOpen && provenanceEntries.length > 0 ? (
+        <FileProvenanceSheet
+          environmentId={props.threadRef.environmentId}
+          relativePath={props.path}
+          entries={provenanceEntries}
+          onClose={() => setProvenanceOpen(false)}
+        />
+      ) : null}
     </View>
   );
 }
@@ -525,6 +567,25 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
   const sourceBarBottom = useFloatingBottom(12);
   const actionBarBottom = useFloatingBottom(16);
   const { threadRef, cwd, path } = props;
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
+  const provenanceResult = useOptionalAtomValue(
+    provenanceEnvironment.lookup({
+      environmentId: threadRef.environmentId,
+      input: { cwd, relativePath: path, limit: 12 },
+    }),
+  );
+  const provenanceEntries =
+    provenanceResult === null
+      ? []
+      : (AsyncResult.getOrElse(provenanceResult, () => null)?.entries ?? []);
+  const textNavActionItems = [
+    ...(provenanceEntries.length > 0
+      ? [{ id: "provenance", title: m(msg("Why this exists")), systemImage: "clock" }]
+      : []),
+    ...(props.onToggleFilesInspector === undefined
+      ? []
+      : [{ id: "files", title: m(msg("Files")), systemImage: "sidebar.right" }]),
+  ];
   const [rendered, setRendered] = useState(props.line === undefined);
   const defaultWordWrap = useAtomValue(preferencesAtom, (p) => p.codeWordBreak);
   const [wordWrapOverride, setWordWrapOverride] = useState<boolean | null>(null);
@@ -685,6 +746,16 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
           },
         ]
       : []),
+    ...(provenanceEntries.length > 0
+      ? [
+          {
+            id: "provenance",
+            title: m(msg("Why this exists")),
+            icon: "clock",
+            onPress: () => setProvenanceOpen(true),
+          },
+        ]
+      : []),
     {
       id: "copy-path",
       title: m(msg("Copy path")),
@@ -766,17 +837,28 @@ function TextFile(props: FileProps & { readonly kind: TextView; readonly line?: 
     >
       <NavigationBar
         title={{ text: props.title, subtitle: props.subtitle }}
-        {...(props.onToggleFilesInspector === undefined
+        {...(textNavActionItems.length === 0
           ? {}
           : {
               actions: {
-                items: [{ id: "files", title: m(msg("Files")), systemImage: "sidebar.right" }],
-                onSelect: props.onToggleFilesInspector,
+                items: textNavActionItems,
+                onSelect: (id) => {
+                  if (id === "provenance") setProvenanceOpen(true);
+                  else props.onToggleFilesInspector?.();
+                },
               },
             })}
         menu={{ title: m(msg("File actions")), items: menu }}
       />
       {body}
+      {provenanceOpen && provenanceEntries.length > 0 ? (
+        <FileProvenanceSheet
+          environmentId={threadRef.environmentId}
+          relativePath={path}
+          entries={provenanceEntries}
+          onClose={() => setProvenanceOpen(false)}
+        />
+      ) : null}
       {showsSource && activeTarget !== null ? (
         <View
           layout={{

@@ -38,6 +38,9 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetPane } from "../../components/ui/SheetPane";
 import { Toast } from "../../components/ui/Toast";
 import { useEnvironmentPresentation } from "../../state/presentation";
+import { provenanceEnvironment } from "../../state/provenance";
+import { useEnvironmentQuery } from "../../state/query";
+import { FileProvenanceSheet } from "../provenance/FileProvenanceSheet";
 import { useThreadDraftForThread } from "../../state/use-thread-composer-state";
 import { EnvironmentConnectionNotice } from "../connection/EnvironmentConnectionNotice";
 import { useRetryEnvironment } from "../connection/useRetryEnvironment";
@@ -80,6 +83,8 @@ function ReviewHeader(
     readonly selectedRepositoryKey: string | null;
     readonly onSelectRepository: (key: string | null) => void;
     readonly fileFilter: ReturnType<typeof useHideTestFilesPreference>;
+    readonly hasProvenance: boolean;
+    readonly onOpenProvenance: () => void;
     readonly onSelectSection: (sectionId: string) => void;
     readonly onReturnToThread: () => void;
   },
@@ -105,16 +110,32 @@ function ReviewHeader(
       hideBottomBorder
       backInSplitView={{ accessibilityLabel: gt`Back to chat`, icon: "chevron.left" }}
       actions={
-        props.showChangedFilesToggle
+        props.hasProvenance || props.showChangedFilesToggle
           ? [
-              {
-                accessibilityLabel: panes.auxiliaryPaneVisible
-                  ? gt`Hide changed files`
-                  : gt`Show changed files`,
-                icon: "sidebar.right",
-                selected: panes.auxiliaryPaneVisible,
-                onPress: toggleAuxiliaryPane,
-              },
+              ...(props.hasProvenance
+                ? [
+                    {
+                      identifier: "review-provenance",
+                      accessibilityLabel: gt`Why this exists`,
+                      icon: "clock" as const,
+                      visibilityPriority: "high" as const,
+                      separateBackground: false,
+                      onPress: props.onOpenProvenance,
+                    },
+                  ]
+                : []),
+              ...(props.showChangedFilesToggle
+                ? [
+                    {
+                      accessibilityLabel: panes.auxiliaryPaneVisible
+                        ? gt`Hide changed files`
+                        : gt`Show changed files`,
+                      icon: "sidebar.right" as const,
+                      selected: panes.auxiliaryPaneVisible,
+                      onPress: toggleAuxiliaryPane,
+                    },
+                  ]
+                : []),
             ]
           : undefined
       }
@@ -615,6 +636,21 @@ export function ReviewSheet(props: ReviewSheetProps) {
       : undefined,
   });
   const { collapsedFileIds, toggleExpandedFile, toggleViewedFile, viewedFileIds } = fileVisibility;
+  const [visibleFileId, setVisibleFileId] = useState<string | null>(null);
+  const [provenanceOpen, setProvenanceOpen] = useState(false);
+  const activeReviewFile =
+    (visibleFileId !== null
+      ? nativeReviewDiffData.files.find((file) => file.id === visibleFileId)
+      : undefined) ?? nativeReviewDiffData.files[0];
+  const provenanceQuery = useEnvironmentQuery(
+    isEnvironmentReady && selectedThreadCwd !== null && activeReviewFile !== undefined
+      ? provenanceEnvironment.lookup({
+          environmentId,
+          input: { cwd: selectedThreadCwd, relativePath: activeReviewFile.path, limit: 12 },
+        })
+      : null,
+  );
+  const provenanceEntries = provenanceQuery.data?.entries ?? [];
   const [quotedToastCount, setQuotedToastCount] = useState(0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-dismisses the quote confirmation toast after a short delay
   useEffect(() => {
@@ -692,8 +728,10 @@ export function ReviewSheet(props: ReviewSheetProps) {
   const handleVisibleFileChange = (
     event: NativeSyntheticEvent<{ readonly fileId?: string | null }>,
   ) => {
-    loadVisibleFile(event.nativeEvent.fileId ?? null);
-    reviewFileNavigatorRef.current?.setVisibleFile(event.nativeEvent.fileId ?? null);
+    const nextFileId = event.nativeEvent.fileId ?? null;
+    setVisibleFileId(nextFileId);
+    loadVisibleFile(nextFileId);
+    reviewFileNavigatorRef.current?.setVisibleFile(nextFileId);
   };
   const renderInspector = () => (
     <ReviewFileNavigator
@@ -853,6 +891,8 @@ export function ReviewSheet(props: ReviewSheetProps) {
         selectedRepositoryKey={selectedRepository?.key ?? null}
         onSelectRepository={handleSelectRepository}
         fileFilter={fileFilter}
+        hasProvenance={provenanceEntries.length > 0 && activeReviewFile !== undefined}
+        onOpenProvenance={() => setProvenanceOpen(true)}
         onRefresh={handlePullToRefresh}
         onSelectSection={selectSection}
         onReturnToThread={handleReturnToThread}
@@ -1015,6 +1055,15 @@ export function ReviewSheet(props: ReviewSheetProps) {
           ) : null}
         </View>
       </ScreenContent>
+      {activeReviewFile !== undefined ? (
+        <FileProvenanceSheet
+          open={provenanceOpen}
+          environmentId={environmentId}
+          relativePath={activeReviewFile.path}
+          entries={provenanceEntries}
+          onClose={() => setProvenanceOpen(false)}
+        />
+      ) : null}
     </>
   );
 }
