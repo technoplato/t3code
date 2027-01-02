@@ -124,6 +124,7 @@ describe("ScribeTailService", () => {
       recording: "all",
       state: { context: null, flags: [], logTo: [], heartbeatSeconds: 0 },
     });
+    expect(allPrompt).toContain("tandem app read tail --recording all");
     expect(allPrompt).toContain("scribe tail --recording all");
     expect(allPrompt).toContain("Cross-mic & dictation deduplication");
     expect(allPrompt).toContain("[rec:<id>] #A–#B");
@@ -259,7 +260,7 @@ describe("ScribeTailService", () => {
             return Effect.succeed({
               taskId,
               childThreadId,
-              link: `[Scribe Tail](t3-thread://v2/env/${childThreadId})`,
+              link: `[Tandem Tail](t3-thread://v2/env/${childThreadId})`,
               status: "running",
             } as never);
           },
@@ -623,6 +624,93 @@ describe("ScribeTailService", () => {
           const reclaimed = yield* svc.start(scopeB, { recording: "all" });
           expect(reclaimed.active).toBe(true);
           yield* svc.stop(scopeB);
+        }).pipe(Effect.provide(testLayer));
+      }),
+  );
+
+  it.effect(
+    "invokes tandem app read tail when configured with the tandem CLI binary while preserving legacy scribe fallback",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-tandem-bin");
+        const scope = { thread: { threadId } } as unknown as McpInvocationScope;
+        const spawnedCalls: Array<{ bin: string; args: ReadonlyArray<string> }> = [];
+        const delegatedTitles: Array<string> = [];
+
+        const orchestratorStub: Pick<
+          OrchestratorMcpService.OrchestratorMcpServiceShape,
+          "capabilities" | "delegateTask" | "sendToThread" | "waitForThread" | "cancelTask"
+        > = {
+          capabilities: () =>
+            Effect.succeed({
+              providers: [
+                {
+                  providerInstanceId: ProviderInstanceId.make("antigravity_1"),
+                  driverKind: "antigravity",
+                  displayName: "Antigravity",
+                  canRunChildTask: true,
+                  canRunCrossProviderChildTask: true,
+                  models: [{ id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" }],
+                  constraints: [],
+                  quota: { windows: [{ remainingPercent: 90 }] },
+                },
+              ],
+            } as never),
+          delegateTask: (_scope, input) => {
+            if (input.title) delegatedTitles.push(input.title);
+            return Effect.succeed({
+              taskId: NodeId.make("task-tandem-1"),
+              childThreadId: ThreadId.make("thread-child-tandem-1"),
+              link: "t3-thread://v2/env/thread-child-tandem-1",
+              status: "running",
+            } as never);
+          },
+          sendToThread: () =>
+            Effect.succeed({ delivery: "started", runId: RunId.make("run-1") } as never),
+          waitForThread: () => Effect.succeed({ timedOut: false, status: "completed" } as never),
+          cancelTask: () => Effect.succeed({ cancelled: true } as never),
+        };
+
+        const testLayer = Layer.effect(
+          ScribeTailService,
+          make({
+            scribeBin: "/Users/example/.local/bin/tandem",
+            spawnTail: (bin, args) => {
+              spawnedCalls.push({ bin, args });
+              return {
+                pid: 61616,
+                onLine: () => {},
+                onExit: () => {},
+                kill: () => {},
+              };
+            },
+            syncCliContext: () => {},
+            batchQuietMs: 5,
+            batchMaxWaitMs: 100,
+          }),
+        ).pipe(
+          Layer.provide(
+            Layer.succeed(
+              OrchestratorMcpService.OrchestratorMcpService,
+              OrchestratorMcpService.OrchestratorMcpService.of(
+                orchestratorStub as unknown as OrchestratorMcpService.OrchestratorMcpServiceShape,
+              ),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const svc = yield* ScribeTailService;
+          const started = yield* svc.start(scope, { recording: "current" });
+          expect(started.active).toBe(true);
+          expect(spawnedCalls).toEqual([
+            {
+              bin: "/Users/example/.local/bin/tandem",
+              args: ["app", "read", "tail", "--recording", "current", "--lines", "0", "--json"],
+            },
+          ]);
+          expect(delegatedTitles).toEqual(["Tandem Tail (current)"]);
+          yield* svc.stop(scope);
         }).pipe(Effect.provide(testLayer));
       }),
   );

@@ -734,7 +734,7 @@ function OpenCommandPaletteContent() {
           option.id === "black-flag"
             ? ["black-flag", "black flag", "obsidian", "noir"]
             : option.id === "scribe"
-              ? ["scribe", "gilded plum", "plum", "gold", "purple"]
+              ? ["tandem", "scribe", "gilded plum", "plum", "gold", "purple"]
               : [option.id],
       })),
       ...publishedThemes.map((entry) => ({

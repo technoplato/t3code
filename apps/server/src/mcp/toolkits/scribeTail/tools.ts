@@ -41,7 +41,7 @@ const ScribeTailHelpSchema = Schema.Struct({
 
 const ScribeTailTool = Tool.make("t3_scribe_tail", {
   description:
-    'Live-tail Scribe speech (`recording`: `"current"`, `"all"`, or id) via a 0-token watcher + silent Gemini 4 Hydrogen subagent. Actions: start, update, status, stop, help.',
+    'Live-tail Tandem (formerly Scribe) speech (`recording`: `"current"`, `"all"`, or id) via a 0-token watcher + silent Gemini 4 Hydrogen subagent. Actions: start, update, status, stop, help.',
   parameters: Schema.Struct({
     action: Schema.Literals(["start", "update", "status", "stop", "help"]),
     threadId: Schema.optional(ThreadId),
@@ -61,7 +61,7 @@ const ScribeTailTool = Tool.make("t3_scribe_tail", {
     ScribeTailService.ScribeTailService,
   ],
 })
-  .annotate(Tool.Title, "Live-tail Scribe recording")
+  .annotate(Tool.Title, "Live-tail Tandem recording")
   .annotate(Tool.Strict, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 

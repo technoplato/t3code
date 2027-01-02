@@ -498,7 +498,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   user_status_update: tool(["Update", "Updating", "Updated", "its status"], "status-update"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   t3_gold_standard: tool(["Verify", "Verifying", "Verified", "Gold Standard"], "status-update"),
-  t3_scribe_tail: tool(["Tail", "Tailing", "Tailed", "Scribe recording"], "background-wait"),
+  t3_scribe_tail: tool(["Tail", "Tailing", "Tailed", "Tandem recording"], "background-wait"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
 

@@ -14,7 +14,16 @@ import { sendControlRequest } from "./t3-control.mjs";
 const execFileAsync = NodeUtil.promisify(NodeChildProcess.execFile);
 
 const DEFAULT_SCRIBE_ROOT = NodePath.join(NodeOS.homedir(), "Scribe");
+const DEFAULT_TANDEM_BIN = NodePath.join(NodeOS.homedir(), ".local", "bin", "tandem");
 const DEFAULT_SCRIBE_BIN = NodePath.join(NodeOS.homedir(), "Scribe", "bin", "scribe");
+
+function resolveDefaultCliBin() {
+  return NodeFS.existsSync(DEFAULT_TANDEM_BIN) ? DEFAULT_TANDEM_BIN : DEFAULT_SCRIBE_BIN;
+}
+
+function isTandemCliBin(binPath) {
+  return NodePath.basename(binPath).toLowerCase() === "tandem";
+}
 const DEFAULT_ENV_FILE = NodePath.join(
   NodeOS.homedir(),
   ".config",
@@ -139,7 +148,7 @@ async function getInstantAdminDb(envFile = DEFAULT_ENV_FILE, mirrorAppDir = DEFA
 }
 
 /**
- * Write a native Scribe RuntimeVoiceCommand row into InstantDB (`recordingRuntimeEvents`,
+ * Write a native Tandem RuntimeVoiceCommand row into InstantDB (`recordingRuntimeEvents`,
  * kind: "voiceCommand", device: "mac").
  */
 async function writeRuntimeVoiceCommandEvent({
@@ -200,9 +209,9 @@ async function writeRuntimeVoiceCommandEvent({
 }
 
 /**
- * Post a compact, silent inline reply anchored right on segment #N via `scribe reply`
- * (no `--he-asked`, so zero sound/buzz/notification). Appears immediately inline on the
- * live iPhone/iPad/Mac recording timeline as one quiet line that expands on tap.
+ * Post a compact, silent inline reply anchored right on segment #N via `tandem talk thread reply`
+ * (or legacy `scribe reply`; no `--he-asked`, so zero sound/buzz/notification). Appears immediately
+ * inline on the live iPhone/iPad/Mac recording timeline as one quiet line that expands on tap.
  */
 async function postInlineScribeReply({ scribeBin, recordingId, record, parsed, response, marker }) {
   const segmentIndex = record.index;
@@ -231,8 +240,9 @@ async function postInlineScribeReply({ scribeBin, recordingId, record, parsed, r
     }
   }
 
+  const replyPrefix = isTandemCliBin(scribeBin) ? ["talk", "thread", "reply"] : ["reply"];
   const cliArgs = [
-    "reply",
+    ...replyPrefix,
     "--recording",
     recordingId,
     "--segment",
@@ -247,7 +257,7 @@ async function postInlineScribeReply({ scribeBin, recordingId, record, parsed, r
   const { stdout } = await execFileAsync(scribeBin, cliArgs, {
     encoding: "utf8",
     timeout: 20_000,
-    env: { ...process.env, SCRIBE_AGENT: AGENT_NAME },
+    env: { ...process.env, TANDEM_AGENT: AGENT_NAME, SCRIBE_AGENT: AGENT_NAME },
   });
   return stdout.trim();
 }
@@ -310,7 +320,7 @@ async function handleVoiceCommandRecord(record, meta, config) {
     return { parsed, response, marker };
   }
 
-  // Inline Scribe reporting (never throws out to kill the watcher loop)
+  // Inline Tandem reporting (never throws out to kill the watcher loop)
   if (config.inlineMode === "reply" || config.inlineMode === "both") {
     try {
       await postInlineScribeReply({
@@ -534,14 +544,18 @@ async function runWatcher(config) {
 
 function parseArgs(argv) {
   const config = {
-    scribeRoot: process.env.SCRIBE_MIRROR_ROOT ?? DEFAULT_SCRIBE_ROOT,
-    scribeBin: process.env.SCRIBE_BIN ?? DEFAULT_SCRIBE_BIN,
-    envFile: process.env.SCRIBE_ENV_FILE ?? DEFAULT_ENV_FILE,
-    mirrorAppDir: process.env.SCRIBE_MIRROR_APP ?? DEFAULT_MIRROR_APP,
-    stateFile: process.env.T3_SCRIBE_VOICE_STATE ?? DEFAULT_STATE_FILE,
+    scribeRoot:
+      process.env.TANDEM_MIRROR_ROOT ?? process.env.SCRIBE_MIRROR_ROOT ?? DEFAULT_SCRIBE_ROOT,
+    scribeBin: process.env.TANDEM_BIN ?? process.env.SCRIBE_BIN ?? resolveDefaultCliBin(),
+    envFile: process.env.TANDEM_ENV_FILE ?? process.env.SCRIBE_ENV_FILE ?? DEFAULT_ENV_FILE,
+    mirrorAppDir:
+      process.env.TANDEM_MIRROR_APP ?? process.env.SCRIBE_MIRROR_APP ?? DEFAULT_MIRROR_APP,
+    stateFile:
+      process.env.T3_TANDEM_VOICE_STATE ?? process.env.T3_SCRIBE_VOICE_STATE ?? DEFAULT_STATE_FILE,
     t3StateDir: process.env.T3_CONTROL_STATE_DIR ?? undefined,
     official: false,
-    inlineMode: process.env.T3_SCRIBE_INLINE_MODE ?? "reply", // reply | runtime-event | both | none
+    inlineMode:
+      process.env.T3_TANDEM_INLINE_MODE ?? process.env.T3_SCRIBE_INLINE_MODE ?? "reply", // reply | runtime-event | both | none
     dryRun: false,
     fromStart: false,
     testText: null,
@@ -552,8 +566,9 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--root" && argv[i + 1]) config.scribeRoot = argv[++i];
-    else if (arg === "--scribe-bin" && argv[i + 1]) config.scribeBin = argv[++i];
-    else if (arg === "--state-file" && argv[i + 1]) config.stateFile = argv[++i];
+    else if ((arg === "--tandem-bin" || arg === "--scribe-bin") && argv[i + 1]) {
+      config.scribeBin = argv[++i];
+    } else if (arg === "--state-file" && argv[i + 1]) config.stateFile = argv[++i];
     else if (arg === "--t3-state-dir" && argv[i + 1]) config.t3StateDir = argv[++i];
     else if (arg === "--official") config.official = true;
     else if (arg === "--inline-mode" && argv[i + 1]) config.inlineMode = argv[++i];
@@ -567,20 +582,21 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`scribe-t3-voice — live Scribe voice navigation bridge for T3 Code (Custom)
+  console.log(`tandem-t3-voice (scribe-t3-voice) — live Tandem (formerly Scribe) voice navigation bridge for T3 Code (Custom)
 
 Usage:
-  scribe-t3-voice [options]
-  scribe-t3-voice --test "T3, previous message" [--execute]
+  tandem-t3-voice [options]
+  tandem-t3-voice --test "T3, previous message" [--execute]
 
 Options:
-  --root <dir>                   Scribe mirror root (default: ~/Scribe)
-  --inline-mode <mode>           How triggered commands show inline in Scribe:
+  --root <dir>                   Tandem mirror root (default: ~/Scribe)
+  --tandem-bin <path>            Tandem CLI path (default: ~/.local/bin/tandem, fallback ~/Scribe/bin/scribe)
+  --inline-mode <mode>           How triggered commands show inline in Tandem:
                                    reply         quiet inline row on live screen + playback (default)
                                    runtime-event native #492 RuntimeVoiceCommand in InstantDB
                                    both          write both inline reply and runtime event
-                                   none          do not write back to Scribe
-  --dry-run                      Parse and log commands without calling T3 or Scribe
+                                   none          do not write back to Tandem
+  --dry-run                      Parse and log commands without calling T3 or Tandem
   --from-start                   Process existing lines from start of current recording
   --t3-state-dir <path>          Override T3 Code stateDir (default: ~/.t3-custom/userdata)
   --official                     Target official ~/.t3/userdata instead of custom

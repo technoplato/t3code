@@ -273,6 +273,7 @@ export interface GoldStandardChildAuditResult {
 }
 
 export interface GoldStandardRunnerOptions {
+  readonly tandemRecordingsDir?: string | undefined;
   readonly scribeRecordingsDir?: string | undefined;
   readonly attachmentsDir?: string | undefined;
 }
@@ -1066,18 +1067,24 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
     if (Option.isNone(fsOption) || Option.isNone(pathOption)) {
       return yield* new OrchestratorMcpFailure({
         code: "orchestration_error",
-        message: "Server filesystem access is unavailable to verify Scribe recording lines.",
+        message: "Server filesystem access is unavailable to verify Tandem recording lines.",
       });
     }
     const fs = fsOption.value;
     const path = pathOption.value;
-    const envDir = yield* Config.String("SCRIBE_RECORDINGS_DIR").pipe(
+    const tandemEnvDir = yield* Config.String("TANDEM_RECORDINGS_DIR").pipe(
+      Config.option,
+      Effect.orElseSucceed(() => Option.none<string>()),
+    );
+    const scribeEnvDir = yield* Config.String("SCRIBE_RECORDINGS_DIR").pipe(
       Config.option,
       Effect.orElseSucceed(() => Option.none<string>()),
     );
     const recordingsDir =
+      options?.tandemRecordingsDir ??
       options?.scribeRecordingsDir ??
-      Option.getOrUndefined(envDir) ??
+      Option.getOrUndefined(tandemEnvDir) ??
+      Option.getOrUndefined(scribeEnvDir) ??
       path.join(NodeOS.homedir(), "Scribe", "recordings");
 
     const entries = yield* fs.readDirectory(recordingsDir).pipe(
@@ -1085,7 +1092,7 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
         (cause) =>
           new OrchestratorMcpFailure({
             code: "invalid_request",
-            message: `Scribe recordings directory not found at ${recordingsDir}: ${String(cause)}`,
+            message: `Tandem recordings directory not found at ${recordingsDir}: ${String(cause)}`,
           }),
       ),
     );
@@ -1113,8 +1120,8 @@ export const make = Effect.fn("GoldStandardRunner.make")(function* (
         code: "invalid_request",
         message:
           matchedDirs.length === 0
-            ? `Scribe recording "${ref.recordingId}" was not found in ${recordingsDir}.`
-            : `Scribe recording "${ref.recordingId}" matched multiple folders (${matchedDirs.length}); pass an exact recording number or full UUID.`,
+            ? `Tandem recording "${ref.recordingId}" was not found in ${recordingsDir}.`
+            : `Tandem recording "${ref.recordingId}" matched multiple folders (${matchedDirs.length}); pass an exact recording number or full UUID.`,
       });
     }
 

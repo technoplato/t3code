@@ -56,7 +56,7 @@ const GoldStandardChildSpec = Schema.Struct({
 
 const GoldStandardTool = Tool.make("t3_gold_standard", {
   description:
-    "Gold Standard Mode engine: init (pins human user messages & server-verified Scribe recording refs; visibility defaults to invisible), understand (runs live cross-family light scouts), evaluate_node (runs invisible zero-output-token commit/milestone/plan DecisionNode check with parent noisy-AND rollup), evaluate/recompose (seals & runs T3-driven 3-route blind P vs A/B cross-family judges with typed outputSchema & runtime calibration), decompose (recursive mitosis), audit (child-thread isolation + independent cross-family meta-auditor), status.",
+    "Gold Standard Mode engine: init (pins human user messages & server-verified Tandem recording refs; visibility defaults to invisible), understand (runs live cross-family light scouts), evaluate_node (runs invisible zero-output-token commit/milestone/plan DecisionNode check with parent noisy-AND rollup), evaluate/recompose (seals & runs T3-driven 3-route blind P vs A/B cross-family judges with typed outputSchema & runtime calibration), decompose (recursive mitosis), audit (child-thread isolation + independent cross-family meta-auditor), status.",
   parameters: Schema.Struct({
     action: Schema.Literals([
       "init",

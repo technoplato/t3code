@@ -13,7 +13,7 @@ const WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /**
  * Strictly app-ID-locked HTTP proxy for InstantDB client runtime routes.
- * Blocks /admin, /dash, /superadmin, and any payload targeting a different InstantDB app (e.g. Scribe).
+ * Blocks /admin, /dash, /superadmin, and any payload targeting a different InstantDB app (e.g. Tandem).
  */
 export async function handleInstantRuntimeHttpProxy(
   req: NodeHttp.IncomingMessage,

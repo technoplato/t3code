@@ -1723,7 +1723,7 @@ export function runAuditOfAuditing(
   for (const slice of state.source?.recordingSlices ?? []) {
     if (!slice.verifiedFromMirror || slice.lines.length === 0) {
       violations.push(
-        `Recording slice ${slice.recordingId} was not loaded and verified from the Scribe mirror.`,
+        `Recording slice ${slice.recordingId} was not loaded and verified from the Tandem mirror.`,
       );
     }
   }
