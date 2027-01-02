@@ -2281,7 +2281,7 @@ it.effect(
   "persists hidden tasks, launches hidden threads, rejects visible thread binding, and keeps hidden thread bindings editable",
   () =>
     Effect.gen(function* () {
-      const launchedInputs = yield* Ref.make<Array<ThreadLaunchService.ThreadLaunchInput>>([]);
+      const launchedHidden = yield* Ref.make<Array<boolean | undefined>>([]);
       const sql = yield* SqlClient.SqlClient;
       const projectId = ProjectId.make("project:hidden-tasks");
       const visibleThreadId = ThreadId.make("thread:visible-target");
@@ -2292,7 +2292,7 @@ it.effect(
         decorateLaunch: (real) => ({
           ...real,
           launch: (input) =>
-            Ref.update(launchedInputs, (all) => [...all, input]).pipe(
+            Ref.update(launchedHidden, (all) => [...all, input.hidden]).pipe(
               Effect.as(makeStubLaunchResult(hiddenThreadId, input)),
             ),
         }),
@@ -2345,9 +2345,7 @@ it.effect(
         assert.strictEqual(listed.tasks.find((entry) => entry.id === created.id)?.hidden, true);
 
         yield* service.runNow({ id: created.id });
-        const launches = yield* Ref.get(launchedInputs);
-        assert.strictEqual(launches.length, 1);
-        assert.strictEqual(launches[0]?.hidden, true);
+        assert.deepEqual(yield* Ref.get(launchedHidden), [true]);
 
         // Once bound to its own hidden thread, subsequent edits succeed cleanly.
         const { task: edited } = yield* service.upsert({
