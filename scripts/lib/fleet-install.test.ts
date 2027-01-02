@@ -7,13 +7,17 @@ import {
   createFleetDevices,
   evaluateFleetSyncPlan,
   formatFleetSummaryTable,
+  isPendingFleetStatus,
   isProfileCoveringDevices,
+  isSameBusyDeferral,
   parseDevicectlAppsJson,
   parseDevicectlDevicesJson,
   parseProvisioningProfilePlistXml,
   patchPbxprojSigningProfiles,
+  resolveDeployExit,
   selectFleetTargets,
   stampPlistBundleVersion,
+  withoutPendingFields,
 } from "./fleet-config.mjs";
 
 const IPHONE_UDID = "00008150-001915CC0178401C";
@@ -278,6 +282,44 @@ describe("patchPbxprojSigningProfiles & stampPlistBundleVersion", () => {
   });
 });
 
+describe("busy deferrals", () => {
+  it("exits 2 for a busy phone or M5, names the command for each, and exits 1 only for a failure", () => {
+    const installed = { id: "laptop", status: "installed" };
+    const phone = resolveDeployExit([installed, { id: "iphone", status: "pending-busy" }]);
+    expect(phone.exitCode).toBe(2);
+    expect(phone.hint).toContain("install:fleet:sync");
+    expect(phone.hint).not.toContain("--swap-m5");
+
+    const m5 = resolveDeployExit([installed, { id: "m5", status: "pending-busy" }]);
+    expect(m5.exitCode).toBe(2);
+    expect(m5.hint).toContain("node scripts/install-fleet.mjs --sync --swap-m5");
+    expect(m5.hint).not.toContain("install:fleet:sync");
+
+    const rows = [{ id: "iphone", status: "pending-busy" }];
+    expect(resolveDeployExit(rows, { allowPending: true }).exitCode).toBe(0);
+    expect(resolveDeployExit([...rows, { id: "ipad", status: "failed" }]).exitCode).toBe(1);
+    expect(resolveDeployExit([installed]).exitCode).toBe(0);
+  });
+
+  it("reports a deferral once until it changes and forgets it after the install", () => {
+    const deferral = {
+      status: "pending-busy",
+      pendingBuildId: "b2",
+      busySignal: "server-presence",
+      busyPhase: "recording",
+      detail: "3s ago",
+    };
+    expect(isSameBusyDeferral(deferral, { ...deferral, detail: "9s ago" })).toBe(true);
+    expect(isSameBusyDeferral(deferral, { ...deferral, busyPhase: "transcribing" })).toBe(false);
+    expect(isSameBusyDeferral(deferral, { ...deferral, pendingBuildId: "b3" })).toBe(false);
+    expect(isSameBusyDeferral({ status: "pending-offline" }, deferral)).toBe(false);
+    expect(withoutPendingFields({ ...deferral, status: "installed" })).toEqual({
+      status: "installed",
+      detail: "3s ago",
+    });
+  });
+});
+
 describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
   it("fast-paths when all non-M5 devices match desiredBuildId and queues pending-offline devices", () => {
     const ids = ["m5", "oldmini", "laptop", "work-macbook", "iphone", "ipad", "vision-pro"];
@@ -343,6 +385,35 @@ describe("evaluateFleetSyncPlan & buildFleetWatchLaunchAgentPlist", () => {
     expect(pendingWithM5Swap.needsWork).toBe(true);
     // M5 must always be queued strictly LAST so its restart never interrupts other pending syncs.
     expect(pendingWithM5Swap.pendingIds).toEqual(["ipad", "m5"]);
+
+    const pendingBusyPlan = evaluateFleetSyncPlan(
+      {
+        desiredBuildId: "b4",
+        artifacts: {
+          macos: { path: "/Users/blackflag/.t3-custom/fleet/latest/macos/T3 Code (Custom).app" },
+        },
+        devices: {
+          m5: {
+            status: "pending-busy",
+            installedBuildId: "b3",
+            pendingBuildId: "b4",
+            stagedAppPath: "/Users/blackflag/.t3-custom/fleet/latest/macos/T3 Code (Custom).app",
+          },
+          oldmini: { status: "installed", installedBuildId: "b4" },
+          laptop: { status: "pending-busy", installedBuildId: "b3", pendingBuildId: "b4" },
+          "work-macbook": { status: "installed", installedBuildId: "b4" },
+          iphone: { status: "pending-busy", installedBuildId: "b3", pendingBuildId: "b4" },
+          ipad: { status: "installed", installedBuildId: "b4" },
+          "vision-pro": { status: "installed", installedBuildId: "b4" },
+        },
+      },
+      ids,
+    );
+    expect(pendingBusyPlan.needsWork).toBe(true);
+    expect(pendingBusyPlan.pendingIds).toEqual(["laptop", "iphone", "m5"]);
+    expect(isPendingFleetStatus("pending-busy")).toBe(true);
+    expect(isPendingFleetStatus("pending-offline")).toBe(true);
+    expect(isPendingFleetStatus("installed")).toBe(false);
   });
 
   it("generates a StartInterval LaunchAgent without KeepAlive and rejects ephemeral fnm paths", () => {

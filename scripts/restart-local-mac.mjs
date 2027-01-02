@@ -2,6 +2,8 @@
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { checkDeviceDictationGate } from "./lib/dictation-gate.mjs";
+import { createFleetDevices } from "./lib/fleet-config.mjs";
 import { refuseHeldApp } from "./lib/held-changes.mjs";
 import {
   evaluateRestartNeed,
@@ -22,6 +24,7 @@ function parseArgs(argv) {
   let sharedHome = process.env.T3CODE_DESKTOP_SHARED_HOME === "1";
   let stateDir = "";
   let force = false;
+  let forceWhileDictating = false;
   let checkOnly = false;
   let mode = "auto"; // "auto" | "sync" | "detached"
   let delayMs = 3_000;
@@ -29,6 +32,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--force") force = true;
+    else if (arg === "--force-while-dictating") forceWhileDictating = true;
     else if (arg === "--check") checkOnly = true;
     else if (arg === "--sync") mode = "sync";
     else if (arg === "--detached") mode = "detached";
@@ -75,10 +79,18 @@ function parseArgs(argv) {
     buildId: buildId || null,
     stateDir: resolvedStateDir,
     force,
+    forceWhileDictating,
     checkOnly,
     mode,
     delayMs,
   };
+}
+
+function reportDeferred(productName, reason) {
+  console.warn(
+    `[restart:mac] ${productName} was not restarted: ${reason} (exit 2). Run this again once dictation ends, or pass --force-while-dictating.`,
+  );
+  process.exitCode = 2;
 }
 
 function printHelp() {
@@ -87,9 +99,12 @@ function printHelp() {
 Usage:
   node scripts/restart-local-mac.mjs [options]
 
+Exits 2 when dictation puts the restart off.
+
 Options:
   --check                     Check whether restart is needed (exit 2 if needed, 0 otherwise)
   --force                     Restart even if running process appears newer than app.asar
+  --force-while-dictating     Manual-only escape hatch: restart even if dictation is active
   --sync                      Wait synchronously for quit, swap, relaunch, and readiness
   --detached                  Schedule restart in a detached helper process
   --delay-ms <ms>             Delay before quitting (default: 3000 when detached, 0 when sync)
@@ -160,6 +175,19 @@ async function main() {
     (opts.mode === "detached" || (opts.mode === "auto" && isRunningInsideMacApp(running)));
 
   if (useDetached) {
+    // The detached helper checks again, but nobody reads its exit code.
+    const gate = await checkDeviceDictationGate({
+      device: {
+        ...createFleetDevices().find((device) => device.role === "macos-local"),
+        productName: opts.productName,
+      },
+      stateDir: opts.stateDir,
+      forceWhileDictating: opts.forceWhileDictating,
+    });
+    if (gate.busy) {
+      reportDeferred(opts.productName, gate.reason);
+      return;
+    }
     const scheduled = scheduleDetachedMacAppRestart({
       installedAppPath: opts.installedAppPath,
       stagedAppPath: opts.stagedAppPath,
@@ -168,6 +196,7 @@ async function main() {
       productName: opts.productName,
       stateDir: opts.stateDir,
       force: opts.force,
+      forceWhileDictating: opts.forceWhileDictating,
       delayMs: opts.delayMs,
     });
     console.log(
@@ -177,7 +206,7 @@ async function main() {
     return;
   }
 
-  await restartInstalledMacApp({
+  const receipt = await restartInstalledMacApp({
     installedAppPath: opts.installedAppPath,
     stagedAppPath: opts.stagedAppPath,
     fleetStatePath: opts.fleetStatePath,
@@ -185,8 +214,10 @@ async function main() {
     productName: opts.productName,
     stateDir: opts.stateDir,
     force: opts.force,
+    forceWhileDictating: opts.forceWhileDictating,
     delayMs: opts.mode === "sync" && process.argv.includes("--delay-ms") ? opts.delayMs : 0,
   });
+  if (receipt.status === "deferred-busy") reportDeferred(opts.productName, receipt.reason);
 }
 
 main().catch((error) => {

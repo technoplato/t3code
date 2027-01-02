@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { BackgroundActivity } from "@t3tools/client-runtime/rpc";
 import {
   VoiceInputController,
   resolveVoiceInputState,
@@ -20,6 +21,7 @@ import { Platform } from "nitro-ui-core";
 import { useSyncExternalStore } from "react";
 
 import { translatableMessage } from "@t3tools/client-runtime/errors";
+import { setNitroVoiceInputActivity } from "../../connection/backgroundActivity.ts";
 import { useMessages } from "../../i18n/messages.ts";
 import { onAppStateChange } from "../../platform/deviceSignals.ts";
 import { whenLaunchSettled } from "../../platform/startupTrace.ts";
@@ -176,6 +178,7 @@ class GlobalVoiceSession {
   private controller: VoiceInputController | null = null;
   private target: VoiceInputTarget | null = null;
   private snapshot: VoiceInputSnapshot = EMPTY_SNAPSHOT;
+  private activeStartedAtMs: number | null = null;
   private readonly listeners = new Set<() => void>();
   private meteringTimer: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -353,6 +356,18 @@ class GlobalVoiceSession {
 
   private handleStateChange(state: VoiceInputState): void {
     if (state.phase === "idle" && this.target?.recordingHandler) this.target = null;
+    if (voiceInputBlocksSubmission(state)) {
+      this.activeStartedAtMs ??= Date.now();
+    } else {
+      this.activeStartedAtMs = null;
+    }
+    setNitroVoiceInputActivity(
+      BackgroundActivity.voiceInputActivityFromState({
+        phase: state.phase,
+        startedAtMs: this.activeStartedAtMs,
+        ownerKey: this.target?.ownerKey ?? null,
+      }),
+    );
     const previousPhase = this.snapshot.state.phase;
     let elapsedSeconds = this.snapshot.elapsedSeconds;
     let levels = this.snapshot.levels;
@@ -436,6 +451,8 @@ class GlobalVoiceSession {
   }
 
   dispose(): void {
+    this.activeStartedAtMs = null;
+    setNitroVoiceInputActivity(undefined);
     if (this.silenceTimer !== null) clearTimeout(this.silenceTimer);
     this.silenceTimer = null;
     this.unsubscribeRoute?.();

@@ -1,4 +1,5 @@
 import { useMessages } from "gt-react-native";
+import { BackgroundActivity } from "@t3tools/client-runtime/rpc";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { useAtomValue } from "@effect/atom-react";
 import { AudioModule, RecordingPresets, type RecordingStatus } from "expo-audio";
@@ -39,6 +40,7 @@ import {
 import { subscribeAppActive } from "../../lib/appState";
 import { makePermissionStatusAtom } from "../../lib/permissionStatusAtom";
 import { whenLaunchSettled } from "../../lib/launchSettled";
+import { setMobileVoiceInputActivity } from "../../connection/background-activity";
 import {
   acquireAudioSession,
   activateAudioSession,
@@ -250,7 +252,27 @@ export const voiceInputAtom = Atom.make((get) => {
       session.controller.cancel();
     }
   });
+  let dictationStartedAtMs: number | null = null;
+  const syncVoiceActivity = () => {
+    const { state, ownerKey } = session.getSnapshot();
+    if (voiceInputBlocksSubmission(state)) {
+      dictationStartedAtMs ??= Date.now();
+    } else {
+      dictationStartedAtMs = null;
+    }
+    setMobileVoiceInputActivity(
+      BackgroundActivity.voiceInputActivityFromState({
+        phase: state.phase,
+        startedAtMs: dictationStartedAtMs,
+        ownerKey,
+      }),
+    );
+  };
+  const unsubscribeSessionActivity = session.subscribe(syncVoiceActivity);
+  syncVoiceActivity();
   get.addFinalizer(() => {
+    unsubscribeSessionActivity();
+    setMobileVoiceInputActivity(undefined);
     permission.dispose();
     session.dispose();
     recorder.release();

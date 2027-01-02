@@ -139,6 +139,26 @@ export function stampPlistBundleVersion(
   buildNumber: string | number,
 ): { readonly text: string; readonly changed: boolean };
 
+export function isPendingFleetStatus(status: string | null | undefined): boolean;
+
+export function withoutBusyFields(
+  record: Readonly<Record<string, unknown>> | null | undefined,
+): Record<string, unknown>;
+
+export function withoutPendingFields(
+  record: Readonly<Record<string, unknown>> | null | undefined,
+): Record<string, unknown>;
+
+export function isSameBusyDeferral(
+  previous: Readonly<Record<string, unknown>> | null | undefined,
+  next: Readonly<Record<string, unknown>> | null | undefined,
+): boolean;
+
+export function resolveDeployExit(
+  rows: ReadonlyArray<{ readonly id: string; readonly status: string }>,
+  options?: { readonly allowPending?: boolean },
+): { readonly exitCode: 0 | 1 | 2; readonly hint: string | null };
+
 export function evaluateFleetSyncPlan(
   state: {
     readonly desiredBuildId?: string | null;

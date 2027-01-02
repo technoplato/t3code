@@ -3032,6 +3032,10 @@ export const layerServerConfigWsRpc = (options: {
     }),
   );
 
+// Every connection builds its own RPC server, which numbers its one client 0. Tabs share a session
+// and a clientId, so remote open needs an id of its own to keep one tab off another's dictation.
+let nextRemoteOpenConnectionId = 0;
+
 export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSessionId) =>
   ServerLifecycleAndTelemetryWsRpcGroup.toLayer(
     Effect.gen(function* () {
@@ -3040,6 +3044,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const clientViewExport = yield* ClientViewExport.ClientViewExport;
       const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
+      const remoteOpenConnectionId = RpcClientId.make(nextRemoteOpenConnectionId++);
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
       yield* Effect.addFinalizer(() =>
@@ -3052,11 +3057,11 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
                   .removeRpcClient(currentSessionId, clientId)
                   .pipe(
                     Effect.andThen(clientViewExport.removeRpcClient(currentSessionId, clientId)),
-                    Effect.andThen(remoteOpen.removeRpcClient(currentSessionId, clientId)),
                   ),
               { discard: true },
             ),
           ),
+          Effect.andThen(remoteOpen.removeRpcClient(currentSessionId, remoteOpenConnectionId)),
           Effect.ignore,
         ),
       );
@@ -3089,11 +3094,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
               ),
             ),
             Effect.andThen(
-              remoteOpen.reportClientActivity(
-                currentSessionId,
-                RpcClientId.make(metadata.client.id),
-                input,
-              ),
+              remoteOpen.reportClientActivity(currentSessionId, remoteOpenConnectionId, input),
             ),
           ),
         [WS_METHODS.remoteOpenListDevices]: (_input) =>
@@ -5531,6 +5532,8 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
+    // A Context.Reference: read per connection, it would resolve to its no-op default.
+    const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(
@@ -5551,7 +5554,12 @@ export const layer = Layer.unwrap(
               // Handler-context reporters see only request defects, not server-wide defects.
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
-              Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+              Layer.provide(
+                Layer.merge(
+                  Layer.succeed(SqlClient.SqlClient, sql),
+                  Layer.succeed(RemoteOpenService.RemoteOpenService, remoteOpen),
+                ),
+              ),
               // Installs outlive the connection that started them and lock across clients.
               Layer.provide(
                 Layer.succeed(

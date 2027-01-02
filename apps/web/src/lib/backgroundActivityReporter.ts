@@ -1,5 +1,6 @@
 import { type ConnectionTarget, EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import {
+  BackgroundActivity,
   EnvironmentRpcSubscriptionObserver,
   request,
   type EnvironmentRpcSubscriptionObservation,
@@ -76,6 +77,9 @@ interface RetainedScope {
 
 const retainedScopes = new Map<string, RetainedScope>();
 const retainedScopeListeners = new Set<() => void>();
+const webVoiceInputActivity = BackgroundActivity.createVoiceInputActivityBridge();
+
+export const setWebVoiceInputActivity = webVoiceInputActivity.update;
 
 function notifyRetainedScopesChanged(): void {
   for (const listener of retainedScopeListeners) {
@@ -148,6 +152,7 @@ function createActivityReport(
     }
   }
   const view = clientViewFor(environmentId);
+  const voiceInput = webVoiceInputActivity.current();
   return {
     environmentId,
     clientId: getClientId(),
@@ -161,6 +166,7 @@ function createActivityReport(
     observedAt: DateTime.makeUnsafe(observedAtMs),
     identity: clientViewIdentity(target),
     ...(view === undefined ? {} : { view }),
+    ...(voiceInput === undefined ? {} : { voiceInput }),
   };
 }
 
@@ -174,6 +180,7 @@ function reportFingerprint(report: ClientActivityReportInput): string {
     report.appState,
     report.scopes,
     report.view ?? null,
+    report.voiceInput ?? null,
   ]);
 }
 
@@ -251,6 +258,10 @@ export const layer = Layer.effectDiscard(
     const layerScope = yield* Effect.scope;
     const reportRequests = yield* Queue.sliding<void>(1);
     const requestReport = () => Queue.offerUnsafe(reportRequests, undefined);
+    // Voice dictation transitions bypass the 250ms debounce so active=true/false lands immediately.
+    const immediateReports = yield* Queue.sliding<void>(1);
+    const requestImmediateReport = () => Queue.offerUnsafe(immediateReports, undefined);
+    const isVoiceInputActive = () => webVoiceInputActivity.current()?.active === true;
     const lastSentByEnvironment = new Map<EnvironmentId, LastSentReport>();
     const inFlightByEnvironment = new Map<EnvironmentId, ReportAttempt>();
     const latestAttemptByEnvironment = new Map<EnvironmentId, ReportAttempt>();
@@ -329,7 +340,7 @@ export const layer = Layer.effectDiscard(
       requestReport();
     };
     const handleVisibilityChange = () => {
-      if (!isPageInView(window)) {
+      if (!isPageInView(window) && !isVoiceInputActive()) {
         cancelAllPendingRetries();
       }
       requestReport();
@@ -410,7 +421,7 @@ export const layer = Layer.effectDiscard(
               retryRecord.cancelled ||
               pendingRetryByEnvironment.get(environmentId) !== retryRecord ||
               latestAttemptByEnvironment.get(environmentId)?.attemptSeq !== attemptSeq ||
-              !isPageInView(window)
+              (!isPageInView(window) && !isVoiceInputActive())
             ) {
               return;
             }
@@ -502,7 +513,8 @@ export const layer = Layer.effectDiscard(
             lastInteractionAtMs,
             observedAtMs,
           );
-          if (attemptIsRetry && !payload.visible) {
+          const voiceActive = payload.voiceInput?.active === true;
+          if (attemptIsRetry && !payload.visible && !voiceActive) {
             return;
           }
           const fingerprint = reportFingerprint(payload);
@@ -513,8 +525,10 @@ export const layer = Layer.effectDiscard(
             previous.generation === generation &&
             previous.reassertEpoch === attemptReassertEpoch &&
             previous.fingerprint === fingerprint;
+          // A skipped dictation heartbeat waits a whole interval more, past the server's lease.
           if (
             unchanged &&
+            !voiceActive &&
             observedAtNanos >= previous.sentAtNanos &&
             observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS
           ) {
@@ -576,7 +590,12 @@ export const layer = Layer.effectDiscard(
                 }
                 if (Exit.isFailure(exit)) {
                   lastSentByEnvironment.delete(environmentId);
-                  if (!attemptIsRetry && payload.visible && !disposed && isPageInView(window)) {
+                  if (
+                    !attemptIsRetry &&
+                    (payload.visible || voiceActive) &&
+                    !disposed &&
+                    (isPageInView(window) || isVoiceInputActive())
+                  ) {
                     yield* scheduleRetry(environmentId, currentEntry, attemptSeq);
                   }
                   return;
@@ -623,9 +642,11 @@ export const layer = Layer.effectDiscard(
       ),
       (stop) => Effect.sync(stop),
     );
+    let removeVoiceListener = () => {};
     yield* Effect.acquireRelease(
       Effect.sync(() => {
         retainedScopeListeners.add(requestReport);
+        removeVoiceListener = webVoiceInputActivity.onChange(requestImmediateReport);
         stopWatchingView = subscribePageInView(handleVisibilityChange, window);
         window.addEventListener("focus", requestReport);
         window.addEventListener("blur", requestReport);
@@ -643,6 +664,7 @@ export const layer = Layer.effectDiscard(
             cancelPendingLookup(environmentId);
           }
           retainedScopeListeners.delete(requestReport);
+          removeVoiceListener();
           stopWatchingView();
           window.removeEventListener("focus", requestReport);
           window.removeEventListener("blur", requestReport);
@@ -666,8 +688,20 @@ export const layer = Layer.effectDiscard(
       Stream.runForEach(() => report),
       Effect.forkScoped,
     );
+    yield* Stream.fromQueue(immediateReports).pipe(
+      Stream.runForEach(() => report),
+      Effect.forkScoped,
+    );
     yield* Effect.sync(requestReport).pipe(
       Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)),
+      Effect.forkScoped,
+    );
+    yield* Effect.sync(() => {
+      if (isVoiceInputActive()) requestImmediateReport();
+    }).pipe(
+      Effect.repeat(
+        Schedule.spaced(`${BackgroundActivity.VOICE_INPUT_HEARTBEAT_INTERVAL_MS} millis`),
+      ),
       Effect.forkScoped,
     );
   }),

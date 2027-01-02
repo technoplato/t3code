@@ -35,6 +35,7 @@ import {
   layer,
   observeBackgroundActivitySubscription,
   retainedBackgroundScopes,
+  setWebVoiceInputActivity,
 } from "./backgroundActivityReporter.ts";
 
 describe("wasRecentlyInteracted", () => {
@@ -94,6 +95,7 @@ describe("layer", () => {
   });
 
   afterEach(() => {
+    setWebVoiceInputActivity(undefined);
     vi.unstubAllGlobals();
   });
 
@@ -270,6 +272,8 @@ describe("layer", () => {
       let setHidden: (hidden: boolean) => void = () => {};
       Object.assign(window, {
         desktopBridge: {
+          getAppBranding: () => null,
+          getClientPlatform: () => "darwin",
           onWindowHiddenStateChange: (listener: typeof setHidden) => {
             setHidden = listener;
           },
@@ -791,6 +795,60 @@ describe("layer", () => {
             yield* release;
           }),
         );
+      }),
+  );
+
+  it.effect(
+    "flushes voiceInput active transitions immediately without waiting for the 250ms debounce",
+    () =>
+      Effect.gen(function* () {
+        const entries = yield* SubscriptionRef.make(
+          new Map([[EnvironmentId.make("environment-voice-immediate"), { enabled: true }]]),
+        );
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          run: () => Effect.void,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        yield* Layer.build(
+          layer.pipe(
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        );
+        yield* TestClock.adjust("300 millis");
+        expect(reports).toHaveLength(1);
+        expect(reports[0]?.voiceInput).toBeUndefined();
+
+        setWebVoiceInputActivity({
+          active: true,
+          phase: "recording",
+          startedAtMs: 55_000,
+          ownerKey: "composer:1",
+        });
+        yield* TestClock.adjust("10 millis");
+        expect(reports).toHaveLength(2);
+        expect(reports[1]?.voiceInput).toEqual({
+          active: true,
+          phase: "recording",
+          startedAtMs: 55_000,
+          ownerKey: "composer:1",
+        });
+
+        setWebVoiceInputActivity(undefined);
+        yield* TestClock.adjust("10 millis");
+        expect(reports).toHaveLength(3);
+        expect(reports[2]?.voiceInput).toBeUndefined();
+
+        // Dictation that starts 10s before the next 20s tick still renews on that tick.
+        const untilTickMs = 20_000 - ((yield* Clock.currentTimeMillis) % 20_000);
+        yield* TestClock.adjust(`${untilTickMs + 10_000} millis`);
+        reports.length = 0;
+        setWebVoiceInputActivity({ active: true, phase: "recording", ownerKey: "composer:1" });
+        yield* TestClock.adjust("10 millis");
+        expect(reports).toHaveLength(1);
+        yield* TestClock.adjust("10 seconds");
+        expect(reports).toHaveLength(2);
+        expect(reports[1]?.voiceInput).toMatchObject({ active: true, phase: "recording" });
       }),
   );
 });

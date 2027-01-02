@@ -11,6 +11,7 @@ import { environmentThreadDetails, threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { buildThreadRouteParams } from "../threadRoutes";
 import { newMessageId } from "../lib/utils";
+import { getActiveVoiceInputStatus } from "../speech/voiceInputSession";
 
 function readLatestAssistantMessageForThread(ref: ScopedThreadRef): {
   readonly text: string;
@@ -94,6 +95,7 @@ export function useDesktopControlHandler() {
       },
       getChatControl: getDesktopChatControl,
       getSidebarControl: getDesktopSidebarControl,
+      getVoiceInputStatus: getActiveVoiceInputStatus,
     });
 
   return { handle };

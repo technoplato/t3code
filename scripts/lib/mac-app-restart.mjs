@@ -10,6 +10,8 @@ import {
   ANTIGRAVITY_STRIPPED_ENV_PREFIXES,
 } from "../../packages/shared/src/antigravityEnv.mjs";
 import { sendControlRequest } from "../t3-control.mjs";
+import { checkDeviceDictationGate } from "./dictation-gate.mjs";
+import { withoutBusyFields, withoutPendingFields } from "./fleet-config.mjs";
 
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 25_000;
 const DEFAULT_STALL_QUIT_WAIT_MS = 5_000;
@@ -904,17 +906,50 @@ export function recordM5InstalledInFleetState(
     const resolvedBuildId =
       buildId ?? prev.pendingBuildId ?? state.desiredBuildId ?? prev.installedBuildId ?? null;
     const nextM5 = {
-      ...prev,
+      ...withoutPendingFields(prev),
       status: "installed",
       installedBuildId: resolvedBuildId,
       updatedAt: new Date(now()).toISOString(),
       detail,
     };
-    delete nextM5.pendingBuildId;
     delete nextM5.stagedAppPath;
     delete nextM5.restartHelperPid;
     state.devices.m5 = nextM5;
     state.updatedAt = new Date(now()).toISOString();
+    writeJsonFileAtomic(fleetStatePath, state);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function recordM5DeferredBusyInFleetState(
+  fleetStatePath,
+  { buildId = null, stagedAppPath = null, gate, now = () => Date.now() },
+) {
+  if (!fleetStatePath || !NodeFS.existsSync(fleetStatePath)) {
+    return false;
+  }
+  try {
+    const state = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
+    if (!state || typeof state !== "object") return false;
+    state.devices = state.devices ?? {};
+    const prev = state.devices.m5 ?? {};
+    const nowIso = new Date(now()).toISOString();
+    const nextM5 = {
+      ...prev,
+      status: "pending-busy",
+      pendingBuildId: buildId ?? prev.pendingBuildId ?? state.desiredBuildId ?? null,
+      stagedAppPath: stagedAppPath ?? prev.stagedAppPath ?? state.artifacts?.macos?.path ?? null,
+      busySignal: gate?.signal ?? null,
+      busyPhase: gate?.phase ?? null,
+      lastAttemptAt: nowIso,
+      updatedAt: nowIso,
+      detail: `deferred (${gate?.reason ?? "active dictation"}); staged build awaits --sync --swap-m5`,
+    };
+    delete nextM5.restartHelperPid;
+    state.devices.m5 = nextM5;
+    state.updatedAt = nowIso;
     writeJsonFileAtomic(fleetStatePath, state);
     return true;
   } catch {
@@ -936,7 +971,7 @@ function recordM5SwapFailureInFleetState(
     const prev = state.devices.m5 ?? {};
     const nowIso = new Date(now()).toISOString();
     const nextM5 = {
-      ...prev,
+      ...withoutBusyFields(prev),
       status: "pending-swap",
       pendingBuildId: buildId ?? prev.pendingBuildId ?? state.desiredBuildId ?? null,
       stagedAppPath: stagedAppPath ?? prev.stagedAppPath ?? state.artifacts?.macos?.path ?? null,
@@ -968,6 +1003,7 @@ export async function restartInstalledMacApp(options) {
     productName,
     stateDir,
     force = false,
+    forceWhileDictating = false,
     delayMs = 0,
     shutdownTimeoutMs = DEFAULT_SHUTDOWN_TIMEOUT_MS,
     stallQuitWaitMs = DEFAULT_STALL_QUIT_WAIT_MS,
@@ -1031,6 +1067,51 @@ export async function restartInstalledMacApp(options) {
       });
     }
   };
+  const runDictationGate = async () => {
+    if (forceWhileDictating) {
+      return {
+        busy: false,
+        bypassed: true,
+        signal: null,
+        source: null,
+        phase: null,
+        clientId: null,
+        reason: "bypassed (--force-while-dictating)",
+      };
+    }
+    if (typeof deps.checkDictationGate === "function") {
+      return deps.checkDictationGate();
+    }
+    if (!stateDir && deps.listProcesses) {
+      return {
+        busy: false,
+        bypassed: false,
+        signal: null,
+        source: null,
+        phase: null,
+        clientId: null,
+        reason: "clear",
+      };
+    }
+    return checkDeviceDictationGate({
+      device: {
+        id: "m5",
+        label: "This M5",
+        role: "macos-local",
+        platform: "macos",
+        productName,
+      },
+      stateDir,
+      forceWhileDictating,
+      nowMs: now(),
+      skipHostProcessProbes: Boolean(deps.listProcesses),
+      deps: {
+        queryControl,
+        checkPidAlive: isPidAlive,
+        ...(deps.listProcesses ? { fetchFn: null } : {}),
+      },
+    });
+  };
 
   if (delayMs > 0) {
     log(`[restart:mac] Waiting ${delayMs}ms before graceful restart...`);
@@ -1075,6 +1156,35 @@ export async function restartInstalledMacApp(options) {
         `[restart:mac] ${productName} (pid ${decision.pids.join(", ")}) is already running the installed build; no restart needed.`,
       );
     }
+    return receipt;
+  }
+
+  const dictationGate = await runDictationGate();
+  if (dictationGate?.busy) {
+    if (fleetStatePath) {
+      recordM5DeferredBusyInFleetState(fleetStatePath, {
+        buildId,
+        stagedAppPath,
+        gate: dictationGate,
+        now,
+      });
+    }
+    const receipt = {
+      status: "deferred-busy",
+      reason: dictationGate.reason,
+      dictationGate,
+      installedAppPath,
+      ...(stagedAppPath ? { stagedAppPath } : {}),
+      swapped: false,
+      oldPids: decision.pids,
+      newPid: decision.pids[0] ?? null,
+      autoResume,
+      completedAt: new Date(now()).toISOString(),
+    };
+    writeStatusReceipt(statusPath, receipt);
+    log(
+      `[restart:mac] Deferred ${productName} swap/restart: ${dictationGate.reason} (signal=${dictationGate.signal}, phase=${dictationGate.phase}).`,
+    );
     return receipt;
   }
 
@@ -1454,6 +1564,7 @@ export async function recoverPendingM5Swap({
   installedAppPath,
   productName,
   stateDir,
+  forceWhileDictating = false,
   delayMs = DEFAULT_DETACHED_DELAY_MS,
   skipCodesignVerify = false,
   skipLaunchServices = false,
@@ -1465,7 +1576,7 @@ export async function recoverPendingM5Swap({
   }
   const state = JSON.parse(NodeFS.readFileSync(fleetStatePath, "utf8"));
   const m5Record = state?.devices?.m5;
-  if (!m5Record || m5Record.status !== "pending-swap") {
+  if (!m5Record || (m5Record.status !== "pending-swap" && m5Record.status !== "pending-busy")) {
     return { status: "not-pending" };
   }
 
@@ -1492,6 +1603,49 @@ export async function recoverPendingM5Swap({
   const scheduleDetached = deps.scheduleDetached ?? scheduleDetachedMacAppRestart;
   const now = deps.now ?? (() => Date.now());
 
+  if (!forceWhileDictating) {
+    const gate =
+      typeof deps.checkDictationGate === "function"
+        ? await deps.checkDictationGate()
+        : stateDir || !deps.listProcesses
+          ? await checkDeviceDictationGate({
+              device: {
+                id: "m5",
+                label: "This M5",
+                role: "macos-local",
+                platform: "macos",
+                productName,
+              },
+              stateDir,
+              forceWhileDictating,
+              nowMs: now(),
+              skipHostProcessProbes: Boolean(deps.listProcesses),
+              deps: {
+                checkPidAlive: isPidAlive,
+                ...(deps.listProcesses ? { fetchFn: null } : {}),
+              },
+            })
+          : null;
+    if (gate?.busy) {
+      recordM5DeferredBusyInFleetState(fleetStatePath, {
+        buildId: targetBuildId,
+        stagedAppPath,
+        gate,
+        now,
+      });
+      log(
+        `[restart:mac] Deferred pending M5 swap: ${gate.reason} (signal=${gate.signal}, phase=${gate.phase}).`,
+      );
+      return {
+        status: "deferred-busy",
+        reason: gate.reason,
+        signal: gate.signal,
+        phase: gate.phase,
+        stagedAppPath,
+      };
+    }
+  }
+
   const running = listProcesses();
   if (running.length > 0 && isInsideMacApp(running)) {
     const scheduled = scheduleDetached({
@@ -1502,10 +1656,12 @@ export async function recoverPendingM5Swap({
       productName,
       stateDir,
       force: true,
+      forceWhileDictating,
       delayMs,
     });
     state.devices.m5 = {
-      ...m5Record,
+      ...withoutBusyFields(m5Record),
+      status: "pending-swap",
       restartHelperPid: scheduled.pid,
       updatedAt: new Date(now()).toISOString(),
       detail: `swap & restart scheduled (helper pid ${scheduled.pid})`,
@@ -1527,6 +1683,7 @@ export async function recoverPendingM5Swap({
     productName,
     stateDir,
     force: true,
+    forceWhileDictating,
     skipCodesignVerify,
     skipLaunchServices,
     log,
@@ -1546,6 +1703,7 @@ export function scheduleDetachedMacAppRestart({
   productName,
   stateDir,
   force = true,
+  forceWhileDictating = false,
   delayMs = DEFAULT_DETACHED_DELAY_MS,
   logPath = stateDir
     ? NodePath.join(stateDir, "logs", "install-restart.log")
@@ -1574,6 +1732,7 @@ export function scheduleDetachedMacAppRestart({
     ...(buildId ? ["--build-id", buildId] : []),
     ...(stateDir ? ["--state-dir", stateDir] : []),
     ...(force ? ["--force"] : []),
+    ...(forceWhileDictating ? ["--force-while-dictating"] : []),
   ];
   try {
     const childEnv = {
@@ -1620,15 +1779,21 @@ function shellQuote(value) {
 }
 
 /**
- * Build a POSIX shell script run via `ssh <host> sh -s` that receives a `ditto -c -k --keepParent`
- * archive of `<productName>.app` on stdin, stages + strips quarantine + verifies code signature +
- * atomically swaps `/Applications/<productName>.app`, and gracefully restarts it if running.
+ * Build a POSIX shell script that installs a `ditto -c -k --keepParent` archive of
+ * `<productName>.app` from stdin and gracefully restarts the app if it runs. A caller that must
+ * look again after the transfer runs it in phases: `stage` reads and verifies the archive without
+ * touching the installed app, then `swap` installs it or `discard` deletes it.
  */
 export function buildRemoteMacInstallAndRestartScript({
   productName,
   defaultHomeDirName = ".t3-custom",
   restart = true,
+  phase = "all",
+  stageToken = null,
 }) {
+  if (phase !== "all" && !/^[\w-]+$/.test(stageToken ?? "")) {
+    throw new Error(`Remote install phase "${phase}" needs a stage token.`);
+  }
   const appName = `${productName}.app`;
   const installedAppPath = `/Applications/${appName}`;
   const execPath = `${installedAppPath}/Contents/MacOS/${productName}`;
@@ -1643,25 +1808,41 @@ PRODUCT_NAME=${shellQuote(productName)}
 INSTALLED_APP=${shellQuote(installedAppPath)}
 EXEC_PATH=${shellQuote(execPath)}
 HOME_DIR_REL=${shellQuote(homeDirRel)}
-STAGING_DIR="/Applications/.$APP_NAME.staging.$$"
+STAGING_DIR="/Applications/.$APP_NAME.staging.${phase === "all" ? "$$" : `gate-${stageToken}`}"
+STAGING_APP="$STAGING_DIR/$APP_NAME"
 BACKUP_APP="/Applications/.$APP_NAME.backup.$$"
 
 cleanup() {
   rm -rf "$STAGING_DIR"
 }
 trap cleanup EXIT
-
-rm -rf "$STAGING_DIR" "$BACKUP_APP"
+${
+  phase === "discard"
+    ? "exit 0"
+    : phase === "swap"
+      ? `if [ ! -d "$STAGING_APP" ]; then
+  echo "[install:mac][remote] Staged app not found at $STAGING_APP" >&2
+  exit 1
+fi`
+      : `
+${phase === "stage" ? `rm -rf "/Applications/.$APP_NAME.staging.gate-"*` : `rm -rf "$STAGING_DIR" "$BACKUP_APP"`}
 mkdir -p "$STAGING_DIR"
 /usr/bin/ditto -x -k - "$STAGING_DIR"
-STAGING_APP="$STAGING_DIR/$APP_NAME"
 if [ ! -d "$STAGING_APP" ]; then
   echo "[install:mac][remote] Extracted app not found at $STAGING_APP" >&2
   exit 1
 fi
 
 /usr/bin/xattr -dr com.apple.quarantine "$STAGING_APP" 2>/dev/null || true
-/usr/bin/codesign --verify --deep --strict "$STAGING_APP"
+/usr/bin/codesign --verify --deep --strict "$STAGING_APP"${
+          phase === "stage"
+            ? `
+trap - EXIT
+echo "[install:mac][remote] Staged $STAGING_APP; $INSTALLED_APP is untouched."
+exit 0`
+            : ""
+        }`
+}
 
 find_main_pids() {
   _ps_out="$(LC_ALL=C /bin/ps -axo pid=,command=)" || {

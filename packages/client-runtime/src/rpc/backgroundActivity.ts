@@ -2,9 +2,12 @@ import type {
   BackgroundScope,
   ClientActivityIdentity,
   ClientActivityReportInput,
+  ClientActivityVoiceInput,
 } from "@t3tools/contracts/background";
 import type { ConnectionTarget } from "../connection/model.ts";
+import { setBackgroundUse } from "../connection/backgroundUse.ts";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { VoiceInputPhase } from "../voice-input/controller.ts";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -25,6 +28,8 @@ import {
 } from "./client.ts";
 
 const REPORT_INTERVAL_MS = 75_000;
+// Active dictation keeps a shorter server lease (45s), so renew every 20s while dictating.
+export const VOICE_INPUT_HEARTBEAT_INTERVAL_MS = 20_000;
 // Capped tightly so a stalled lookup cannot push renewals past the 120s lease.
 const STATE_LOOKUP_TIMEOUT_MS = 2_000;
 // Shorter than the interval, so a report that never settles cannot hold up the next one.
@@ -77,7 +82,87 @@ function reportFingerprint(report: ClientActivityReportInput): string {
     report.recentlyInteracted,
     report.appState,
     report.scopes,
+    report.voiceInput ?? null,
   ]);
+}
+
+const MAX_VOICE_OWNER_KEY_LENGTH = 256;
+
+export function voiceInputActivityFromState(input: {
+  readonly phase: VoiceInputPhase;
+  readonly startedAtMs?: number | null | undefined;
+  readonly ownerKey?: string | null | undefined;
+}): ClientActivityVoiceInput | undefined {
+  if (
+    input.phase !== "preparing" &&
+    input.phase !== "recording" &&
+    input.phase !== "transcribing" &&
+    input.phase !== "post-processing"
+  ) {
+    return undefined;
+  }
+  const ownerKey =
+    typeof input.ownerKey === "string" && input.ownerKey.length > 0
+      ? input.ownerKey.slice(0, MAX_VOICE_OWNER_KEY_LENGTH)
+      : undefined;
+  const startedAtMs =
+    typeof input.startedAtMs === "number" && Number.isFinite(input.startedAtMs)
+      ? input.startedAtMs
+      : undefined;
+  return {
+    active: true,
+    phase: input.phase,
+    ...(startedAtMs === undefined ? {} : { startedAtMs }),
+    ...(ownerKey === undefined ? {} : { ownerKey }),
+  };
+}
+
+function voiceInputActivityFingerprint(voiceInput: ClientActivityVoiceInput | undefined): string {
+  if (voiceInput === undefined || !voiceInput.active) return "inactive";
+  return JSON.stringify([
+    true,
+    voiceInput.phase ?? "recording",
+    voiceInput.startedAtMs ?? null,
+    voiceInput.ownerKey ?? null,
+  ]);
+}
+
+/** Live dictation state observed by a background activity reporter. */
+export interface VoiceInputActivitySource {
+  readonly current: () => ClientActivityVoiceInput | undefined;
+  readonly onChange: (listener: () => void) => () => void;
+}
+
+export interface VoiceInputActivityBridge extends VoiceInputActivitySource {
+  readonly update: (next: ClientActivityVoiceInput | undefined) => void;
+}
+
+/** Deduplicating bridge so high-frequency metering updates never trigger redundant RPC reports. */
+export function createVoiceInputActivityBridge(): VoiceInputActivityBridge {
+  let currentValue: ClientActivityVoiceInput | undefined;
+  let currentFingerprint = "inactive";
+  const listeners = new Set<() => void>();
+  return {
+    current: () => currentValue,
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    update: (next) => {
+      const normalized = next?.active === true ? next : undefined;
+      const nextFingerprint = voiceInputActivityFingerprint(normalized);
+      if (nextFingerprint === currentFingerprint) return;
+      currentValue = normalized;
+      currentFingerprint = nextFingerprint;
+      for (const listener of listeners) {
+        try {
+          listener();
+        } catch {}
+      }
+    },
+  };
 }
 
 /** The app's lifecycle state as the platform reports it (`active`, `inactive`, `background`). */
@@ -135,6 +220,7 @@ export function makeBackgroundActivity<R>(options: {
   readonly clientId: Effect.Effect<string, never, R>;
   readonly appState: AppStateSource;
   readonly identity?: (target: ConnectionTarget | undefined) => ClientActivityIdentity;
+  readonly voiceInput?: VoiceInputActivitySource;
 }) {
   interface RetainedScope {
     readonly environmentId: EnvironmentId;
@@ -218,6 +304,10 @@ export function makeBackgroundActivity<R>(options: {
       // Android pauses JS timers in the background, so a debounced report would wait for the
       // next foreground, and hosts would keep treating this device as visible until its lease ends.
       const backgroundReports = yield* Queue.sliding<void>(1);
+      // Dictation transitions bypass the 250ms debounce in both foreground and background so the
+      // server learns active=true / active=false before any installer check can race it.
+      const immediateReports = yield* Queue.sliding<void>(1);
+      const requestImmediateReport = () => Queue.offerUnsafe(immediateReports, undefined);
       const lastSentByEnvironment = new Map<EnvironmentId, LastSentReport>();
       const inFlightByEnvironment = new Map<EnvironmentId, ReportAttempt>();
       const latestAttemptByEnvironment = new Map<EnvironmentId, ReportAttempt>();
@@ -230,6 +320,18 @@ export function makeBackgroundActivity<R>(options: {
       let lifecycleVersion = 0;
       let nextAttemptSeq = 0;
       let disposed = false;
+      let lastVoiceFingerprint = voiceInputActivityFingerprint(options.voiceInput?.current());
+      let enabledEnvironmentIds: ReadonlyArray<EnvironmentId> = [];
+
+      const readActiveVoiceInput = (): ClientActivityVoiceInput | undefined => {
+        const current = options.voiceInput?.current();
+        return current?.active === true ? current : undefined;
+      };
+      const isVoiceInputActive = () => readActiveVoiceInput() !== undefined;
+      const syncVoiceBackgroundUse = () => {
+        if (options.voiceInput === undefined) return;
+        setBackgroundUse("voice-input", isVoiceInputActive() ? enabledEnvironmentIds : []);
+      };
 
       const cancelPendingLookup = (environmentId: EnvironmentId) => {
         const pending = lookupInFlightByEnvironment.get(environmentId);
@@ -281,7 +383,9 @@ export function makeBackgroundActivity<R>(options: {
       };
 
       const scheduleCurrentStateReport = () => {
-        if (!isForeground(appState)) {
+        if (isVoiceInputActive()) {
+          requestImmediateReport();
+        } else if (!isForeground(appState)) {
           Queue.offerUnsafe(backgroundReports, undefined);
         } else {
           requestReport();
@@ -299,11 +403,11 @@ export function makeBackgroundActivity<R>(options: {
       const syncStateWatchers = Effect.fn("BackgroundActivity.syncStateWatchers")(function* (
         entries: ReadonlyMap<EnvironmentId, { readonly enabled: boolean }>,
       ) {
-        const enabledIds = new Set(
-          [...entries.entries()]
-            .filter(([, entry]) => entry.enabled)
-            .map(([environmentId]) => environmentId),
-        );
+        enabledEnvironmentIds = [...entries.entries()]
+          .filter(([, entry]) => entry.enabled)
+          .map(([environmentId]) => environmentId);
+        const enabledIds = new Set(enabledEnvironmentIds);
+        syncVoiceBackgroundUse();
         pruneDisabledEnvironments(enabledIds);
         for (const [environmentId, fiber] of stateWatchers) {
           if (!enabledIds.has(environmentId)) {
@@ -363,7 +467,7 @@ export function makeBackgroundActivity<R>(options: {
                 retryRecord.cancelled ||
                 pendingRetryByEnvironment.get(environmentId) !== retryRecord ||
                 latestAttemptByEnvironment.get(environmentId)?.attemptSeq !== attemptSeq ||
-                !isForeground(appState) ||
+                (!isForeground(appState) && !isVoiceInputActive()) ||
                 lifecycleVersion !== attemptLifecycleVersion
               ) {
                 return;
@@ -454,7 +558,9 @@ export function makeBackgroundActivity<R>(options: {
             const attemptReassertEpoch = reassertEpochByEnvironment.get(environmentId) ?? 0;
             const currentAppState = appState;
             const foreground = isForeground(currentAppState);
-            if (attemptIsRetry && !foreground) {
+            const voiceInput = readActiveVoiceInput();
+            const voiceActive = voiceInput !== undefined;
+            if (attemptIsRetry && !foreground && !voiceActive) {
               return;
             }
             const observedAtMs = yield* Clock.currentTimeMillis;
@@ -472,6 +578,7 @@ export function makeBackgroundActivity<R>(options: {
               ttlMs: LEASE_TTL_MS,
               observedAt: DateTime.makeUnsafe(observedAtMs),
               ...(identity === undefined ? {} : { identity }),
+              ...(voiceInput === undefined ? {} : { voiceInput }),
             };
             const fingerprint = reportFingerprint(payload);
             const previous = lastSentByEnvironment.get(environmentId);
@@ -482,8 +589,10 @@ export function makeBackgroundActivity<R>(options: {
               previous.lifecycleVersion === attemptLifecycleVersion &&
               previous.reassertEpoch === attemptReassertEpoch &&
               previous.fingerprint === fingerprint;
+            // A skipped dictation heartbeat waits a whole interval more, past the server's lease.
             if (
               unchanged &&
+              !voiceActive &&
               (!foreground ||
                 (observedAtNanos >= previous.sentAtNanos &&
                   observedAtNanos - previous.sentAtNanos < UNCHANGED_SKIP_WINDOW_NANOS))
@@ -548,9 +657,9 @@ export function makeBackgroundActivity<R>(options: {
                     lastSentByEnvironment.delete(environmentId);
                     if (
                       !attemptIsRetry &&
-                      foreground &&
+                      (foreground || voiceActive) &&
                       !disposed &&
-                      isForeground(appState) &&
+                      (isForeground(appState) || isVoiceInputActive()) &&
                       lifecycleVersion === attemptLifecycleVersion
                     ) {
                       yield* scheduleRetry(
@@ -609,10 +718,17 @@ export function makeBackgroundActivity<R>(options: {
             appState = nextState;
             if (!changed) return;
             lifecycleVersion += 1;
-            if (!isForeground(nextState)) {
+            if (!isForeground(nextState) && !isVoiceInputActive()) {
               cancelAllPendingRetries();
             }
             scheduleCurrentStateReport();
+          });
+          const removeVoiceListener = options.voiceInput?.onChange(() => {
+            const nextFingerprint = voiceInputActivityFingerprint(options.voiceInput?.current());
+            if (nextFingerprint === lastVoiceFingerprint) return;
+            lastVoiceFingerprint = nextFingerprint;
+            syncVoiceBackgroundUse();
+            requestImmediateReport();
           });
           return () => {
             disposed = true;
@@ -620,8 +736,12 @@ export function makeBackgroundActivity<R>(options: {
             for (const environmentId of lookupInFlightByEnvironment.keys()) {
               cancelPendingLookup(environmentId);
             }
+            if (options.voiceInput !== undefined) {
+              setBackgroundUse("voice-input", []);
+            }
             removeScopeListener();
             removeAppStateListener();
+            removeVoiceListener?.();
           };
         }),
         (remove) => Effect.sync(remove),
@@ -642,9 +762,21 @@ export function makeBackgroundActivity<R>(options: {
         Stream.runForEach(() => (!isForeground(appState) ? report : Effect.void)),
         Effect.forkScoped,
       );
+      yield* Stream.fromQueue(immediateReports).pipe(
+        Stream.runForEach(() => report),
+        Effect.forkScoped,
+      );
       yield* Effect.sync(() => {
         if (isForeground(appState)) requestReport();
       }).pipe(Effect.repeat(Schedule.spaced(`${REPORT_INTERVAL_MS} millis`)), Effect.forkScoped);
+      if (options.voiceInput !== undefined) {
+        yield* Effect.sync(() => {
+          if (isVoiceInputActive()) requestImmediateReport();
+        }).pipe(
+          Effect.repeat(Schedule.spaced(`${VOICE_INPUT_HEARTBEAT_INTERVAL_MS} millis`)),
+          Effect.forkScoped,
+        );
+      }
     }),
   );
 

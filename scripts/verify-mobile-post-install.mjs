@@ -11,6 +11,7 @@ import * as NodeURL from "node:url";
 import {
   APPLE_SIGNING_CONFIG,
   createFleetDevices,
+  isPendingFleetStatus,
   isProfileCoveringDevices,
   parseDevicectlDevicesJson,
   parseProvisioningProfilePlistXml,
@@ -667,7 +668,60 @@ function readInstalledBundleVersion(udid, bundleId) {
   }
 }
 
-function verifyPhysicalDevicesGate({ allDevices, customHome, expectedBuildVersion }) {
+/**
+ * Judges one reachable device. A device whose install was put off (`pending-busy`,
+ * `pending-offline`) still runs its old build, which the deploy already reports as pending.
+ */
+export function evaluateInstalledDevice({
+  device,
+  installed,
+  expectedBuildVersion,
+  fleetStatus,
+  activeSessionCount,
+  lastConnectedAt = null,
+}) {
+  const deferred = isPendingFleetStatus(fleetStatus);
+  const installedLabel = installed ? `v${installed.version} (${installed.bundleVersion})` : null;
+  const versionOk =
+    !expectedBuildVersion ||
+    !installed ||
+    String(installed.bundleVersion) === String(expectedBuildVersion);
+  if (deferred && !(installed && versionOk)) {
+    return {
+      ok: true,
+      detail: `${fleetStatus}: ${installed ? `still on ${installedLabel}` : "app not installed yet"}, build ${expectedBuildVersion ?? "?"} waits for fleet-watch`,
+    };
+  }
+  if (!installed) return { ok: false, detail: `app ${device.bundleId} not installed` };
+  if (!versionOk) {
+    return {
+      ok: false,
+      detail: `installed build ${installed.bundleVersion} != expected ${expectedBuildVersion}`,
+    };
+  }
+  if (activeSessionCount === 0) {
+    return {
+      ok: false,
+      detail: `${installedLabel} installed, NO active auth session on M5 (run: vp run pair:device -- --device ${device.id} --tailscale)`,
+    };
+  }
+  return {
+    ok: true,
+    detail: `${installedLabel}, ${activeSessionCount} active DPoP session(s), last=${lastConnectedAt}`,
+  };
+}
+
+function readFleetDeviceStatuses(statePath) {
+  try {
+    const devices = JSON.parse(NodeFS.readFileSync(statePath, "utf8"))?.devices ?? {};
+    return new Map(Object.entries(devices).map(([id, record]) => [id, record?.status ?? null]));
+  } catch {
+    return new Map();
+  }
+}
+
+function verifyPhysicalDevicesGate({ allDevices, customHome, statePath, expectedBuildVersion }) {
+  const fleetStatuses = readFleetDeviceStatuses(statePath);
   const physicalMap = listPhysicalAppleDevices();
   const sessions = queryActiveAuthSessions(customHome);
   const appleDevices = allDevices.filter(
@@ -706,28 +760,24 @@ function verifyPhysicalDevicesGate({ allDevices, customHome, expectedBuildVersio
     }
 
     const installed = readInstalledBundleVersion(device.udid, device.bundleId);
-    const versionOk =
-      !expectedBuildVersion ||
-      !installed ||
-      String(installed.bundleVersion) === String(expectedBuildVersion);
-    const authOk = matchingSessions.length > 0;
-    const ok = Boolean(installed) && versionOk && authOk;
-    if (!ok) hasHardFailure = true;
+    const verdict = evaluateInstalledDevice({
+      device,
+      installed,
+      expectedBuildVersion,
+      fleetStatus: fleetStatuses.get(device.id),
+      activeSessionCount: matchingSessions.length,
+      lastConnectedAt: latestSession?.last_connected_at ?? null,
+    });
+    if (!verdict.ok) hasHardFailure = true;
 
     rows.push({
       id: device.id,
-      ok,
+      ok: verdict.ok,
       reachable: true,
       installed,
       activeSessions: matchingSessions.length,
       lastConnectedAt: latestSession?.last_connected_at ?? null,
-      detail: !installed
-        ? `app ${device.bundleId} not installed`
-        : !versionOk
-          ? `installed build ${installed.bundleVersion} != expected ${expectedBuildVersion}`
-          : !authOk
-            ? `v${installed.version} (${installed.bundleVersion}) installed, NO active auth session on M5 (run: vp run pair:device -- --device ${device.id} --tailscale)`
-            : `v${installed.version} (${installed.bundleVersion}), ${matchingSessions.length} active DPoP session(s), last=${latestSession.last_connected_at}`,
+      detail: verdict.detail,
     });
   }
 
@@ -842,6 +892,7 @@ Options:
       const devicesGate = verifyPhysicalDevicesGate({
         allDevices,
         customHome: paths.customHome,
+        statePath: paths.statePath,
         expectedBuildVersion: bundleGate.bundleVersion ?? null,
       });
       checks.push({ name: "mobile-physical-devices-auth", ...devicesGate });

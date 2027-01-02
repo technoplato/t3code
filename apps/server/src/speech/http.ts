@@ -40,6 +40,7 @@ import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
+import * as RemoteOpenService from "../remoteOpen/RemoteOpenService.ts";
 import { rawAsset } from "../rawAsset.ts";
 
 const parseAudio = Option.liftThrowable(decodeSpeechUpload);
@@ -153,6 +154,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
   "voice",
   Effect.fnUntraced(function* (handlers) {
     const speech = yield* SpeechService.SpeechService;
+    const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
     const cloud = yield* CloudSpeech.CloudSpeech;
     const openRouter = yield* OpenRouterSignIn.OpenRouterSignIn;
     const environment = yield* ServerEnvironment.ServerEnvironment;
@@ -397,17 +399,21 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         "transcribeCloud",
         Effect.fn("environment.voice.transcribeCloud")(function* (args) {
           yield* guard(args.endpoint.identifier);
+          const principal = yield* EnvironmentAuthenticatedPrincipal;
           const decoded = parseAudio(args.payload);
           if (Option.isNone(decoded)) return yield* failEnvironmentInvalidRequest("invalid_audio");
           if (decoded.value.encoding === "m4a" && !hasM4aHeader(decoded.value.audio))
             return yield* failEnvironmentInvalidRequest("invalid_audio");
-          const text = yield* cloud
-            .transcribe(
-              args.params.provider,
-              decoded.value.audio,
-              decoded.value.options,
-              args.query.model,
-              decoded.value.encoding,
+          const text = yield* remoteOpen
+            .trackSpeechStream(
+              principal.sessionId,
+              cloud.transcribe(
+                args.params.provider,
+                decoded.value.audio,
+                decoded.value.options,
+                args.query.model,
+                decoded.value.encoding,
+              ),
             )
             .pipe(
               Effect.catchTags({
@@ -511,10 +517,13 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
         "transcribe",
         Effect.fn("environment.voice.transcribe")(function* (args) {
           yield* guard(args.endpoint.identifier);
+          const principal = yield* EnvironmentAuthenticatedPrincipal;
           const decoded = parseAudio(args.payload);
           if (Option.isNone(decoded)) return yield* failEnvironmentInvalidRequest("invalid_audio");
           const { audio, encoding, options } = decoded.value;
-          const text = yield* speech.transcribe(audio, options, encoding).pipe(mapSpeechError);
+          const text = yield* remoteOpen
+            .trackSpeechStream(principal.sessionId, speech.transcribe(audio, options, encoding))
+            .pipe(mapSpeechError);
           return { text };
         }),
       )

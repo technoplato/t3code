@@ -17,6 +17,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Socket from "effect/socket/Socket";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import * as RemoteOpenService from "../remoteOpen/RemoteOpenService.ts";
 import * as SpeechService from "./SpeechService.ts";
 
 // A recording client streams audio continuously; behind a proxy a vanished
@@ -123,6 +124,7 @@ export const speechStreamRouteLayer = Layer.unwrap(
   Effect.gen(function* () {
     const auth = yield* EnvironmentAuth.EnvironmentAuth;
     const speech = yield* SpeechService.SpeechService;
+    const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
     return HttpRouter.add(
       "GET",
       SPEECH_STREAM_PATH,
@@ -135,7 +137,10 @@ export const speechStreamRouteLayer = Layer.unwrap(
         if (!session.success.scopes.includes(AuthOrchestrationOperateScope))
           return HttpServerResponse.empty({ status: 403 });
         const socket = yield* request.upgrade;
-        yield* runSpeechSocket(socket, speech).pipe(Effect.scoped);
+        yield* remoteOpen.trackSpeechStream(
+          session.success.sessionId,
+          runSpeechSocket(socket, speech).pipe(Effect.scoped),
+        );
         return HttpServerResponse.empty();
       }),
     );

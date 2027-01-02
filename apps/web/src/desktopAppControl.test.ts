@@ -246,6 +246,32 @@ describe("handleDesktopAppControlRequest", () => {
         pinned: 1,
         settled: 1,
       },
+      dictationActive: false,
+      dictation: {
+        active: false,
+        phase: "idle",
+      },
+    });
+
+    const activeDictationResponse = await handleDesktopAppControlRequest(makeRequest("status"), {
+      ...deps,
+      getVoiceInputStatus: () => ({
+        active: true,
+        phase: "recording",
+        startedAtMs: 123_456,
+        ownerKey: "thread-a",
+      }),
+    });
+    expect(activeDictationResponse.ok).toBe(true);
+    if (!activeDictationResponse.ok) return;
+    expect(activeDictationResponse.data).toMatchObject({
+      dictationActive: true,
+      dictation: {
+        active: true,
+        phase: "recording",
+        startedAtMs: 123_456,
+        ownerKey: "thread-a",
+      },
     });
   });
 

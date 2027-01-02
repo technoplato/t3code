@@ -13,6 +13,8 @@ import {
   beginAttachmentAddition,
   endAttachmentAddition,
 } from "@t3tools/client-runtime/state/attachments";
+import { BackgroundActivity } from "@t3tools/client-runtime/rpc";
+import type { ClientVoiceInputPhase } from "@t3tools/contracts/background";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { EnvironmentInternalError } from "@t3tools/contracts/environmentHttp";
@@ -31,6 +33,7 @@ import * as Schema from "effect/Schema";
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toastManager } from "../components/ui/toast";
+import { setWebVoiceInputActivity } from "../lib/backgroundActivityReporter";
 import { chooseRecordingMicrophone } from "./browserMicrophones";
 import {
   createAppleSpeechVoiceInputPlatform,
@@ -153,6 +156,7 @@ export class VoiceInputSession {
   private readonly activityListeners = new Set<() => void>();
   private readonly levelListeners = new Set<() => void>();
   private disposed = false;
+  private activeStartedAtMs: number | null = null;
   private onSpeechStatus: ((status: EnvironmentSpeechStatus) => void) | undefined;
 
   constructor(key: SessionKey) {
@@ -322,14 +326,21 @@ export class VoiceInputSession {
       },
       onStateChange: (state) => {
         if (this.disposed) return;
+        const active = voiceInputBlocksSubmission(state);
+        if (active) {
+          this.activeStartedAtMs ??= Date.now();
+        } else {
+          this.activeStartedAtMs = null;
+        }
         const recordingStartedAt =
           state.phase !== "recording" ? null : (this.snapshot.recordingStartedAt ?? Date.now());
         this.publish({
           ...this.snapshot,
           state,
           recordingStartedAt,
-          sendPending: voiceInputBlocksSubmission(state) && this.pendingSubmission !== null,
+          sendPending: active && this.pendingSubmission !== null,
         });
+        syncWebVoiceInputActivity();
         if (this.target?.attachRecording) {
           for (const listener of registryListeners) listener();
         }
@@ -354,6 +365,10 @@ export class VoiceInputSession {
 
   get ownerKey(): string | null {
     return this.target?.ownerKey ?? null;
+  }
+
+  get startedAtMs(): number | null {
+    return this.activeStartedAtMs;
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -447,10 +462,12 @@ export class VoiceInputSession {
 
   dispose(): void {
     this.disposed = true;
+    this.activeStartedAtMs = null;
     this.pendingSubmission = null;
     this.controller.dispose();
     this.listeners.clear();
     this.activityListeners.clear();
+    syncWebVoiceInputActivity();
   }
 
   private publish(snapshot: VoiceInputSessionSnapshot): void {
@@ -472,6 +489,51 @@ export class VoiceInputSession {
 
 const sessions = new Map<VoiceInputSession, number>();
 const registryListeners = new Set<() => void>();
+
+export interface ActiveVoiceInputStatus {
+  readonly active: boolean;
+  readonly phase: ClientVoiceInputPhase;
+  readonly startedAtMs: number | null;
+  readonly ownerKey: string | null;
+}
+
+export function getActiveVoiceInputStatus(): ActiveVoiceInputStatus {
+  for (const session of sessions.keys()) {
+    const activity = BackgroundActivity.voiceInputActivityFromState({
+      phase: session.state.phase,
+      startedAtMs: session.startedAtMs ?? session.getSnapshot().recordingStartedAt,
+      ownerKey: session.ownerKey,
+    });
+    if (activity?.active) {
+      return {
+        active: true,
+        phase: activity.phase ?? "recording",
+        startedAtMs: activity.startedAtMs ?? null,
+        ownerKey: activity.ownerKey ?? null,
+      };
+    }
+  }
+  return {
+    active: false,
+    phase: "idle",
+    startedAtMs: null,
+    ownerKey: null,
+  };
+}
+
+function syncWebVoiceInputActivity(): void {
+  const status = getActiveVoiceInputStatus();
+  if (!status.active) {
+    setWebVoiceInputActivity(undefined);
+    return;
+  }
+  setWebVoiceInputActivity({
+    active: true,
+    phase: status.phase,
+    ...(status.startedAtMs === null ? {} : { startedAtMs: status.startedAtMs }),
+    ...(status.ownerKey === null ? {} : { ownerKey: status.ownerKey }),
+  });
+}
 
 export function hasActiveVoiceInput(ownerKey: string): boolean {
   for (const session of sessions.keys()) {
@@ -523,6 +585,7 @@ function retainVoiceInputSession(key: SessionKey): () => void {
     }
     sessions.delete(session);
     session.dispose();
+    syncWebVoiceInputActivity();
     for (const listener of registryListeners) listener();
   };
 }

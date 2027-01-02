@@ -6,7 +6,6 @@ import * as NodeURL from "node:url";
 
 import {
   assertMacBundleContinuity,
-  buildRemoteMacInstallAndRestartScript,
   cleanupBundlePath,
   evaluateRestartNeed,
   isRunningInsideMacApp,
@@ -16,6 +15,9 @@ import {
   restartInstalledMacApp,
   scheduleDetachedMacAppRestart,
 } from "./lib/mac-app-restart.mjs";
+import { checkDeviceDictationGate, DictationBusyError } from "./lib/dictation-gate.mjs";
+import { createFleetDevices } from "./lib/fleet-config.mjs";
+import { deployMacAppToRemoteHost } from "./lib/fleet-deploy.mjs";
 import { refuseHeldApp, refuseHeldChanges } from "./lib/held-changes.mjs";
 import { ensurePatchedPackages } from "./lib/patched-packages.mjs";
 
@@ -52,6 +54,7 @@ const appId = process.env.T3CODE_DESKTOP_APP_ID?.trim() || "com.technoplato.t3co
 const hostArch = NodeOS.arch();
 const arch = process.env.T3CODE_DESKTOP_ARCH?.trim() || (hostArch === "arm64" ? "arm64" : "x64");
 const skipBuild = cliArgs.includes("--skip-build");
+const forceWhileDictating = cliArgs.includes("--force-while-dictating");
 const stageOnly = cliArgs.includes("--stage-only");
 const noRestart =
   stageOnly || cliArgs.includes("--no-restart") || process.env.T3CODE_DESKTOP_NO_RESTART === "1";
@@ -320,74 +323,64 @@ console.log(
   `[install:mac] Staged signed app at ${stagedOutputPath} (installed bundle ${installedAppPath} untouched; home: ~/${defaultHomeDirName || ".t3"}, profile: ${userDataDirName || "t3code-v2"}).`,
 );
 
-async function deployToRemoteMac(host) {
-  const remoteScript = buildRemoteMacInstallAndRestartScript({
-    productName,
-    defaultHomeDirName: defaultHomeDirName || ".t3",
-    restart: !noRestart,
+const fleetDevices = createFleetDevices();
+const checkMacDictation = (device, sshHost = null) =>
+  checkDeviceDictationGate({
+    device: { ...device, productName, bundleId: appId },
+    stateDir,
+    sshHost,
+    forceWhileDictating,
   });
-  const encodedScript = Buffer.from(remoteScript, "utf8").toString("base64");
-  const sshCommand = `SCRIPT="$(printf '%s' '${encodedScript}' | /usr/bin/base64 -D)" && /bin/sh -c "$SCRIPT"`;
-
-  console.log(`[install:mac] Deploying signed ${productName}.app to ${host}...`);
-  await new Promise((resolve, reject) => {
-    const ditto = NodeChildProcess.spawn(
-      "ditto",
-      ["-c", "-k", "--keepParent", stagedOutputPath, "-"],
-      { stdio: ["ignore", "pipe", "inherit"] },
-    );
-    const ssh = NodeChildProcess.spawn("ssh", ["-o", "BatchMode=yes", host, sshCommand], {
-      stdio: ["pipe", "inherit", "inherit"],
-    });
-
-    let settled = false;
-    const fail = (error) => {
-      if (settled) return;
-      settled = true;
-      ditto.kill("SIGTERM");
-      ssh.kill("SIGTERM");
-      reject(error);
-    };
-
-    ditto.on("error", fail);
-    ssh.on("error", fail);
-    ssh.stdin.on("error", (error) => {
-      if (error?.code !== "EPIPE") fail(error);
-    });
-    ditto.stdout.pipe(ssh.stdin);
-
-    let dittoCode = null;
-    let sshCode = null;
-    const maybeFinish = () => {
-      if (settled || dittoCode === null || sshCode === null) return;
-      settled = true;
-      if (dittoCode !== 0) {
-        reject(new Error(`ditto failed with exit code ${dittoCode} while streaming to ${host}`));
-        return;
-      }
-      if (sshCode !== 0) {
-        reject(new Error(`Remote install on ${host} failed with exit code ${sshCode}`));
-        return;
-      }
-      resolve(undefined);
-    };
-
-    ditto.on("close", (code) => {
-      dittoCode = code ?? 1;
-      maybeFinish();
-    });
-    ssh.on("close", (code) => {
-      sshCode = code ?? 1;
-      maybeFinish();
-    });
-  });
-}
+const reportDeferred = (target, reason, next) => {
+  console.warn(`[install:mac] ${target} was not installed: ${reason} (exit 2). ${next}`);
+  process.exitCode = 2;
+};
 
 // Deploy and restart any requested remote Mac BEFORE restarting the local app, so a local
 // restart never interrupts remote deployment.
 if (laptopHost) {
-  await deployToRemoteMac(laptopHost);
+  const laptop = fleetDevices.find((device) => device.sshHosts?.includes(laptopHost)) ?? {
+    id: laptopHost,
+    label: laptopHost,
+    role: "macos-remote",
+    platform: "macos",
+  };
+  try {
+    await deployMacAppToRemoteHost({
+      host: laptopHost,
+      sourceAppPath: stagedOutputPath,
+      productName,
+      defaultHomeDirName: defaultHomeDirName || ".t3",
+      restart: !noRestart,
+      checkDictationGate: () => checkMacDictation(laptop, laptopHost),
+    });
+  } catch (error) {
+    if (!(error instanceof DictationBusyError)) throw error;
+    reportDeferred(
+      laptopHost,
+      error.gate.reason,
+      "Run this again with --skip-build once dictation ends, or pass --force-while-dictating.",
+    );
+  }
 }
+
+const reportLocalDeferred = (reason) =>
+  reportDeferred(
+    installedAppPath,
+    reason,
+    `Once dictation ends: node scripts/restart-local-mac.mjs --staged-app-path "${stagedOutputPath}"`,
+  );
+const restartLocalMac = async () => {
+  const receipt = await restartInstalledMacApp({
+    installedAppPath,
+    stagedAppPath: stagedOutputPath,
+    productName,
+    stateDir,
+    force: true,
+    forceWhileDictating,
+  });
+  if (receipt.status === "deferred-busy") reportLocalDeferred(receipt.reason);
+};
 
 if (noRestart) {
   console.log(
@@ -407,13 +400,7 @@ if (noRestart) {
   });
 
   if (decision.reason === "pending-swap-not-running") {
-    await restartInstalledMacApp({
-      installedAppPath,
-      stagedAppPath: stagedOutputPath,
-      productName,
-      stateDir,
-      force: true,
-    });
+    await restartLocalMac();
   } else if (decision.needed) {
     const autoResume = readAutoResumeReadiness(stateDir);
     if (!autoResume.enabled) {
@@ -431,26 +418,29 @@ if (noRestart) {
     }
 
     if (isRunningInsideMacApp(running)) {
-      const scheduled = scheduleDetachedMacAppRestart({
-        installedAppPath,
-        stagedAppPath: stagedOutputPath,
-        productName,
-        stateDir,
-        force: true,
-        delayMs: restartDelayMs,
-      });
-      console.log(
-        `[install:mac] Running inside ${productName} (pid ${decision.pids.join(", ")}); scheduled detached graceful swap & restart in ${restartDelayMs}ms (helper pid ${scheduled.pid}).`,
+      // The detached helper checks again, but nobody reads its exit code.
+      const gate = await checkMacDictation(
+        fleetDevices.find((device) => device.role === "macos-local"),
       );
-      console.log(`[install:mac] Restart log: ${scheduled.logPath}`);
+      if (gate.busy) {
+        reportLocalDeferred(gate.reason);
+      } else {
+        const scheduled = scheduleDetachedMacAppRestart({
+          installedAppPath,
+          stagedAppPath: stagedOutputPath,
+          productName,
+          stateDir,
+          force: true,
+          forceWhileDictating,
+          delayMs: restartDelayMs,
+        });
+        console.log(
+          `[install:mac] Running inside ${productName} (pid ${decision.pids.join(", ")}); scheduled detached graceful swap & restart in ${restartDelayMs}ms (helper pid ${scheduled.pid}).`,
+        );
+        console.log(`[install:mac] Restart log: ${scheduled.logPath}`);
+      }
     } else {
-      await restartInstalledMacApp({
-        installedAppPath,
-        stagedAppPath: stagedOutputPath,
-        productName,
-        stateDir,
-        force: true,
-      });
+      await restartLocalMac();
     }
   }
 }

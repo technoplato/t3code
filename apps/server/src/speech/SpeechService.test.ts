@@ -144,6 +144,42 @@ it.effect(
   },
 );
 
+it.effect("reports transcribing for as long as a batch transcription runs", () => {
+  const { native, layer } = makeHarness();
+  return Effect.gen(function* () {
+    const speech = yield* SpeechService.SpeechService;
+    const transcribe = speech.transcribe(pcm(), DEFAULT_SPEECH_TRANSCRIPTION_OPTIONS);
+    const startBlocked = Effect.gen(function* () {
+      const started = Promise.withResolvers<void>();
+      const result = Promise.withResolvers<{ text: string }>();
+      native.transcribe.mockImplementationOnce(() => {
+        started.resolve();
+        return result.promise;
+      });
+      const fiber = yield* transcribe.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Effect.promise(() => started.promise);
+      expect(yield* speech.status).toMatchObject({ state: "transcribing" });
+      expect(yield* speech.activeTranscriptions).toBe(1);
+      return { fiber, result };
+    });
+
+    const completed = yield* startBlocked;
+    completed.result.resolve({ text: "hello" });
+    expect(yield* Fiber.join(completed.fiber)).toBe("hello");
+    expect(yield* speech.activeTranscriptions).toBe(0);
+
+    const interrupted = yield* startBlocked;
+    yield* Fiber.interrupt(interrupted.fiber);
+    expect(yield* speech.activeTranscriptions).toBe(0);
+
+    yield* speech.updateAcceleration("cpu");
+    native.transcribe.mockRejectedValueOnce(new Error("transcribe_run: failed"));
+    expect(Result.isFailure(yield* Effect.result(transcribe))).toBe(true);
+    expect(yield* speech.activeTranscriptions).toBe(0);
+    expect(yield* speech.status).toMatchObject({ state: "ready" });
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect("reports a linked path that holds no catalog model", () => {
   const { layer } = makeHarness();
   return Effect.gen(function* () {

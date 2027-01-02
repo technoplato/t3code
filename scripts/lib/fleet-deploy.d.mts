@@ -1,3 +1,4 @@
+import type { DictationGateResult } from "./dictation-gate.mjs";
 import type { FleetPaths } from "./fleet-config.mjs";
 
 export const DEFAULT_REMOTE_DEPLOY_TIMEOUT_MS: number;
@@ -55,6 +56,7 @@ export interface DeployMacAppToRemoteHostOptions {
   readonly host: string;
   readonly sourceAppPath: string;
   readonly productName: string;
+  readonly defaultHomeDirName?: string;
   readonly restart: boolean;
   readonly paths?: FleetPaths | null;
   readonly timeoutMs?: number;
@@ -70,7 +72,15 @@ export interface DeployMacAppToRemoteHostOptions {
     readonly sshArgs: ReadonlyArray<string>;
     readonly productName: string;
   }) => SpawnedPipeChild;
+  /** Runs a script over SSH that reads no archive: the swap, or the cleanup of a put-off one. */
+  readonly runRemoteScript?: (input: {
+    readonly host: string;
+    readonly phase: "swap" | "discard";
+    readonly script: string;
+    readonly timeoutMs: number;
+  }) => Promise<void>;
   readonly syncAnalytics?: (input: { readonly host: string; readonly paths: FleetPaths }) => void;
+  readonly checkDictationGate?: () => DictationGateResult | Promise<DictationGateResult>;
 }
 
 export function deployMacAppToRemoteHost(options: DeployMacAppToRemoteHostOptions): Promise<void>;
