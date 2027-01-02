@@ -76,6 +76,8 @@ import {
   OrchestrationV2Command,
   latestProviderTurnForAttempt,
   liveQuestionRequestIds,
+  CAPTAIN_QUESTION_REQUEST_ID_PREFIX,
+  isCaptainHumanQuestionRequest,
   canStopNativeSubagent,
   isIntermediateCheckpointBaseline,
   repositoryRewindCheckpoint,
@@ -6523,6 +6525,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           },
           events,
           effects,
+          { internalCancel: true },
         );
       }
       for (const run of automaticQueuedRuns) {
@@ -14953,7 +14956,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       const now = yield* DateTime.now;
-      const requestId = RuntimeRequestId.make(`runtime-request:captain:${command.commandId}`);
+      const requestId = RuntimeRequestId.make(
+        `${CAPTAIN_QUESTION_REQUEST_ID_PREFIX}${command.commandId}`,
+      );
       const nodeId = NodeId.make(`node:captain-question:${command.commandId}`);
       const providerTurnId = providerTurnForRun(projection, run)?.id ?? null;
       const scope = {
@@ -15462,6 +15467,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command: Extract<OrchestrationV2Command, { readonly type: "runtime-request.respond" }>,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      options?: { readonly internalCancel?: boolean },
     ) {
       const context = yield* projectionStore
         .getRuntimeResponseContext(command.threadId, command.requestId)
@@ -15491,6 +15497,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           cause: runtimeRequest.responseCapability.reason,
         });
+      }
+      if (
+        options?.internalCancel !== true &&
+        command.createdBy !== "user" &&
+        runtimeRequest.kind === "user_input"
+      ) {
+        const isCaptainHumanQuestion = isCaptainHumanQuestionRequest(runtimeRequest)
+          ? true
+          : runtimeRequest.responseCapability.type === "message"
+            ? isCaptainHumanQuestionRequest(
+                runtimeRequest,
+                yield* projectionStore
+                  .getThread(command.threadId)
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+                    ),
+                  ),
+              )
+            : false;
+        if (isCaptainHumanQuestion) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause:
+              "Only the user can answer a captain's question. Send a regular message instead, or let the asking captain withdraw it.",
+          });
+        }
       }
       if (
         command.feedback !== undefined &&
@@ -16046,6 +16081,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
         events,
         effects,
+        { internalCancel: true },
       );
     },
   );
@@ -16076,6 +16112,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
         events,
         effects,
+        { internalCancel: true },
       );
     }
   });

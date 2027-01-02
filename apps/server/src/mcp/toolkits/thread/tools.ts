@@ -15,6 +15,7 @@ import {
   OrchestrationV2ThreadForkSourcePoint,
   OrchestrationV2ContextTransfer,
   OrchestrationV2DispatchCommandResult,
+  RuntimeRequestResponseCapabilityType,
   ThreadGroup,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -191,10 +192,16 @@ const question = Schema.Struct({
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
 });
+const pendingRequestSummary = Schema.Struct({
+  requestId: RuntimeRequestId,
+  responseCapability: RuntimeRequestResponseCapabilityType,
+  blocking: Schema.Boolean,
+  captainQuestion: Schema.Boolean,
+});
 const PendingRequestTool = Tool.make("t3_pending_request", {
   ...commandTool,
   description:
-    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids; approvals are not listed. read: one by `requestId`. respond: answer one with `answers`; this cannot approve a permission request. withdraw: take back your own open question; the user sees it dismissed and nobody gets a message.",
+    "Pending user questions in a thread. Omit `threadId` for this thread. list: their ids and blocking/capability metadata; approvals are not listed. read: one by `requestId`. respond: answer a worker's open question with `answers`; this cannot approve a permission request or answer a captain's own question for the user. withdraw: take back your own open question; the user sees it dismissed and nobody gets a message.",
   parameters: Schema.Struct({
     action: Schema.Literals(["list", "read", "respond", "withdraw"]),
     environmentId: OrchestratorMcpEnvironmentTarget,
@@ -203,8 +210,19 @@ const PendingRequestTool = Tool.make("t3_pending_request", {
     answers: Schema.optional(ProviderUserInputAnswers),
   }),
   success: Schema.Union([
-    Schema.Struct({ requestIds: Schema.Array(RuntimeRequestId) }),
-    Schema.Struct({ requestId: RuntimeRequestId, questions: Schema.Array(question) }),
+    Schema.Struct({
+      requestIds: Schema.Array(RuntimeRequestId),
+      requests: Schema.Array(pendingRequestSummary),
+      threadIsCaptain: Schema.Boolean,
+    }),
+    Schema.Struct({
+      requestId: RuntimeRequestId,
+      responseCapability: RuntimeRequestResponseCapabilityType,
+      blocking: Schema.Boolean,
+      captainQuestion: Schema.Boolean,
+      threadIsCaptain: Schema.Boolean,
+      questions: Schema.Array(question),
+    }),
     OrchestrationV2DispatchCommandResult,
   ]),
 })

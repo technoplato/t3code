@@ -945,7 +945,14 @@ export const Thread = {
   }),
 
   /** Answers the thread's open question. */
-  answer: (threadId: ThreadId, answer: string): CommandBuilder => ({
+  answer: (
+    threadId: ThreadId,
+    answer: string,
+    options?: {
+      readonly createdBy?: SendOptions["createdBy"] | null;
+      readonly creationSource?: SendOptions["creationSource"];
+    },
+  ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `answer ${quote(answer)}`,
     threadId,
@@ -955,14 +962,15 @@ export const Thread = {
         projection.runtimeRequests.find((candidate) => candidate.status === "pending"),
         "an open question to answer",
       );
+      const createdBy = options?.createdBy === undefined ? ("user" as const) : options.createdBy;
       return {
         type: "runtime-request.respond" as const,
         commandId: ctx.nextCommandId("answer"),
         threadId: tid,
         requestId: request.id,
         answers: { question: answer },
-        createdBy: "user" as const,
-        creationSource: "web" as const,
+        ...(createdBy === null ? {} : { createdBy }),
+        creationSource: options?.creationSource ?? ("web" as const),
       };
     }),
   }),

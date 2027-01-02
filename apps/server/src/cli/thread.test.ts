@@ -489,6 +489,216 @@ it.effect("send answers the question a thread waits on instead of queuing behind
   ),
 );
 
+it.effect(
+  "send skips auto-answering captain/non-blocking questions and programmatic sends (#5147)",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-send-captain-" });
+      const schemaPath = path.join(baseDir, "schema.json");
+      const outputSchema = { type: "object", properties: { ok: { type: "boolean" } } };
+      yield* fs.writeFileString(schemaPath, JSON.stringify(outputSchema));
+      yield* persistServerRuntimeState({
+        path: path.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+
+      let calls: Array<{ readonly tool: string; readonly args: unknown }> = [];
+      let listResponse: Record<string, unknown> = { requestIds: [] };
+      let readResponse: Record<string, unknown> = {
+        requestId: "request-live",
+        responseCapability: "live",
+        blocking: true,
+        captainQuestion: false,
+        threadIsCaptain: false,
+        questions: [{ id: "color", options: [] }],
+      };
+
+      const runSend = (message: string, ...flags: ReadonlyArray<string>) => {
+        calls = [];
+        return Command.runWith(threadCommand, { version: "0.0.0" })([
+          "send",
+          threadId,
+          message,
+          "--base-dir",
+          baseDir,
+          ...flags,
+        ]).pipe(
+          provideToolSession((tool, args) => {
+            calls.push({ tool, args });
+            if (tool === "t3_thread_send") {
+              return Effect.succeed({
+                structuredContent: {
+                  threadId,
+                  messageId: "message-1",
+                  runId,
+                  status: "queued",
+                  delivery: "queued",
+                },
+              });
+            }
+            if (tool !== "t3_pending_request") return Effect.die(`unexpected ${tool} call`);
+            const action = (args as { readonly action: string }).action;
+            return Effect.succeed({
+              structuredContent:
+                action === "list"
+                  ? listResponse
+                  : action === "read"
+                    ? readResponse
+                    : { sequence: 9 },
+            });
+          }),
+        );
+      };
+
+      const captainRequestId = "runtime-request:captain:mcp:123";
+      // 1. Captain human question (new server metadata) -> sends directly, never calls respond.
+      listResponse = {
+        requestIds: [captainRequestId],
+        requests: [
+          {
+            requestId: captainRequestId,
+            responseCapability: "message",
+            blocking: false,
+            captainQuestion: true,
+          },
+        ],
+        threadIsCaptain: true,
+      };
+      yield* runSend("[Voice Router] ambient dispatch");
+      assert.deepStrictEqual(
+        calls.map((c) => c.tool),
+        ["t3_pending_request", "t3_thread_send"],
+      );
+      assert.deepStrictEqual(calls[0]?.args, { action: "list", threadId });
+
+      // 2. Older server omitting `requests`/`threadIsCaptain` -> still skips runtime-request:captain:*.
+      listResponse = { requestIds: [captainRequestId] };
+      yield* runSend("[Voice Router] legacy server");
+      assert.deepStrictEqual(
+        calls.map((c) => c.tool),
+        ["t3_pending_request", "t3_thread_send"],
+      );
+
+      // 3. Non-captain thread with non-blocking message-mode question -> sends directly.
+      listResponse = {
+        requestIds: ["request-recovered"],
+        requests: [
+          {
+            requestId: "request-recovered",
+            responseCapability: "message",
+            blocking: false,
+            captainQuestion: false,
+          },
+        ],
+        threadIsCaptain: false,
+      };
+      yield* runSend("follow up");
+      assert.deepStrictEqual(
+        calls.map((c) => c.tool),
+        ["t3_pending_request", "t3_thread_send"],
+      );
+
+      // 4. Captain thread even with a live question -> never auto-answered by CLI send.
+      listResponse = {
+        requestIds: ["request-live"],
+        requests: [
+          {
+            requestId: "request-live",
+            responseCapability: "live",
+            blocking: true,
+            captainQuestion: false,
+          },
+        ],
+        threadIsCaptain: true,
+      };
+      yield* runSend("ping captain");
+      assert.deepStrictEqual(
+        calls.map((c) => c.tool),
+        ["t3_pending_request", "t3_thread_send"],
+      );
+
+      // 5. Programmatic flags (--no-answer-question, --silent, --output-schema) bypass t3_pending_request entirely.
+      listResponse = {
+        requestIds: ["request-live"],
+        requests: [
+          {
+            requestId: "request-live",
+            responseCapability: "live",
+            blocking: true,
+            captainQuestion: false,
+          },
+        ],
+        threadIsCaptain: false,
+      };
+      for (const [flags, extraArgs] of [
+        [["--no-answer-question"], {}],
+        [["--silent"], { silent: true }],
+        [["--output-schema", schemaPath], { outputSchema }],
+      ] as const) {
+        yield* runSend("automated payload", ...flags);
+        assert.deepStrictEqual(calls, [
+          {
+            tool: "t3_thread_send",
+            args: { threadId, message: "automated payload", mode: "queue", ...extraArgs },
+          },
+        ]);
+      }
+
+      // 6. Non-captain thread with a message question + one blocking live question answers the blocking one.
+      listResponse = {
+        requestIds: ["request-recovered", "request-live"],
+        requests: [
+          {
+            requestId: "request-recovered",
+            responseCapability: "message",
+            blocking: false,
+            captainQuestion: false,
+          },
+          {
+            requestId: "request-live",
+            responseCapability: "live",
+            blocking: true,
+            captainQuestion: false,
+          },
+        ],
+        threadIsCaptain: false,
+      };
+      readResponse = {
+        requestId: "request-live",
+        responseCapability: "live",
+        blocking: true,
+        captainQuestion: false,
+        threadIsCaptain: false,
+        questions: [{ id: "color", options: [] }],
+      };
+      yield* runSend("Blue");
+      assert.deepStrictEqual(calls.at(-1), {
+        tool: "t3_pending_request",
+        args: {
+          action: "respond",
+          threadId,
+          requestId: "request-live",
+          answers: { color: "Blue" },
+        },
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ),
+      ),
+    ),
+);
+
 it.effect("send asks the server not to tell the delegating thread only with --silent", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

@@ -1831,6 +1831,28 @@ export const OrchestrationV2RuntimeRequest = Schema.Struct({
 });
 export type OrchestrationV2RuntimeRequest = typeof OrchestrationV2RuntimeRequest.Type;
 
+export const CAPTAIN_QUESTION_REQUEST_ID_PREFIX = "runtime-request:captain:";
+
+export const RuntimeRequestResponseCapabilityType = Schema.Literals([
+  "live",
+  "message",
+  "not_resumable",
+]);
+
+/**
+ * True when a user-input request is a captain's own human-directed question card (either recorded
+ * via `captain_question.record` / `message_user`, or any message-mode question on a captain
+ * thread). Only the user may answer these; automated/agent callers must not answer them.
+ */
+export function isCaptainHumanQuestionRequest(
+  request: Pick<OrchestrationV2RuntimeRequest, "id" | "kind" | "responseCapability">,
+  thread?: Pick<OrchestrationV2ThreadShell, "captain"> | null,
+): boolean {
+  if (request.kind !== "user_input") return false;
+  if (request.id.startsWith(CAPTAIN_QUESTION_REQUEST_ID_PREFIX)) return true;
+  return thread?.captain != null && request.responseCapability.type === "message";
+}
+
 /** Live questions a running provider turn waits on. A message steered into that turn never reaches them. */
 export function liveQuestionRequestIds(projection: {
   readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;

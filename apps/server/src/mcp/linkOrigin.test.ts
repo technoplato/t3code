@@ -936,4 +936,176 @@ it.layer(makeTestLayer())("work a link starts", (it) => {
       );
     }),
   );
+
+  it.effect(
+    "protects captain human questions from agent respond, exposes blocking/captain metadata, and keeps send, withdraw, and child live answers working (#5147)",
+    () =>
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const captainId = ThreadId.make("thread:captain-question-guard");
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create:captain-question-guard"),
+          threadId: captainId,
+          projectId,
+          title: "captain of captains",
+          modelSelection: { instanceId, model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          captain: true,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("start:captain-question-guard"),
+          threadId: captainId,
+          messageId: MessageId.make("msg:captain-question-guard:start"),
+          text: "Ship the release",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        const captainRunId = (yield* projections.getThreadProjection(captainId)).runs[0]!.id;
+        const questionCommandId = CommandId.make("ask:captain-question-guard");
+        yield* orchestrator.dispatch({
+          type: "captain_question.record",
+          commandId: questionCommandId,
+          threadId: captainId,
+          runId: captainRunId,
+          question: "Which store first?",
+          choices: ["iOS", "Android"],
+        });
+        const captainRequestId = RuntimeRequestId.make(
+          `runtime-request:captain:${questionCommandId}`,
+        );
+
+        // list and read expose blocking/responseCapability/captain metadata alongside requestIds.
+        const listedCaptain = yield* call(claudeCode, "t3_pending_request", {
+          action: "list",
+          threadId: captainId,
+        });
+        assert.equal(listedCaptain.isError, false, JSON.stringify(listedCaptain.content));
+        assert.deepEqual(listedCaptain.structuredContent, {
+          requestIds: [captainRequestId],
+          requests: [
+            {
+              requestId: captainRequestId,
+              responseCapability: "message",
+              blocking: false,
+              captainQuestion: true,
+            },
+          ],
+          threadIsCaptain: true,
+        });
+
+        const readCaptain = yield* call(claudeCode, "t3_pending_request", {
+          action: "read",
+          threadId: captainId,
+          requestId: captainRequestId,
+        });
+        assert.equal(readCaptain.isError, false, JSON.stringify(readCaptain.content));
+        assert.deepEqual(
+          {
+            requestId: (readCaptain.structuredContent as Record<string, unknown>).requestId,
+            responseCapability: (readCaptain.structuredContent as Record<string, unknown>)
+              .responseCapability,
+            blocking: (readCaptain.structuredContent as Record<string, unknown>).blocking,
+            captainQuestion: (readCaptain.structuredContent as Record<string, unknown>)
+              .captainQuestion,
+            threadIsCaptain: (readCaptain.structuredContent as Record<string, unknown>)
+              .threadIsCaptain,
+          },
+          {
+            requestId: captainRequestId,
+            responseCapability: "message",
+            blocking: false,
+            captainQuestion: true,
+            threadIsCaptain: true,
+          },
+        );
+
+        // External MCP client respond is rejected and leaves the captain question pending.
+        const refusedRespond = yield* call(claudeCode, "t3_pending_request", {
+          action: "respond",
+          threadId: captainId,
+          requestId: captainRequestId,
+          answers: { question: "[Voice Router] ambient dispatch" },
+        });
+        assert.equal(failureCode(refusedRespond), "invalid_request");
+        assert.equal(
+          (yield* projections.getRuntimeRequest(captainId, captainRequestId))?.status,
+          "pending",
+        );
+
+        // t3_thread_send delivers normally while leaving the captain's open question pending.
+        const sent = yield* call(claudeCode, "t3_thread_send", {
+          threadId: captainId,
+          message: "[Voice Router] ambient dispatch",
+          mode: "queue",
+        });
+        assert.equal(sent.isError, false, JSON.stringify(sent.content));
+        assert.equal(
+          (yield* projections.getRuntimeRequest(captainId, captainRequestId))?.status,
+          "pending",
+        );
+
+        // Captain can still answer a non-captain worker's blocking live question via t3_pending_request.
+        const { threadId: workerId, requestId: workerRequestId } = yield* seedQuestion(
+          "captain-answers-child-live",
+          "live",
+        );
+        const captainScope: McpInvocationContext.McpInvocationScope = {
+          ...claudeCode,
+          client: undefined,
+          thread: {
+            threadId: captainId,
+            providerSessionId: "session:captain-question-guard",
+            providerInstanceId: instanceId,
+          },
+        };
+        const listedWorker = yield* call(captainScope, "t3_pending_request", {
+          action: "list",
+          threadId: workerId,
+        });
+        assert.equal(listedWorker.isError, false, JSON.stringify(listedWorker.content));
+        assert.deepEqual(listedWorker.structuredContent, {
+          requestIds: [workerRequestId],
+          requests: [
+            {
+              requestId: workerRequestId,
+              responseCapability: "live",
+              blocking: true,
+              captainQuestion: false,
+            },
+          ],
+          threadIsCaptain: false,
+        });
+        const answeredWorker = yield* call(captainScope, "t3_pending_request", {
+          action: "respond",
+          threadId: workerId,
+          requestId: workerRequestId,
+          answers: { colour: "Green" },
+        });
+        assert.equal(answeredWorker.isError, false, JSON.stringify(answeredWorker.content));
+        assert.equal(
+          (yield* projections.getRuntimeRequest(workerId, workerRequestId))?.status,
+          "resolved",
+        );
+
+        // Captain can still withdraw its own human-directed question card.
+        const withdrawn = yield* call(captainScope, "t3_pending_request", {
+          action: "withdraw",
+          requestId: captainRequestId,
+        });
+        assert.equal(withdrawn.isError, false, JSON.stringify(withdrawn.content));
+        const afterWithdraw = yield* projections.getRuntimeRequest(captainId, captainRequestId);
+        assert.equal(afterWithdraw?.status, "resolved");
+        assert.equal(afterWithdraw?.decision, "cancel");
+      }),
+  );
 });

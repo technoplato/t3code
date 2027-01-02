@@ -146,6 +146,65 @@ describe("Spec: Captains", () => {
     },
   );
 
+  it.effect(
+    "rejects non-user runtime-request.respond on a captain question while preserving user answers and agent sends (#5147)",
+    () => {
+      const asks = (open: boolean) =>
+        Story.shell(captain, (shell) => {
+          assert.strictEqual(shell?.pendingRuntimeRequest?.kind === "user_input", open);
+        });
+      return story(
+        Story.when(Thread.create(captain, { captain: true })),
+        Story.when(Thread.send(captain, "ship the release")),
+        Story.turnStarts(captain),
+        Story.when(Thread.askUser(captain, "Which store first?", ["iOS", "Android"])),
+        Story.emit(sent("asked", "Both builds are ready.")),
+        Story.emit(Provider.turnCompleted(captain)),
+        asks(true),
+
+        // Automated/MCP agent respond is refused and leaves the captain question pending.
+        Story.when(
+          Thread.answer(captain, "[Voice Router] ambient dispatch", {
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        ),
+        Story.rejected(
+          "OrchestratorDispatchError",
+          /Only the user can answer a captain's question/,
+        ),
+        asks(true),
+
+        // Unattributed respond without createdBy: "user" is also refused.
+        Story.when(Thread.answer(captain, "Android", { createdBy: null })),
+        Story.rejected(
+          "OrchestratorDispatchError",
+          /Only the user can answer a captain's question/,
+        ),
+        asks(true),
+
+        // Automated/MCP messages deliver normally without closing the captain's open question.
+        Story.when(
+          Thread.send(captain, "[Voice Router] ambient dispatch", {
+            createdBy: "agent",
+            creationSource: "mcp",
+          }),
+        ),
+        Story.turnStarts(captain, /ambient dispatch/),
+        Story.emit(Provider.turnCompleted(captain)),
+        asks(true),
+
+        // Human UI answers (createdBy: "user") still resolve the captain question normally.
+        Story.when(Thread.answer(captain, "Android")),
+        asks(false),
+        Story.turnStarts(
+          captain,
+          /^Which store first\?\nAndroid\n\n\[T3 Code: you are the captain/,
+        ),
+      );
+    },
+  );
+
   it.effect("records no question for a turn the user stopped", () =>
     story(
       Story.when(Thread.create(captain, { captain: true })),
