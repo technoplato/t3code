@@ -291,6 +291,32 @@ do {
   check(shortView.chip(at: 0) === originalChip, "Untruncated chip should not rebuild on widening")
 }
 
+// Deferred chips queued while IME composition is active must survive further IME updates and
+// render cleanly once composition commits.
+do {
+  let view = makeEditor("")
+  let aChip = mention("a.ts", at: 0, source: "@a.ts")
+  view.editor.insertText("@a.ts ")
+  view.editor.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0))
+  let rev1 = view.onComposerChange.payloads.last?["eventCount"] as? Int ?? 0
+  view.setControlledDocumentJson(
+    document("@a.ts n", revision: rev1, isNativeEcho: true, tokensJson: aChip)
+  )
+  view.editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+  let rev2 = view.onComposerChange.payloads.last?["eventCount"] as? Int ?? 0
+  view.setControlledDocumentJson(
+    document("@a.ts ni", revision: rev2, isNativeEcho: true, tokensJson: aChip)
+  )
+  view.editor.unmarkText()
+  view.editor.insertText("x")
+  let rev3 = view.onComposerChange.payloads.last?["eventCount"] as? Int ?? 0
+  view.setControlledDocumentJson(
+    document("@a.ts nix", revision: rev3, isNativeEcho: true, tokensJson: aChip)
+  )
+  check(view.chip(at: 0) is ComposerTextAttachment, "Deferred IME chip was dropped into raw text: \(view.editor.text ?? "")")
+  check(view.text == "@a.ts nix", "Committed IME draft text drifted: \(view.text)")
+}
+
 print("composer editor tests passed")
 
 private let dropEditor = ComposerTextView()

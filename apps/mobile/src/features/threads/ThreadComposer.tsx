@@ -916,8 +916,21 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
       ? dictationMetrics.triggerWidth + dictationMetrics.gap
       : 0;
+  const emptyDraftDictationMetrics = resolveMobileDictationDockMetrics({
+    posture: dictationPosture,
+    emphasis: "oversized-primary",
+    usesLargeControls,
+  });
+  const emptyDraftComposerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? emptyDraftDictationMetrics.triggerWidth + emptyDraftDictationMetrics.gap
+      : 0;
   const effectiveRowWidth = dockRowWidth > 0 ? dockRowWidth : Math.max(0, windowWidth - 24);
   const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
+  const emptyDraftAvailableComposerWidth = Math.max(
+    0,
+    effectiveRowWidth - emptyDraftComposerReserveRight,
+  );
   const currentModelOption =
     modelOptions.find(
       (option) =>
@@ -931,6 +944,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
   const compactTokens = compactBeforeSend ? formatTokens(compactBeforeSend.tokens) : null;
   const inlineCollapsedLayout = resolveMobileCollapsedComposerInlineLayout({
     availableComposerWidth,
+    emptyDraftAvailableComposerWidth,
     usesLargeControls,
     isSpatialVision: IS_RUNNING_ON_VISION,
     hasTandemListen: tandemListenState.visible,

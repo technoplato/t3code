@@ -287,6 +287,12 @@ const MOBILE_INLINE_MAX_EDITOR_SHARE = 0.4;
 export interface MobileCollapsedComposerInlineLayoutInput {
   /** Available width of the composer pill itself (after outer margins and external dictation dock). */
   readonly availableComposerWidth: number;
+  /**
+   * Available pill width under the widest (empty-draft) external dictation trigger, when present.
+   * Basing `forceExpandedForInlineOverflow` on this stable width prevents an empty-expanded
+   * composer from collapsing on the 1st typed character when the dictation trigger shrinks by 20pt.
+   */
+  readonly emptyDraftAvailableComposerWidth?: number;
   readonly usesLargeControls: boolean;
   readonly isSpatialVision?: boolean;
   readonly hasTandemListen: boolean;
@@ -355,8 +361,16 @@ export function resolveMobileCollapsedComposerInlineLayout(
   const totalChromeWidth =
     baseChromeWidth + (showInlineFullscreenToggle ? MOBILE_INLINE_FULLSCREEN_TOGGLE_WIDTH : 0);
   const remainingInlineWidth = Math.max(0, Math.floor(availableWidth - totalChromeWidth));
+  const emptyDraftWidth =
+    typeof input.emptyDraftAvailableComposerWidth === "number" &&
+    Number.isFinite(input.emptyDraftAvailableComposerWidth) &&
+    input.emptyDraftAvailableComposerWidth > 0
+      ? Math.min(availableWidth, input.emptyDraftAvailableComposerWidth)
+      : availableWidth;
+  const overflowRemainingInlineWidth = Math.max(0, Math.floor(emptyDraftWidth - baseChromeWidth));
   const forceExpandedForInlineOverflow =
-    availableWidth > 0 && remainingInlineWidth < MOBILE_INLINE_MIN_COMFORTABLE_EDITOR_WIDTH;
+    emptyDraftWidth > 0 &&
+    overflowRemainingInlineWidth < MOBILE_INLINE_MIN_COMFORTABLE_EDITOR_WIDTH;
   const editorMinWidth =
     availableWidth <= 0 || input.hasCompactAttachments || input.hasCompactControl
       ? 0

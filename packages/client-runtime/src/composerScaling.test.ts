@@ -319,6 +319,73 @@ describe("resolveMobileCollapsedComposerInlineLayout", () => {
     expect(extremeNarrowPhone.editorMinWidth).toBe(0);
   });
 
+  it("avoids expanded -> collapsed flip on the 1st typed char when dictation shrinks", () => {
+    // Each case: phone screen width -> dockRowWidth (screen - 24) -> empty (-84) vs non-empty (-64).
+    const cases = [
+      {
+        label: "375pt Tandem Listen + badge",
+        emptyWidth: 267,
+        draftWidth: 287,
+        hasTandemListen: true,
+        hasProviderBadge: true,
+        hasCompactControl: false,
+      },
+      {
+        label: "390pt compact-before-send",
+        emptyWidth: 282,
+        draftWidth: 302,
+        hasTandemListen: false,
+        hasProviderBadge: false,
+        hasCompactControl: true,
+      },
+      {
+        label: "402pt compact-before-send + badge",
+        emptyWidth: 294,
+        draftWidth: 314,
+        hasTandemListen: false,
+        hasProviderBadge: true,
+        hasCompactControl: true,
+      },
+      {
+        label: "430pt compact-before-send + Tandem Listen",
+        emptyWidth: 322,
+        draftWidth: 342,
+        hasTandemListen: true,
+        hasProviderBadge: false,
+        hasCompactControl: true,
+      },
+      {
+        label: "440pt compact-before-send + Tandem Listen",
+        emptyWidth: 332,
+        draftWidth: 352,
+        hasTandemListen: true,
+        hasProviderBadge: false,
+        hasCompactControl: true,
+      },
+    ] as const;
+
+    for (const c of cases) {
+      const empty = resolveMobileCollapsedComposerInlineLayout({
+        ...basePhone,
+        availableComposerWidth: c.emptyWidth,
+        emptyDraftAvailableComposerWidth: c.emptyWidth,
+        hasTandemListen: c.hasTandemListen,
+        hasProviderBadge: c.hasProviderBadge,
+        hasCompactControl: c.hasCompactControl,
+      });
+      const typed = resolveMobileCollapsedComposerInlineLayout({
+        ...basePhone,
+        availableComposerWidth: c.draftWidth,
+        emptyDraftAvailableComposerWidth: c.emptyWidth,
+        hasTandemListen: c.hasTandemListen,
+        hasProviderBadge: c.hasProviderBadge,
+        hasCompactControl: c.hasCompactControl,
+      });
+      expect(empty.forceExpandedForInlineOverflow, c.label).toBe(true);
+      expect(typed.forceExpandedForInlineOverflow, c.label).toBe(true);
+    }
+  });
+
   it("shows the inline fullscreen toggle on landscape iPhone and iPad with ample room", () => {
     const landscapePhone = resolveMobileCollapsedComposerInlineLayout({
       ...basePhone,

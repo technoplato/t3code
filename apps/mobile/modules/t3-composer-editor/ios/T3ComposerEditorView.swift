@@ -1499,7 +1499,10 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     value = textView.serializedText()
     // Edits move chips after the caret; keep their offsets in step until JS answers so any
     // width-change chip reflow before JS echoes never drops a chip into raw source text.
-    tokens = renderedChipTokensWithOffsets()
+    // Skip while a forced rebuild is deferred for active IME composition so unrendered tokens stay intact.
+    if !hasDeferredForcedRebuild {
+      tokens = renderedChipTokensWithOffsets()
+    }
     revealSelectionAfterLayout()
     let selection = sourceSelection()
     nativeEventCount += 1

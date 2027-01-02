@@ -1855,12 +1855,24 @@ export const Composer = memo(function Composer(props: {
     !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
       ? dictationMetrics.triggerWidth + dictationMetrics.gap
       : 0;
-  const availableComposerWidth = Math.max(
+  const emptyDraftDictationMetrics = resolveMobileDictationDockMetrics({
+    posture: dictationPosture,
+    emphasis: "oversized-primary",
+    usesLargeControls,
+  });
+  const emptyDraftComposerReserveRight =
+    !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+      ? emptyDraftDictationMetrics.triggerWidth + emptyDraftDictationMetrics.gap
+      : 0;
+  const effectiveRowWidth = Math.max(0, sides.contentWidth - 24);
+  const availableComposerWidth = Math.max(0, effectiveRowWidth - composerReserveRight);
+  const emptyDraftAvailableComposerWidth = Math.max(
     0,
-    Math.max(0, sides.contentWidth - 24) - composerReserveRight,
+    effectiveRowWidth - emptyDraftComposerReserveRight,
   );
   const inlineCollapsedLayout = resolveMobileCollapsedComposerInlineLayout({
     availableComposerWidth,
+    emptyDraftAvailableComposerWidth,
     usesLargeControls,
     isSpatialVision: onVision,
     hasTandemListen: tandemListenState.visible,
