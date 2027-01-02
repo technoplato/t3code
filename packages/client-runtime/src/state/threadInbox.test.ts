@@ -1,5 +1,6 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
@@ -7,7 +8,9 @@ import {
   isThreadWorking,
   sortInboxThreadsByReturn,
 } from "./threadInbox.ts";
-import { resolveThreadListStatus } from "./threadStatus.ts";
+import { v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
+import { presentThreadShell } from "./models.ts";
+import { hasUnseenCompletion, isThreadUnread, resolveThreadListStatus } from "./threadStatus.ts";
 
 const environmentId = EnvironmentId.make("environment-1");
 
@@ -204,6 +207,42 @@ describe("sortInboxThreadsByReturn", () => {
     const idle = { ...origin, id: ThreadId.make("idle"), latestRun: null, activeOrderKey: null };
     expect(order([idle, other, child])).toEqual(["other", "idle", "child"]);
   });
+});
+
+describe("isThreadUnread", () => {
+  it.each([
+    { captain: "done", tasks: [], status: "ready" },
+    {
+      captain: "waiting",
+      tasks: [{ taskId: "worker", kind: "subagent" as const }],
+      status: "waiting",
+    },
+  ] as const)(
+    "follows the last visible message of a $captain captain, not its quiet runs",
+    ({ tasks, status }) => {
+      const at = (minute: string) => DateTime.makeUnsafe(`2026-12-02T13:${minute}:00.000Z`);
+      const unread = (latestRunQuiet: boolean, lastResultAt: DateTime.Utc | null) => {
+        const shell = presentThreadShell(environmentId, {
+          ...v2ThreadShell,
+          captain: { promotedAt: "2026-12-02T12:00:00.000Z" },
+          status: "completed",
+          latestRunId: RunId.make("run"),
+          latestRunCompletedAt: at("55"),
+          lastVisitedAt: at("52"),
+          pendingBackgroundTasks: [...tasks],
+          latestRunQuiet,
+          lastResultAt,
+        });
+        expect(resolveThreadListStatus(shell)).toBe(status);
+        expect(isThreadUnread(shell)).toBe(hasUnseenCompletion(shell));
+        return isThreadUnread(shell);
+      };
+      expect(unread(true, at("50"))).toBe(false);
+      expect(unread(true, null)).toBe(false);
+      expect(unread(true, at("54"))).toBe(true);
+      expect(unread(false, at("50"))).toBe(true);
+    },
+  );
 });
 
 describe("resolveThreadListStatus", () => {

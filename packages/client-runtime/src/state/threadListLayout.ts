@@ -65,6 +65,7 @@ import {
 import { resolveSettledThreadTimestamp, resolveThreadActivityTimestamp } from "./threadSort.ts";
 import {
   hasUnseenCompletion,
+  isThreadUnread,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
   type ThreadListRowStatusInput,
@@ -403,7 +404,7 @@ export function threadListLayoutTime(input: {
   return new Date(previousWakeAt ?? (nextWakeAt === undefined ? 0 : nextWakeAt - 1)).toISOString();
 }
 
-export { hasUnseenCompletion as threadHasUnseenCompletion };
+export { hasUnseenCompletion as threadHasUnseenCompletion, isThreadUnread };
 
 export function resolveThreadListWokeAt(
   thread: EnvironmentThreadShell,

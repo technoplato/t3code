@@ -724,7 +724,7 @@ export const OrchestrationV2AppThread = Schema.Struct({
   takenOver: Schema.optional(Schema.NullOr(ThreadTakenOver)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
-  /** When the last result before the latest quiet scheduled runs came in. Read only while `latestRunQuiet`. */
+  /** When the user was last shown a result before the latest quiet runs. Read only while `latestRunQuiet`. */
   lastResultAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),

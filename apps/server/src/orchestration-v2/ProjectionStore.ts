@@ -2991,6 +2991,23 @@ function isToolReply(item: { readonly toolName: string | null; readonly output?:
   return sentMessageFromToolItem(item) !== undefined || htmlRenderFromToolItem(item) !== undefined;
 }
 
+/** When a captain's run last showed the user a message or page, or null when it never did. */
+export function lastCaptainReplyAt(
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  turnItems: OrchestrationV2ThreadProjection["turnItems"],
+): DateTime.Utc | null {
+  let latest: DateTime.Utc | null = null;
+  for (const item of turnItems) {
+    if (item.runId !== run.id || item.type !== "dynamic_tool" || item.status !== "completed") {
+      continue;
+    }
+    if (!isToolReply(item)) continue;
+    const shownAt = item.completedAt ?? item.updatedAt;
+    if (latest === null || DateTime.isGreaterThan(shownAt, latest)) latest = shownAt;
+  }
+  return latest;
+}
+
 const decodeQuietRunTools = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Array(Schema.Struct({ toolName: Schema.NullOr(Schema.String), output: Schema.Unknown })),

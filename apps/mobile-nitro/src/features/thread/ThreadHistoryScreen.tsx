@@ -128,6 +128,7 @@ function statusColor(theme: Theme, kind: NitroThreadHistoryStatusKind): string {
     case "limited":
       return theme.warning;
     case "input":
+    case "action":
       return theme.input;
     case "request":
       return theme.request;
@@ -149,6 +150,8 @@ function statusIcon(kind: NitroThreadHistoryStatusKind, isUnread: boolean): stri
       return "exclamationmark.shield";
     case "input":
       return "questionmark.bubble";
+    case "action":
+      return "person.crop.circle.badge.exclamationmark.fill";
     case "request":
       return "person.crop.circle";
     case "limited":

@@ -11,10 +11,7 @@ import type {
   EnvironmentProject,
   EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import {
-  effectiveSnoozed,
-  hasUnseenRunFailure,
-} from "@t3tools/client-runtime/state/thread-settled";
+import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   resolveThreadHistoryRows,
   type ThreadHistoryRowShell,
@@ -31,13 +28,14 @@ import { mSource as m, msg } from "gt-react-native";
 
 import type { AppBarMenuItem } from "../../components/ui/AppBar.types";
 import type { MessageResolver } from "../../i18n/messages";
-import { resolveThreadListRowStatus, threadHasUnseenCompletion } from "./threadList";
+import { isThreadUnread, resolveThreadListRowStatus } from "./threadList";
 
 export type MobileThreadHistoryStatusKind =
   | "working"
   | "waiting"
   | "approval"
   | "input"
+  | "action"
   | "request"
   | "limited"
   | "failed"
@@ -117,14 +115,23 @@ export type MobileThreadHistoryShell = ThreadHistoryRowShell &
       | "goal"
       | "branch"
       | "updatedAt"
-      | "source"
       | "snoozedUntil"
       | "snoozedAt"
       | "settledOverride"
       | "runningSubagentCount"
       | "pendingBackgroundTasks"
     >
-  >;
+  > & {
+    /** Required, so a row cannot drop the facts that decide whether it is unread. */
+    readonly source: Pick<
+      EnvironmentThreadShell["source"],
+      | "lastError"
+      | "lastResultAt"
+      | "latestRunPermissionDenied"
+      | "latestRunQuiet"
+      | "pendingRuntimeRequest"
+    >;
+  };
 
 const MAX_MOBILE_PREVIEW_CHARS = 180;
 const MAX_SHEET_USER_PREVIEW_CHARS = 480;
@@ -223,9 +230,10 @@ function resolveMobileHistoryItemDetails(
       blockedOnThreadWait: shell.blockedOnThreadWait ?? false,
       latestRun: shell.latestRun ?? null,
       lastVisitedAt: shell.lastVisitedAt,
+      source: shell.source,
     };
     const rowStatus = resolveThreadListRowStatus(statusInput);
-    const isUnread = threadHasUnseenCompletion(statusInput) || hasUnseenRunFailure(statusInput);
+    const isUnread = isThreadUnread(statusInput);
 
     if (rowStatus === "working") {
       icon = "clock";
@@ -250,6 +258,16 @@ function resolveMobileHistoryItemDetails(
       icon = "questionmark.circle";
       const label = resolve(msg({ context: "thread status: needs user input" })`Input`);
       status = { kind: "input", label };
+      statusParts.push(label);
+    } else if (rowStatus === "action") {
+      icon = "person.crop.circle.badge.exclamationmark.fill";
+      const label = resolve(
+        msg({
+          context:
+            "thread status, the agent waits until the user does something outside the thread",
+        })`Needs you`,
+      );
+      status = { kind: "action", label };
       statusParts.push(label);
     } else if (rowStatus === "request") {
       icon = "person.crop.circle.badge.questionmark";
@@ -322,7 +340,7 @@ function resolveMobileHistoryItemDetails(
             })`You: ${{ text: snippet }}`,
           )
         : snippet;
-  } else if (shell?.source?.lastError) {
+  } else if (shell?.source.lastError) {
     const snippet = trimPreviewSnippet(shell.source.lastError);
     summaryData = { role: "assistant", text: snippet };
     summary = snippet;
@@ -339,7 +357,7 @@ function resolveMobileHistoryItemDetails(
       ? trimPreviewSnippet(preview.latestAssistantText, MAX_SHEET_ASSISTANT_PREVIEW_CHARS)
       : preview?.role === "assistant" && preview.text.trim().length > 0
         ? trimPreviewSnippet(preview.text, MAX_SHEET_ASSISTANT_PREVIEW_CHARS)
-        : shell?.source?.lastError
+        : shell?.source.lastError
           ? trimPreviewSnippet(shell.source.lastError, MAX_SHEET_ASSISTANT_PREVIEW_CHARS)
           : null;
   const activeActivity =

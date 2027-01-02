@@ -1,11 +1,11 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   effectiveSnoozed,
-  hasUnseenRunFailure,
+  hasUnseenPermissionDenial,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
-  hasUnseenCompletion,
+  isThreadUnread,
   resolveThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
 import type { OrchestrationV2ThreadHistoryPreview } from "@t3tools/contracts/orchestrationV2";
@@ -21,6 +21,7 @@ export type ThreadHistoryStatusKind =
   | "waiting"
   | "approval"
   | "input"
+  | "action"
   | "request"
   | "limited"
   | "failed"
@@ -128,8 +129,6 @@ export function resolveThreadHistoryItemPresentation(
     const lastVisitedAt = resolveThreadLastVisitedAt(shell.lastVisitedAt, localLastVisitedAt);
     const threadWithVisit = { ...shell, lastVisitedAt };
     const rowStatus = resolveThreadListStatus(threadWithVisit);
-    const unseenCompletion = hasUnseenCompletion(threadWithVisit);
-    const unseenFailure = hasUnseenRunFailure(threadWithVisit);
     const wokeAt = threadWokeAt(shell, { now: nowIso });
     const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
     const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
@@ -137,7 +136,7 @@ export function resolveThreadHistoryItemPresentation(
       wokeAtDate !== null &&
       (lastVisitedDate === null || lastVisitedDate < wokeAtDate) &&
       shell.settledOverride !== "settled";
-    const isUnread = unseenCompletion || unseenFailure || isWoke;
+    const isUnread = isThreadUnread(threadWithVisit) || isWoke;
 
     if (rowStatus === "preparing") {
       status = {
@@ -171,6 +170,20 @@ export function resolveThreadHistoryItemPresentation(
       status = {
         kind: "input",
         label: resolve(msg({ context: "thread status: needs user input" })`Input`),
+        startedAt: null,
+      };
+    } else if (
+      rowStatus === "action" ||
+      (rowStatus === "ready" && hasUnseenPermissionDenial(threadWithVisit))
+    ) {
+      status = {
+        kind: "action",
+        label: resolve(
+          msg({
+            context:
+              "thread status: the agent waits until the user does something outside the thread",
+          })`Needs you`,
+        ),
         startedAt: null,
       };
     } else if (rowStatus === "request") {
