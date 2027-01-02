@@ -1947,7 +1947,8 @@ function ThreadListRowView(props: ThreadRowData) {
               const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
               if (shell === null) return;
               const sameProject =
-                shell.environmentId === thread.environmentId && shell.projectId === thread.projectId;
+                shell.environmentId === thread.environmentId &&
+                shell.projectId === thread.projectId;
               openThreadRef(ref, shell.title, sameProject ? projectTitle : "");
             },
           },
