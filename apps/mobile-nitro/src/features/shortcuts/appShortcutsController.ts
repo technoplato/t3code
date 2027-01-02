@@ -51,9 +51,8 @@ export function createAppShortcutsController(
   const publish = (force = false) => {
     if (disposed) return;
     const captains = registry.get(captainsAtom);
-    // Hold the initial empty publish until shells & Captain Mode settings hydrate.
+    // Hold the initial empty publish until shells & Captain Mode settings hydrate, even on republish.
     if (
-      !force &&
       lastPublishedItems === null &&
       captains.length === 0 &&
       readyAtom !== undefined &&

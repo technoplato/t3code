@@ -308,6 +308,12 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
       if (hasApplied) apply(currentCaptains);
     });
 
+    // Expose "New chat" on the macOS Dock menu right away without wiping persisted Windows tasks.
+    if (platform === "darwin") {
+      apply(currentCaptains);
+      hasApplied = true;
+    }
+
     yield* ipc.handle(
       DesktopIpc.makeIpcMethod({
         channel: SET_CAPTAIN_QUICK_ACTIONS_CHANNEL,
@@ -326,7 +332,8 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
             // Do not wipe a live menu when a non-empty payload had zero valid entries.
             if (rawItems.length > 0 && captains.length === 0) return;
             const effective = resolveEffectiveCaptains(event?.sender.id, captains);
-            if (hasApplied && effective === currentCaptains) return;
+            const isEmptyNoop = effective.length === 0 && currentCaptains.length === 0;
+            if (hasApplied && (effective === currentCaptains || isEmptyNoop)) return;
             currentCaptains = effective;
             hasApplied = true;
             apply(currentCaptains);

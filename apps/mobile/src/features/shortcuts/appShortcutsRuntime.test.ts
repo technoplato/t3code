@@ -593,12 +593,18 @@ describe("installAppShortcuts", () => {
     expect(quickActionsState.appIntentListeners).toHaveLength(0);
   });
 
-  it("holds initial empty publish during unhydrated cold launch so saved shortcuts do not flash fallbacks", async () => {
+  it("holds initial empty publish during cold launch even on forced republish", async () => {
     quickActionsState.os = "ios";
     quickActionsState.ready = false;
     quickActionsState.captains = [];
 
     const dispose = installAppShortcuts(vi.fn());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).not.toHaveBeenCalled();
+
+    // Language mount / forced republish before hydration must still hold the empty write.
+    republishAppShortcuts();
     await Promise.resolve();
     await Promise.resolve();
     expect(quickActionsState.setItems).not.toHaveBeenCalled();

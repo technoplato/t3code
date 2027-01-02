@@ -48,11 +48,16 @@ describe("createAppShortcutsController (mobile-nitro)", () => {
         threadId: "mcp:launch:chief01",
       });
 
-      // Cold-start timer fires while still unhydrated: must NOT flash fallback shortcuts over saved ones.
-      vi.advanceTimersByTime(800);
+      // Forced republish before hydration (e.g. initial language sync) must NOT write fallbacks.
+      controller.republish();
       expect(setAppShortcuts).not.toHaveBeenCalled();
 
-      // Once hydrated with 0 captains, publishes the 4 fallback actions.
+      // Cold-start timer fires while still unhydrated: must NOT flash fallback shortcuts over saved ones.
+      vi.advanceTimersByTime(800);
+      controller.republish();
+      expect(setAppShortcuts).not.toHaveBeenCalled();
+
+      // Once hydrated with 0 captains, publishes the 4 fallback actions once.
       registry.set(readyAtom, true);
       expect(setAppShortcuts).toHaveBeenCalledTimes(1);
       expect(setAppShortcuts.mock.calls[0]?.[0]?.map((i) => i.id)).toEqual([

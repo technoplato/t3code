@@ -334,11 +334,15 @@ it.effect(
             const mainEvent = { sender: { id: 1 } };
             const secondWindowEvent = { sender: { id: 2 } };
 
+            // macOS initializes the Dock menu with "New chat" immediately at startup.
+            expect(macDockTemplates).toHaveLength(1);
+            expect(macDockTemplates[0]?.map((item) => item.label)).toEqual(["New chat"]);
+
             // Non-array payload is still rejected at the top level.
             yield* Effect.promise(() =>
               expect(handler(mainEvent, "not-an-array")).rejects.toBeDefined(),
             );
-            // All-invalid non-empty payload is ignored without applying an empty Dock menu.
+            // All-invalid non-empty payload is ignored without rebuilding the Dock menu.
             yield* Effect.promise(() =>
               Promise.resolve(
                 handler(mainEvent, [
@@ -346,7 +350,7 @@ it.effect(
                 ]),
               ),
             );
-            expect(macDockTemplates).toHaveLength(0);
+            expect(macDockTemplates).toHaveLength(1);
 
             // Mixed payload with one bad row + 5 valid captains renders all 5 valid captains.
             yield* Effect.promise(() =>
@@ -354,13 +358,13 @@ it.effect(
                 handler(mainEvent, [makeCaptain(99, { title: "z".repeat(300) }), ...FIVE_CAPTAINS]),
               ),
             );
-            expect(macDockTemplates).toHaveLength(1);
-            const builtTemplate = macDockTemplates[0]!;
+            expect(macDockTemplates).toHaveLength(2);
+            const builtTemplate = macDockTemplates[1]!;
             expect(builtTemplate.at(-1)?.label).toBe("captain of captains");
 
             // Secondary window booting with [] must NOT wipe the live main window's captains.
             yield* Effect.promise(() => Promise.resolve(handler(secondWindowEvent, [])));
-            expect(macDockTemplates).toHaveLength(1);
+            expect(macDockTemplates).toHaveLength(2);
 
             // Clicking a captain focuses/opens via DesktopWebLinks.receive.
             builtTemplate.at(-1)?.click?.({} as never, undefined, {} as never);
@@ -372,11 +376,12 @@ it.effect(
 
             // Locale change rebuilds the Dock menu.
             for (const listener of localeListeners) listener();
-            expect(macDockTemplates).toHaveLength(2);
+            expect(macDockTemplates).toHaveLength(3);
 
             // Closing the secondary window cleans up its sender; main window clearing to [] now clears Dock menu.
             destroySender(2);
             yield* Effect.promise(() => Promise.resolve(handler(mainEvent, [])));
+            expect(macDockTemplates).toHaveLength(4);
             expect(macDockTemplates.at(-1)?.map((item) => item.label)).toEqual(["New chat"]);
 
             // before-quit clears the Dock menu.
@@ -398,6 +403,9 @@ it.effect("updates Windows Jump List with all captains and preserves tasks on qu
       Effect.gen(function* () {
         const handler = handlers.get("desktop:set-captain-quick-actions")!;
         const event = { sender: { id: 1 } };
+
+        // Windows must NOT wipe persisted Jump List tasks before the first hydrated IPC payload.
+        expect(windowsTaskCalls).toHaveLength(0);
 
         yield* Effect.promise(() => Promise.resolve(handler(event, FIVE_CAPTAINS)));
         expect(windowsTaskCalls).toHaveLength(1);

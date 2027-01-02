@@ -124,9 +124,8 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
     }
 
     const captains = appAtomRegistry.get(captainQuickActionsAtom);
-    // Hold the initial empty publish until cached/live shells & settings hydrate.
+    // Hold the initial empty publish until cached/live shells & settings hydrate, even on republish.
     if (
-      !force &&
       lastPublishedItems === null &&
       captains.length === 0 &&
       !appAtomRegistry.get(captainQuickActionsReadyAtom)
