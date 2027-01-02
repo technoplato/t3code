@@ -35,7 +35,8 @@ export const ReadAloudSettings = Schema.Struct({
     Schema.decodeTo(
       Schema.Literals(["off", "system", "local", "xai", "openrouter", "elevenlabs"]),
       SchemaTransformation.transform({
-        decode: (value) => (value === "chatgpt" || value === "openai" ? ("off" as const) : value),
+        decode: (value) =>
+          value === "chatgpt" || value === "openai" ? ("system" as const) : value,
         encode: (value) => value,
       }),
     ),
@@ -47,12 +48,13 @@ export const ReadAloudSettings = Schema.Struct({
   language: Schema.String.check(Schema.isMinLength(2), Schema.isMaxLength(16)),
   skipCodeBlocks: Schema.Boolean,
   backgroundPlayback: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  autoReadReplies: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type ReadAloudSettings = typeof ReadAloudSettings.Type;
 /** The speeds clients offer, within the settings' range. */
 export const READ_ALOUD_SPEEDS = [0.75, 1, 1.25, 1.5] as const;
 export const DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = {
-  provider: "off",
+  provider: "system",
   environmentId: null,
   model: "",
   voice: "",
@@ -60,6 +62,7 @@ export const DEFAULT_READ_ALOUD_SETTINGS: ReadAloudSettings = {
   language: "auto",
   skipCodeBlocks: true,
   backgroundPlayback: true,
+  autoReadReplies: false,
 };
 export const ReadAloudPreference = ReadAloudSettings.pipe(
   Schema.withDecodingDefault(Effect.succeed(DEFAULT_READ_ALOUD_SETTINGS)),

@@ -116,6 +116,10 @@ beside a completed assistant reply. Select it again to stop playback. Leaving th
 thread stops it; on mobile, screens opened over the thread, such as a file preview, keep it
 reading. Code blocks are skipped by default.
 
+Turn on **Auto-read replies** to hear each reply that finishes while you are looking at its
+thread. Your choice follows you to your other devices. One that cannot reach the environment you
+chose reads with its own system voice until it can.
+
 The paragraph and the word being read are highlighted, and the thread scrolls along until
 you scroll away. ElevenLabs reports when each word is spoken. For Grok TTS, OpenRouter and local
 models, the highlighted word is an estimate unless you download **Word timing** (about 200 MB) in

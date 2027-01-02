@@ -32,6 +32,9 @@ export type CurrentThreadPaletteIcon =
   | "copy-path"
   | "copy-branch"
   | "copy-thread-id"
+  | "read-aloud"
+  | "read-aloud-off"
+  | "read-aloud-stop"
   | "archive"
   | "delete";
 
@@ -68,6 +71,9 @@ export type CurrentThreadPaletteActionId =
   | "copy-path"
   | "copy-branch"
   | "copy-thread-id"
+  | "read-aloud:toggle"
+  | "read-aloud:read-last"
+  | "read-aloud:stop"
   | "archive"
   | "delete";
 
@@ -124,6 +130,12 @@ export interface CurrentThreadPaletteRemoteDevice {
   readonly isCurrent?: boolean;
 }
 
+export interface CurrentThreadPaletteReadAloudInput {
+  readonly enabled: boolean;
+  readonly isReading: boolean;
+  readonly hasAssistantReply: boolean;
+}
+
 export interface CurrentThreadPaletteInput {
   readonly canOperate: boolean;
   readonly canFork?: boolean;
@@ -163,6 +175,7 @@ export interface CurrentThreadPaletteInput {
     readonly globalExpanded: boolean;
     readonly hasOverride: boolean;
   };
+  readonly readAloud?: CurrentThreadPaletteReadAloudInput;
 }
 
 const THINKING_ORDER: ReadonlyArray<ThinkingVisibility> = ["expanded", "collapsed", "hidden"];
@@ -302,6 +315,73 @@ export function buildOpenOnDeviceSubmenu(
       },
     ],
   };
+}
+
+/**
+ * Shared Read Aloud command palette actions for every client (global and current thread).
+ */
+export function buildReadAloudPaletteActions(
+  readAloud: CurrentThreadPaletteReadAloudInput,
+  resolve: M = mSource,
+): ReadonlyArray<CurrentThreadPaletteActionDescriptor> {
+  const items: CurrentThreadPaletteActionDescriptor[] = [];
+  if (readAloud.isReading) {
+    items.push({
+      kind: "action",
+      id: "read-aloud:stop",
+      title: resolve(msg("Stop reading aloud")),
+      searchTerms: [
+        "stop reading aloud",
+        "stop read aloud",
+        "stop speaking",
+        "silence",
+        "mute",
+        "tts",
+        "voice",
+        "read aloud",
+      ],
+      icon: "read-aloud-stop",
+    });
+  } else if (readAloud.hasAssistantReply) {
+    items.push({
+      kind: "action",
+      id: "read-aloud:read-last",
+      title: resolve(msg("Read last reply aloud")),
+      searchTerms: [
+        "read last reply aloud",
+        "read aloud",
+        "speak",
+        "tts",
+        "text to speech",
+        "voice",
+        "read response",
+        "play",
+      ],
+      icon: "read-aloud",
+    });
+  }
+  items.push({
+    kind: "action",
+    id: "read-aloud:toggle",
+    title: resolve(msg("Toggle Read Aloud")),
+    detail: readAloud.enabled
+      ? resolve(msg({ context: "read aloud enabled status" })`On`)
+      : resolve(msg({ context: "read aloud disabled" })`Off`),
+    searchTerms: [
+      "toggle read aloud",
+      "read aloud",
+      "turn on read aloud",
+      "turn off read aloud",
+      "tts",
+      "text to speech",
+      "voice readout",
+      "speak",
+      readAloud.enabled ? "disable" : "enable",
+      readAloud.enabled ? "off" : "on",
+    ],
+    icon: readAloud.enabled ? "read-aloud" : "read-aloud-off",
+  });
+  return items;
 }
 
 /**
@@ -686,6 +766,10 @@ export function buildCurrentThreadPaletteActions(
         },
       ],
     });
+  }
+
+  if (input.readAloud !== undefined) {
+    items.push(...buildReadAloudPaletteActions(input.readAloud, resolve));
   }
 
   if (input.canOperate && input.canFork) {

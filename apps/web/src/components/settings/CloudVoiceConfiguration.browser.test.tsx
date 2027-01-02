@@ -224,7 +224,8 @@ it("confirms a read-aloud provider in its key dialog, after the key lookup", asy
   });
   const writes: unknown[] = [];
   const previous = getClientSettings().readAloud;
-  await updateClientSettings({ readAloud: DEFAULT_READ_ALOUD_SETTINGS });
+  const previousUpdatedAt = getClientSettings().readAloudUpdatedAt;
+  await updateClientSettings({ readAloud: DEFAULT_READ_ALOUD_SETTINGS, readAloudUpdatedAt: 0 });
   try {
     await withVoicePanel(
       (url, request, init) => {
@@ -254,7 +255,7 @@ it("confirms a read-aloud provider in its key dialog, after the key lookup", asy
         await page.getByRole("option", { name: "Grok TTS via Laptop" }).click();
         await dialog.getByRole("button", { name: "Cancel" }).click();
         await expect.element(dialog).not.toBeInTheDocument();
-        await expect.element(provider).toHaveTextContent("Off");
+        await expect.element(provider).toHaveTextContent("System voices");
         await provider.click();
         await page.getByRole("option", { name: "Grok TTS via Laptop" }).click();
         await expect.element(dialog.getByText(/Checking for an API key/)).toBeVisible();
@@ -273,7 +274,7 @@ it("confirms a read-aloud provider in its key dialog, after the key lookup", asy
       },
     );
   } finally {
-    await updateClientSettings({ readAloud: previous });
+    await updateClientSettings({ readAloud: previous, readAloudUpdatedAt: previousUpdatedAt });
   }
 });
 

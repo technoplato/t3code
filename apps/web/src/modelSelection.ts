@@ -353,6 +353,7 @@ export function defaultModelSelectionsAreMixed(
               ...clientSettings,
               ...settings,
               ...resolveModelPreferences(settings, clientSettings),
+              readAloud: clientSettings.readAloud,
             },
             providers,
             selection,

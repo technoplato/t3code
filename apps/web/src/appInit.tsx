@@ -57,6 +57,7 @@ import {
   startModelPreferencesMigration,
   subscribeClientSettings,
 } from "./hooks/useSettings";
+import { startReadAloudSettingsSync } from "./hooks/useReadAloudSettings";
 import { syncBrowserChromeTheme } from "./hooks/useTheme";
 import { startThreadVisitedMigration } from "./hooks/useThreadVisitedMigration";
 import { installDesktopPasteAsText } from "./lib/desktopPasteAsText";
@@ -392,6 +393,7 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
+  startReadAloudSettingsSync();
   startThreadNavigationHistorySync();
   startThreadScrollPositionSync();
   startFollowingWorkspaceDefaults();

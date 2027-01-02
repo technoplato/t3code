@@ -1,5 +1,6 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 import { SecretProviderId } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
@@ -30,8 +31,11 @@ import {
   parsePersistedServerExportClientView,
   parsePersistedServerObservabilitySettings,
   resolveReviewGuideModelSelection,
+  resolveServerReadAloudPreference,
   resolveSourceControlWriterModelSelection,
   resolveSpeechPostProcessingModelSelection,
+  resolveSyncedReadAloudSettings,
+  stampReadAloudSettings,
 } from "./serverSettings.ts";
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
@@ -1056,5 +1060,82 @@ describe("usage limit accounts arrangement", () => {
       usageLimitAccounts: { view: { ...view, providerOrder: ["codex"] }, updatedAt: 250 },
     });
     expect(lagging.usageLimitAccounts).toEqual({ view, updatedAt: 300 });
+  });
+});
+
+describe("synced read aloud settings", () => {
+  it("merges readAloud LWW by readAloudUpdatedAt and preserves explicit off", () => {
+    const enabled = {
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "system" as const,
+      speed: 1.25,
+      autoReadReplies: true,
+    };
+    const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      readAloud: enabled,
+      readAloudUpdatedAt: 200,
+    });
+    expect(first.readAloud).toEqual(enabled);
+    expect(first.readAloudUpdatedAt).toBe(200);
+
+    const disabled = { ...enabled, provider: "off" as const };
+    const turnedOff = applyServerSettingsPatch(first, {
+      readAloud: disabled,
+      readAloudUpdatedAt: 300,
+    });
+    expect(turnedOff.readAloud).toEqual(disabled);
+    expect(turnedOff.readAloudUpdatedAt).toBe(300);
+
+    const lagging = applyServerSettingsPatch(turnedOff, {
+      readAloud: enabled,
+      readAloudUpdatedAt: 250,
+    });
+    expect(lagging.readAloud).toEqual(disabled);
+    expect(lagging.readAloudUpdatedAt).toBe(300);
+  });
+
+  it("upgrades pre-sync unstamped local off to system while preserving explicit off and server copies", () => {
+    const legacyOff = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "off" as const, speed: 1.5 };
+    const upgraded = resolveSyncedReadAloudSettings({
+      local: { settings: legacyOff, updatedAt: 0 },
+      synced: [{ settings: null, updatedAt: 0 }],
+    });
+    expect(upgraded.settings).toEqual({
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "system",
+      speed: 1.5,
+    });
+    expect(upgraded.source).toBe("local");
+
+    const explicitOff = resolveSyncedReadAloudSettings({
+      local: { settings: legacyOff, updatedAt: 500 },
+      synced: [{ settings: null, updatedAt: 0 }],
+    });
+    expect(explicitOff.settings.provider).toBe("off");
+    expect(explicitOff.updatedAt).toBe(500);
+
+    const syncedNewer = {
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "system" as const,
+      autoReadReplies: true,
+      speed: 1.75,
+    };
+    const merged = resolveSyncedReadAloudSettings({
+      local: { settings: legacyOff, updatedAt: 500 },
+      synced: [
+        { settings: { ...DEFAULT_READ_ALOUD_SETTINGS, speed: 1.25 }, updatedAt: 600 },
+        { settings: syncedNewer, updatedAt: 900 },
+      ],
+    });
+    expect(merged).toEqual({ settings: syncedNewer, updatedAt: 900, source: "synced" });
+
+    // Hand-edited server config with updatedAt: 0 is honored as an explicit server preference.
+    const handEdited = resolveServerReadAloudPreference(
+      { readAloud: legacyOff, readAloudUpdatedAt: 0 },
+      { readAloud: DEFAULT_READ_ALOUD_SETTINGS, readAloudUpdatedAt: 0 },
+    );
+    expect(handEdited.readAloud.provider).toBe("off");
+
+    expect(stampReadAloudSettings(syncedNewer, 1_000, () => 900).updatedAt).toBe(1_001);
   });
 });

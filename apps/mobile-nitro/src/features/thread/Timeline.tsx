@@ -136,12 +136,14 @@ import {
 import { SubagentProviderMark, useSubagentProvider, SubagentStatusDot } from "./SubagentMeta.tsx";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation.ts";
 import { useTimelineEmbedWidth } from "./embedWidth.ts";
+import { ReadAloudButton } from "../readAloud/ReadAloudButton.tsx";
 import { type WorktreeSetupCardProps, WorktreeSetupFoldChip } from "./WorktreeSetupCard.tsx";
 
 /** What a row needs from the screen besides its own entry: toggles, copy and history. */
 export interface TimelineActions {
   readonly threadRef: ScopedThreadRef;
   readonly workspaceRoot: string | null;
+  readonly windowsDrivePaths?: boolean | undefined;
   readonly canQuote: boolean;
   readonly canQuoteBase: boolean;
   readonly onQuote: (citation: AssistantCitation) => void;
@@ -974,7 +976,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
+  const { threadRef, workspaceRoot, windowsDrivePaths, canQuote, onQuote } = useActions();
   const { message } = props.entry;
   const embedWidth = useTimelineEmbedWidth();
   const views = useState(() => new Map<string, NativeView>())[0];
@@ -1027,6 +1029,13 @@ const AssistantMessage = memo(function AssistantMessage(props: {
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={text} size={30} />
+          {hasText && !message.streaming ? (
+            <ReadAloudButton
+              id={`${threadRef.environmentId}:${threadRef.threadId}:${message.id}`}
+              text={text}
+              windowsDrivePaths={windowsDrivePaths}
+            />
+          ) : null}
           {canQuote && hasText ? (
             <Pressable
               onPress={() =>
@@ -2173,7 +2182,7 @@ function TimelineEntryContent(props: { readonly row: TimelineRow }) {
 
 function SentMessageEntry(props: { readonly itemId: string; readonly text: string }) {
   const theme = useTheme();
-  const { threadRef, workspaceRoot, canQuote, onQuote } = useActions();
+  const { threadRef, workspaceRoot, windowsDrivePaths, canQuote, onQuote } = useActions();
   const m = useMessages();
   const onCite = useCiteSelection(MessageId.make(props.itemId));
   const hasText = props.text.trim().length > 0;
@@ -2188,6 +2197,11 @@ function SentMessageEntry(props: { readonly itemId: string; readonly text: strin
       {hasText ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={props.text} size={30} />
+          <ReadAloudButton
+            id={`${threadRef.environmentId}:${threadRef.threadId}:${props.itemId}`}
+            text={props.text}
+            windowsDrivePaths={windowsDrivePaths}
+          />
           {canQuote ? (
             <Pressable
               onPress={() =>

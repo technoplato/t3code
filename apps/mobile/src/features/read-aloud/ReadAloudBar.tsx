@@ -14,10 +14,8 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
-import { saveMobilePreferences } from "../../state/preferences";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { alertReadAloudError } from "./ReadAloudButton";
-import { useReadAloudSettings } from "./useReadAloudSettings";
+import { saveMobileReadAloudSettings, useReadAloudSettings } from "./useReadAloudSettings";
 import { readAloudController } from "./playback";
 import { getReadAloudAway, scrollToReadAloud, subscribeReadAloudAway } from "./readAloudFollow";
 
@@ -84,7 +82,6 @@ function ReadAloudBarControls(props: {
 }) {
   const { id, status } = props;
   const gt = useGT();
-  const savePreferences = useAtomCommand(saveMobilePreferences);
   const settings = useReadAloudSettings();
   const away = useSyncExternalStore(subscribeReadAloudAway, getReadAloudAway);
   // Kept while paused, so the bars go on where they stopped.
@@ -94,7 +91,7 @@ function ReadAloudBarControls(props: {
   const reportError = () => alertReadAloudError(id, gt`Could not read aloud`);
   const changeSpeed = (speed: number) => {
     if (speed === settings.speed) return;
-    void savePreferences({ readAloud: { ...settings, speed } });
+    saveMobileReadAloudSettings({ speed });
     void readAloudController.setSpeed(speed)?.then(reportError);
   };
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());

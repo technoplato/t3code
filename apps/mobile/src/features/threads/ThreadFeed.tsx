@@ -2943,6 +2943,7 @@ function renderFeedEntry(
   if (entry.type === "home-widget") return <ThreadHomeWidgetUnsupported />;
 
   if (entry.type === "sent-message") {
+    const readAloudId = `${props.environmentId}:${props.threadId}:${entry.itemId}`;
     return (
       <View className="mb-1 px-1">
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
@@ -2956,6 +2957,8 @@ function renderFeedEntry(
             onUseArtifactTemplate={props.onUseArtifactTemplate}
             renderImage={props.renderMarkdownImage}
             skills={props.skills}
+            readAloudId={readAloudId}
+            readAloudReadable
           />
         </MarkdownImageAvailableWidthContext>
         {entry.text.trim().length > 0 ? (
@@ -2967,6 +2970,13 @@ function renderFeedEntry(
               tintColor={iconSubtleColor}
               buttonSize={props.replyActionSize.button}
               iconSize={props.replyActionSize.icon}
+            />
+            <ReadAloudButton
+              id={readAloudId}
+              text={entry.text}
+              buttonSize={props.replyActionSize.button}
+              iconSize={props.replyActionSize.icon}
+              windowsDrivePaths={props.markdownLinkHandlers.windowsDrivePaths}
             />
           </View>
         ) : null}

@@ -1,4 +1,5 @@
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
+import { useReadAloudSettings } from "../../hooks/useReadAloudSettings";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
@@ -1387,13 +1388,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   }
   const insetSettling = insetShrink.rows === rows;
-  const readAloudSettings = useClientSettings((settings) => settings.readAloud);
+  const readAloudSettings = useReadAloudSettings();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
   useEffect(
     () =>
       setReadAloudRevealer((id) => {
         const index = rows.findIndex(
-          (row) => row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id,
+          (row) =>
+            (row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id) ||
+            (row.kind === "sent-message" && `${routeThreadKey}:${row.id}` === id),
         );
         if (index === -1) return false;
         void listRef.current?.scrollToIndex({
@@ -1408,8 +1411,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Read aloud reads only finished replies, as the reply's own button does.
   const readableText = (messageId: string) => {
     const row = rows.find(
-      (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
+      (candidate) =>
+        (candidate.kind === "message" && candidate.message.id === messageId) ||
+        (candidate.kind === "sent-message" && candidate.id === messageId),
     );
+    if (row?.kind === "sent-message") return row.text.trim() ? row.text : null;
     return row?.kind === "message" &&
       row.message.role === "assistant" &&
       !row.message.streaming &&

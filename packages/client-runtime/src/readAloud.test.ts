@@ -1,14 +1,18 @@
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
+import { DEFAULT_READ_ALOUD_SETTINGS, type ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import { readAloudTapAtShown } from "@t3tools/shared/read-aloud";
 import {
   appleSystemSpeechRate,
   createReadAloudController,
   createReadAloudWarmup,
   createTimedWords,
+  enableReadAloudSettings,
   isAppleWebKit,
+  isReadAloudActive,
+  playableReadAloudSettings,
   readAloudButtonAction,
+  toggleReadAloudSettings,
   type SpeechPlayback,
   type SpokenWord,
 } from "./readAloud.ts";
@@ -584,7 +588,7 @@ it("reads a speed change made while speech is prepared from where that speech st
     });
   };
   const settings = { ...DEFAULT_READ_ALOUD_SETTINGS, provider: "local" as const };
-  const runs: Array<Promise<void> | null> = [];
+  const runs: Array<Promise<boolean> | null> = [];
   const first = "The first reply reads on for a good while before it stops.";
   runs.push(controller.start("1", first, settings));
   play(0);
@@ -785,4 +789,74 @@ it("scales Apple system speech rates above 1x and detects Apple WebKit user agen
   ]) {
     expect(isAppleWebKit(ua)).toBe(false);
   }
+});
+
+it("toggles and enables Read Aloud while remembering the prior active provider", () => {
+  const local = {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "local" as const,
+    environmentId: EnvironmentId.make("host"),
+    speed: 1.5,
+  };
+  const turnedOff = toggleReadAloudSettings(local, "local");
+  expect(turnedOff).toEqual({ ...local, provider: "off" });
+
+  expect(toggleReadAloudSettings(turnedOff, "local")).toEqual(local);
+  expect(toggleReadAloudSettings(turnedOff, null)).toEqual({
+    ...turnedOff,
+    provider: DEFAULT_READ_ALOUD_SETTINGS.provider,
+  });
+  expect(enableReadAloudSettings(local, "system")).toBe(local);
+  expect(enableReadAloudSettings(turnedOff, "xai").provider).toBe("xai");
+  expect(isReadAloudActive({ id: "1", status: "playing" })).toBe(true);
+  expect(isReadAloudActive({ id: "1", status: "paused" })).toBe(true);
+  expect(isReadAloudActive({ id: "1", status: "loading" })).toBe(true);
+  expect(isReadAloudActive({ id: null, status: "idle" })).toBe(false);
+  expect(isReadAloudActive({ id: "1", status: "error", error: "fail" })).toBe(false);
+});
+
+it("reads with this device's voice while the chosen environment is out of reach", async () => {
+  const host = EnvironmentId.make("host");
+  const chosen = {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "xai" as const,
+    environmentId: host,
+    model: "grok-tts",
+    voice: "eve",
+    speed: 1.5,
+  };
+  expect(playableReadAloudSettings(chosen, () => true)).toBe(chosen);
+
+  const prepared: ReadAloudSettings[] = [];
+  let reachable = false;
+  const controller = createReadAloudController(
+    async (_text, settings) => {
+      prepared.push(settings);
+      return {
+        play: async () => {},
+        pause: () => {},
+        stop: () => {},
+        finished: Promise.resolve(),
+      };
+    },
+    undefined,
+    undefined,
+    { reachesEnvironment: () => reachable },
+  );
+  expect(await controller.start("1", "Hello", chosen)).toBe(true);
+  reachable = true;
+  await controller.start("1", "Hello", chosen);
+  expect(prepared).toEqual([
+    { ...chosen, provider: "system", environmentId: null, model: "", voice: "" },
+    chosen,
+  ]);
+});
+
+it("reports a reply that leaves nothing to say", async () => {
+  const prepare = vi.fn();
+  const controller = createReadAloudController(prepare);
+  const settings = { ...DEFAULT_READ_ALOUD_SETTINGS, skipCodeBlocks: true };
+  expect(await controller.start("1", "```ts\nconst a = 1;\n```", settings)).toBe(false);
+  expect(prepare).not.toHaveBeenCalled();
+  expect(controller.getSnapshot().status).toBe("idle");
 });

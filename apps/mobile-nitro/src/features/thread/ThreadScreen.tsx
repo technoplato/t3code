@@ -177,6 +177,8 @@ import {
 } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
+import { ReadAloudBar } from "../readAloud/ReadAloudBar.tsx";
+import { ThreadAutoReadReplies } from "../readAloud/ThreadAutoReadReplies.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { ProjectThemeProvider } from "../../ui/ProjectThemeProvider.tsx";
 import { type Theme, useTheme } from "../../ui/theme.ts";
@@ -1936,6 +1938,10 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
         <ThreadInlineWorkflowCards threadRef={threadRef} />
         {threadStatusPills}
         <PendingReviewComments threadRef={threadRef} onOpenReview={openThreadReview} />
+        {inspectorPreview === undefined ? (
+          <ThreadAutoReadReplies threadRef={threadRef} active={isViewingThread} />
+        ) : null}
+        <ReadAloudBar environmentId={environmentId} threadId={threadId} />
         {runningCaptain !== null && shell ? (
           <CaptainWorkerBar
             captainTitle={runningCaptain.title}
@@ -1974,12 +1980,15 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
       environmentId,
       guestShare,
       hideAccessory,
+      inspectorPreview,
+      isViewingThread,
       missingWorkspace,
       openThreadReview,
       runControls.busy,
       projection?.messages,
       shell,
       sideChatsShown,
+      threadId,
       threadRef,
       threadStatusPills,
     ],
@@ -3012,6 +3021,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     () => ({
       threadRef,
       workspaceRoot: cwd,
+      windowsDrivePaths,
       canQuote,
       canQuoteBase,
       onQuote: (citation) => insertComposerCitation(threadRef, citation),
@@ -3053,7 +3063,17 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           input: { threadId },
         }),
     }),
-    [canQuote, canQuoteBase, cwd, environmentId, foldExpansion, openAgents, threadId, threadRef],
+    [
+      canQuote,
+      canQuoteBase,
+      cwd,
+      environmentId,
+      foldExpansion,
+      openAgents,
+      threadId,
+      threadRef,
+      windowsDrivePaths,
+    ],
   );
 
   const timeline = useMemo(

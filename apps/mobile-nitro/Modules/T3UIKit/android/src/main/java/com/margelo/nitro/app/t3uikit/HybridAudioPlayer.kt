@@ -4,8 +4,10 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import com.margelo.nitro.core.Callback
 import com.margelo.nitro.core.callAndForget
+import com.margelo.nitro.renderer.AndroidHost
 import kotlin.math.max
 
 class HybridAudioPlayer : HybridAudioPlayerSpec() {
@@ -17,6 +19,11 @@ class HybridAudioPlayer : HybridAudioPlayerSpec() {
   private var isLoaded = false
   private var didJustFinish = false
   private var errorMessage = ""
+  private var playWhenLoaded = false
+  private var rate = 1f
+  private var appliedRate = 1f
+  private var playsInBackground = false
+  private var onSystemControl: Callback<(playing: Boolean) -> Unit>? = null
   private var listener: Callback<(status: AudioPlayerStatus) -> Unit>? = null
 
   private val ticker = object : Runnable {
@@ -40,20 +47,23 @@ class HybridAudioPlayer : HybridAudioPlayerSpec() {
               .setUsage(AudioAttributes.USAGE_MEDIA)
               .build(),
           )
+          if (playsInBackground) keepAwake(this)
           setDataSource(url)
           setOnPreparedListener {
             isLoaded = true
-            emitStatus()
+            if (playWhenLoaded) startPlaying() else emitStatus()
           }
           setOnCompletionListener {
             didJustFinish = true
             mainHandler.removeCallbacks(ticker)
+            releaseFocus()
             emitStatus()
           }
           setOnErrorListener { _, _, _ ->
             errorMessage = "This audio could not be played."
             isLoaded = false
             mainHandler.removeCallbacks(ticker)
+            releaseFocus()
             emitStatus()
             true
           }
@@ -70,27 +80,81 @@ class HybridAudioPlayer : HybridAudioPlayerSpec() {
 
   override fun play() {
     mainHandler.post {
-      val mp = player ?: return@post
-      if (!isLoaded) return@post
-      didJustFinish = false
-      val start = initialPositionMs ?: 0
-      if (start > 0) runCatching { mp.seekTo(start) }
-      runCatching { mp.start() }.onSuccess { initialPositionMs = null }
-      mainHandler.removeCallbacks(ticker)
-      mainHandler.postDelayed(ticker, 250L)
-      emitStatus()
+      if (player == null) return@post
+      if (isLoaded) startPlaying() else playWhenLoaded = true
     }
+  }
+
+  private fun startPlaying() {
+    val mp = player ?: return
+    playWhenLoaded = false
+    if (!PlaybackAudioFocus.hold(this, ::pausedBySystem)) {
+      pausedBySystem()
+      return
+    }
+    didJustFinish = false
+    val start = initialPositionMs ?: 0
+    if (start > 0) runCatching { mp.seekTo(start) }
+    runCatching { mp.start() }.onSuccess { initialPositionMs = null }
+    applyRate(mp)
+    mainHandler.removeCallbacks(ticker)
+    mainHandler.postDelayed(ticker, 250L)
+    emitStatus()
+  }
+
+  // MediaPlayer starts playing when its speed is set, so it is set only while it plays.
+  private fun applyRate(mp: MediaPlayer) {
+    if (rate == appliedRate) return
+    runCatching { mp.playbackParams = mp.playbackParams.setSpeed(rate) }
+      .onSuccess { appliedRate = rate }
   }
 
   override fun pause() {
     mainHandler.post {
-      val mp = player ?: return@post
-      if (isLoaded && mp.isPlaying) {
-        runCatching { mp.pause() }
-      }
-      mainHandler.removeCallbacks(ticker)
+      pausePlaying()
+      releaseFocus()
       emitStatus()
     }
+  }
+
+  private fun pausePlaying() {
+    playWhenLoaded = false
+    val mp = player ?: return
+    if (isLoaded && mp.isPlaying) runCatching { mp.pause() }
+    mainHandler.removeCallbacks(ticker)
+  }
+
+  private fun pausedBySystem() {
+    pausePlaying()
+    emitStatus()
+    onSystemControl?.callAndForget(false)
+  }
+
+  private fun releaseFocus() = PlaybackAudioFocus.release(this)
+
+  override fun setRate(rate: Double) {
+    mainHandler.post {
+      if (rate <= 0) return@post
+      this.rate = rate.toFloat()
+      val mp = player ?: return@post
+      if (isLoaded && mp.isPlaying) applyRate(mp)
+      emitStatus()
+    }
+  }
+
+  override fun setBackgroundPlayback(title: String, artist: String) {
+    mainHandler.post {
+      playsInBackground = title.isNotEmpty()
+      if (playsInBackground) player?.let(::keepAwake)
+    }
+  }
+
+  private fun keepAwake(mp: MediaPlayer) {
+    runCatching { mp.setWakeMode(AndroidHost.context.applicationContext, PowerManager.PARTIAL_WAKE_LOCK) }
+  }
+
+  override fun setOnSystemControl(listener: Callback<(playing: Boolean) -> Unit>?) {
+    mainHandler.post { onSystemControl = listener }
   }
 
   override fun seek(seconds: Double) {
@@ -141,10 +205,13 @@ class HybridAudioPlayer : HybridAudioPlayerSpec() {
 
   private fun cleanup() {
     mainHandler.removeCallbacks(ticker)
+    releaseFocus()
     runCatching { player?.stop() }
     runCatching { player?.release() }
     player = null
     initialPositionMs = 0
+    playWhenLoaded = false
+    appliedRate = 1f
     isLoaded = false
     didJustFinish = false
     errorMessage = ""

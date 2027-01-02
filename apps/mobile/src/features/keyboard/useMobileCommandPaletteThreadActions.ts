@@ -1,10 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { isReadAloudActive } from "@t3tools/client-runtime/read-aloud";
+import { selectSpeakableReplies } from "@t3tools/client-runtime/read-aloud-replies";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   buildCurrentThreadPaletteActions,
+  buildReadAloudPaletteActions,
   type CurrentThreadPaletteActionDescriptor,
   type CurrentThreadPaletteActionId,
   type CurrentThreadPaletteIcon,
@@ -25,6 +28,7 @@ import type { ThinkingVisibility } from "@t3tools/contracts/settings";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Clipboard from "expo-clipboard";
 import { useGT, useMessages } from "gt-react-native";
+import { useSyncExternalStore } from "react";
 
 import type { AppSymbolName } from "../../components/ui/AppSymbol";
 import * as Dialog from "../../components/ui/Dialog";
@@ -61,6 +65,13 @@ import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { readThreadShell, waitForThreadShell } from "../threads/threadForkNavigation";
+import { readAloudController } from "../read-aloud/playback";
+import { alertReadAloudError } from "../read-aloud/ReadAloudButton";
+import {
+  enableMobileReadAloud,
+  toggleMobileReadAloud,
+  useReadAloudSettings,
+} from "../read-aloud/useReadAloudSettings";
 import {
   resolveThreadListSnoozeMenuSelection,
   resolveThreadListSnoozePresets,
@@ -142,11 +153,48 @@ function mobileIconFor(icon: CurrentThreadPaletteIcon): AppSymbolName {
       return "arrow.triangle.branch";
     case "copy-thread-id":
       return "doc.on.doc";
+    case "read-aloud":
+      return "speaker.wave.2";
+    case "read-aloud-off":
+      return "slash.circle";
+    case "read-aloud-stop":
+      return "stop.fill";
     case "archive":
       return "archivebox";
     case "delete":
       return "trash";
   }
+}
+
+export function useMobileCommandPaletteGlobalReadAloudActions(
+  enabled: boolean,
+): ReadonlyArray<CommandPaletteItem> {
+  const m = useMessages();
+  const readAloudSettings = useReadAloudSettings();
+  const readAloudState = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
+  );
+  if (!enabled) return [];
+  return buildReadAloudPaletteActions(
+    {
+      enabled: readAloudSettings.provider !== "off",
+      isReading: isReadAloudActive(readAloudState),
+      hasAssistantReply: false,
+    },
+    m,
+  ).map((descriptor) => ({
+    key: `global:${descriptor.id}`,
+    kind: "action",
+    icon: mobileIconFor(descriptor.icon),
+    title: descriptor.title,
+    ...(descriptor.detail ? { detail: descriptor.detail } : {}),
+    searchTerms: descriptor.searchTerms,
+    run: () => {
+      if (descriptor.id === "read-aloud:toggle") toggleMobileReadAloud();
+      else if (descriptor.id === "read-aloud:stop") readAloudController.stop();
+    },
+  }));
 }
 
 export function useMobileCommandPaletteThreadActions(input: {
@@ -178,6 +226,11 @@ export function useMobileCommandPaletteThreadActions(input: {
   const selectDetail = useSelectWorkspaceDetail();
   const selectedThreadProjection = useQuietThreadStructure(
     activeThread ? { environmentId: activeThread.environmentId, threadId: activeThread.id } : null,
+  );
+  const readAloudSettings = useReadAloudSettings();
+  const readAloudState = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
   );
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const preferences = useAtomValue(mobilePreferencesAtom);
@@ -261,6 +314,8 @@ export function useMobileCommandPaletteThreadActions(input: {
           }
         : null;
 
+  const latestReply = selectSpeakableReplies(matchingProjection?.projection ?? null).latest;
+
   const descriptors = buildCurrentThreadPaletteActions(
     {
       canOperate: true,
@@ -307,6 +362,11 @@ export function useMobileCommandPaletteThreadActions(input: {
             },
           }
         : {}),
+      readAloud: {
+        enabled: readAloudSettings.provider !== "off",
+        isReading: isReadAloudActive(readAloudState),
+        hasAssistantReply: latestReply !== null,
+      },
     },
     m,
   );
@@ -503,6 +563,26 @@ export function useMobileCommandPaletteThreadActions(input: {
       case "copy-thread-id":
         void Clipboard.setStringAsync(String(activeThread.id));
         return;
+      case "read-aloud:toggle":
+        toggleMobileReadAloud();
+        return;
+      case "read-aloud:stop":
+        readAloudController.stop();
+        return;
+      case "read-aloud:read-last": {
+        if (latestReply === null) return;
+        const activeSettings = enableMobileReadAloud();
+        const id = `${activeThread.environmentId}:${activeThread.id}:${latestReply.id}`;
+        void readAloudController
+          .start(id, latestReply.text, activeSettings, undefined, false, undefined, {
+            windowsDrivePaths: serverConfig?.environment.capabilities.windowsDrivePaths,
+          })
+          .then((hasWords) => {
+            if (hasWords) alertReadAloudError(id, gt`Could not read aloud`);
+            else Dialog.alert(gt`The last reply has no text to read`);
+          });
+        return;
+      }
       case "archive":
         void archiveThread(activeThread);
         return;

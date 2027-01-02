@@ -28,13 +28,10 @@ vi.mock("@effect/atom-react", () => ({
 }));
 // Its provider logo loads Expo's image module, which this test environment does not run.
 vi.mock("./OpenRouterSignIn", () => ({ OpenRouterSignIn: () => null }));
-vi.mock("../../state/preferences", () => ({
-  mobilePreferencesAtom: {},
-  saveMobilePreferences: {},
-}));
-vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: () => async (patch: { readAloud: ReadAloudSettings }) => {
-    mocks.settings = patch.readAloud;
+vi.mock("../read-aloud/useReadAloudSettings", () => ({
+  useReadAloudSettings: () => mocks.settings ?? DEFAULT_READ_ALOUD_SETTINGS,
+  saveMobileReadAloudSettings: (patch: Partial<ReadAloudSettings>) => {
+    mocks.settings = { ...(mocks.settings ?? DEFAULT_READ_ALOUD_SETTINGS), ...patch };
   },
 }));
 vi.mock("../../state/environments", () => ({

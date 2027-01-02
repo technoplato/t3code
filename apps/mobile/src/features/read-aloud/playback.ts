@@ -129,11 +129,13 @@ export const warmReadAloud = environmentReadAloud.warm;
  * cannot run Speech Rule Engine, so the read-aloud environment reads them; without math rendering,
  * or without an environment, the reply's TeX is what is read.
  */
-function prepareReadAloudMath(markdown: string): Promise<SpeakMath> | undefined {
+function prepareReadAloudMath(
+  markdown: string,
+  { environmentId }: ReadAloudSettings,
+): Promise<SpeakMath> | undefined {
   const preferences = appAtomRegistry.get(mobilePreferencesAtom);
   if (!AsyncResult.isSuccess(preferences) || !preferences.value.mathRenderingEnabled)
     return undefined;
-  const environmentId = preferences.value.readAloud?.environmentId;
   const prepared = environmentId ? connection(environmentId) : null;
   const formulas = markdownMathRanges(markdown);
   if (!prepared || formulas.length === 0) return undefined;
@@ -276,6 +278,7 @@ export const readAloudController = createReadAloudController(
   getMessages,
   prepareReadAloudMath,
   {
+    reachesEnvironment: (environmentId) => connection(environmentId) !== null,
     bufferedChunkSize: async (settings, signal) =>
       Platform.OS === "ios" && (await environmentReadAloud.usesPlayerSpeed(settings, signal))
         ? 200

@@ -15,6 +15,7 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueInvolvement, IssueListSort, IssueListState } from "@t3tools/contracts/issue";
 import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
+import { ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import {
   LimitAccountsView,
   SidebarProjectGroupingMode,
@@ -328,6 +329,9 @@ const Preferences = Schema.Struct({
   /** Synced Usage -> Limits account sort, filters, and card ordering. */
   usageLimitAccounts: Schema.NullOr(LimitAccountsView),
   usageLimitAccountsUpdatedAt: Schema.Number,
+  /** Synced Read Aloud settings (LWW by `readAloudUpdatedAt`). */
+  readAloud: Schema.NullOr(ReadAloudSettings),
+  readAloudUpdatedAt: Schema.Number,
   /** Cross-device remembered scroll positions per thread (LWW by `updatedAt`). */
   threadScrollPositions: ThreadScrollPositions,
 });
@@ -396,10 +400,13 @@ export const DEFAULT_PREFERENCES: Preferences = {
   usageLimitsShowUsed: false,
   usageLimitAccounts: null,
   usageLimitAccountsUpdatedAt: 0,
+  readAloud: null,
+  readAloudUpdatedAt: 0,
   threadScrollPositions: [],
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const decodeReadAloudSettings = Schema.decodeUnknownOption(ReadAloudSettings);
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Preferences));
 
 const schemaIsCache = new WeakMap<Schema.Top, (u: unknown) => boolean>();
@@ -690,6 +697,14 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Number.isFinite(record.usageLimitAccountsUpdatedAt)
         ? record.usageLimitAccountsUpdatedAt
         : DEFAULT_PREFERENCES.usageLimitAccountsUpdatedAt,
+    readAloud:
+      record.readAloud === null || record.readAloud === undefined
+        ? null
+        : Option.getOrElse(decodeReadAloudSettings(record.readAloud), () => null),
+    readAloudUpdatedAt:
+      typeof record.readAloudUpdatedAt === "number" && Number.isFinite(record.readAloudUpdatedAt)
+        ? record.readAloudUpdatedAt
+        : DEFAULT_PREFERENCES.readAloudUpdatedAt,
     threadScrollPositions:
       Array.isArray(record.threadScrollPositions) && record.threadScrollPositions.length > 0
         ? record.threadScrollPositions.filter(cachedSchemaIs(ThreadScrollPositionEntry))

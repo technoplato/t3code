@@ -1,5 +1,11 @@
-import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { isReadAloudActive } from "@t3tools/client-runtime/read-aloud";
+import { selectSpeakableReplies } from "@t3tools/client-runtime/read-aloud-replies";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
   type AtomCommandResult,
@@ -9,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   buildCurrentThreadPaletteActions,
+  buildReadAloudPaletteActions,
   type CurrentThreadPaletteActionDescriptor,
   type CurrentThreadPaletteActionId,
   type CurrentThreadPaletteIcon,
@@ -48,16 +55,24 @@ import {
   RefreshCwIcon,
   RotateCcwIcon,
   SmartphoneIcon,
+  SquareIcon,
   TabletIcon,
   TimerIcon,
   Trash2Icon,
+  Volume2Icon,
+  VolumeXIcon,
   WrenchIcon,
 } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { openRenameThreadPalette } from "../commandPaletteBus";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import {
+  enableReadAloud,
+  toggleReadAloud,
+  useReadAloudSettings,
+} from "../hooks/useReadAloudSettings";
 import { useClientSettings } from "../hooks/useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "../hooks/useThreadActions";
 import { canOpenThreadInNewWindow, openThreadInNewWindow } from "../lib/openThreadInNewWindow";
@@ -67,13 +82,17 @@ import {
 } from "../lib/threadWorkLogMenu";
 import { newThreadId } from "../lib/utils";
 import { readLocalApi } from "../localApi";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readAloudController } from "../speech/readAloud";
 import {
   readEnvironmentServerConfigLoaded,
   readEnvironmentSupportsAutoSettleOptOut,
   readThreadShell,
   useThreadProjection,
+  useThreadStructureValue,
   waitForThreadShell,
 } from "../state/entities";
+import { serverEnvironment } from "../state/server";
 import { useEnvironmentScope } from "../state/session";
 import { remoteOpenEnvironment, useRemoteOpenDevices } from "../state/remoteOpen";
 import { threadEnvironment } from "../state/threads";
@@ -94,6 +113,8 @@ import {
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { pickSnoozePreset, resolveSnoozePresets } from "./Sidebar.snooze";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
+import { threadLinkOrigins } from "./chat/MarkdownThreadLink";
+import { toastReadAloudError } from "./chat/ReadAloudButton";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
 const CURRENT_THREAD_SUBMENU_GROUP_PREFIXES = [
@@ -173,11 +194,48 @@ function renderPaletteIcon(icon: CurrentThreadPaletteIcon, className: string): R
       return <GitBranchIcon className={className} />;
     case "copy-thread-id":
       return <HashIcon className={className} />;
+    case "read-aloud":
+      return <Volume2Icon className={className} />;
+    case "read-aloud-off":
+      return <VolumeXIcon className={className} />;
+    case "read-aloud-stop":
+      return <SquareIcon className={className} />;
     case "archive":
       return <ArchiveIcon className={className} />;
     case "delete":
       return <Trash2Icon className={className} />;
   }
+}
+
+export function useCommandPaletteGlobalReadAloudItems(
+  enabled: boolean,
+): ReadonlyArray<CommandPaletteActionItem> {
+  const messages = useMessages();
+  const readAloudSettings = useReadAloudSettings();
+  const readAloudState = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
+  );
+  if (!enabled) return [];
+  return buildReadAloudPaletteActions(
+    {
+      enabled: readAloudSettings.provider !== "off",
+      isReading: isReadAloudActive(readAloudState),
+      hasAssistantReply: false,
+    },
+    messages,
+  ).map((descriptor) => ({
+    kind: "action",
+    value: `action:global:${descriptor.id}`,
+    title: descriptor.title,
+    ...(descriptor.detail ? { description: descriptor.detail } : {}),
+    searchTerms: descriptor.searchTerms,
+    icon: renderPaletteIcon(descriptor.icon, ITEM_ICON_CLASS),
+    run: async () => {
+      if (descriptor.id === "read-aloud:toggle") toggleReadAloud();
+      else if (descriptor.id === "read-aloud:stop") readAloudController.stop();
+    },
+  }));
 }
 
 function isOpenOnDeviceActionId(
@@ -214,6 +272,12 @@ export function useCommandPaletteCurrentThreadItems(
   const activeThreadRef =
     activeThread === null ? null : scopeThreadRef(activeThread.environmentId, activeThread.id);
   const activeThreadProjection = useThreadProjection(activeThreadRef);
+  const latestReply = useThreadStructureValue(activeThreadRef, selectSpeakableReplies).latest;
+  const readAloudSettings = useReadAloudSettings();
+  const readAloudState = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
+  );
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
@@ -326,6 +390,11 @@ export function useCommandPaletteCurrentThreadItems(
       ...(workLogMenu.thinkingMenu ? { thinking: workLogMenu.thinkingMenu } : {}),
       ...(workLogMenu.toolCallsMenu ? { toolCalls: workLogMenu.toolCallsMenu } : {}),
       ...(workLogMenu.inlineAssetsMenu ? { inlineAssets: workLogMenu.inlineAssetsMenu } : {}),
+      readAloud: {
+        enabled: readAloudSettings.provider !== "off",
+        isReading: isReadAloudActive(readAloudState),
+        hasAssistantReply: latestReply !== null,
+      },
     },
     messages,
   );
@@ -345,7 +414,8 @@ export function useCommandPaletteCurrentThreadItems(
       if (forkTarget === null || isForkingRef.current) return;
       isForkingRef.current = true;
       setIsForking(true);
-      try {
+      // React Compiler skips a component that holds a `try` without a `catch`.
+      await (async () => {
         const targetThreadId = newThreadId();
         const targetThreadRef = scopeThreadRef(threadRef.environmentId, targetThreadId);
         const defaultTitle = `${activeThread.title} fork`;
@@ -391,10 +461,10 @@ export function useCommandPaletteCurrentThreadItems(
           threadId: targetThreadRef.threadId,
           title: forkedTitle,
         });
-      } finally {
+      })().finally(() => {
         isForkingRef.current = false;
         setIsForking(false);
-      }
+      });
       return;
     }
     if (isOpenOnDeviceActionId(actionId)) {
@@ -418,6 +488,33 @@ export function useCommandPaletteCurrentThreadItems(
       } else if (!isAtomCommandInterrupted(result)) {
         failureToast(m(msg("Failed to open on device")), squashAtomCommandFailure(result));
       }
+      return;
+    }
+    if (actionId === "read-aloud:toggle") {
+      toggleReadAloud();
+      return;
+    }
+    if (actionId === "read-aloud:stop") {
+      readAloudController.stop();
+      return;
+    }
+    if (actionId === "read-aloud:read-last") {
+      if (latestReply === null) return;
+      const activeSettings = enableReadAloud();
+      const id = `${scopedThreadKey(threadRef)}:${latestReply.id}`;
+      const windowsDrivePaths = appAtomRegistry.get(
+        serverEnvironment.configValueAtom(threadRef.environmentId),
+      )?.environment.capabilities.windowsDrivePaths;
+      void readAloudController
+        .start(id, latestReply.text, activeSettings, undefined, false, undefined, {
+          windowsDrivePaths,
+          appOrigins: threadLinkOrigins(threadRef.environmentId),
+        })
+        .then((hasWords) => {
+          if (hasWords) toastReadAloudError(id, m(msg("Could not read aloud")));
+          else
+            toastManager.add({ type: "info", title: m(msg("The last reply has no text to read")) });
+        });
       return;
     }
     if (handleThreadWorkLogMenuAction(actionId, threadRef)) {

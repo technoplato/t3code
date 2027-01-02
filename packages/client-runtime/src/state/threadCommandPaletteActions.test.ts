@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildCurrentThreadPaletteActions,
+  buildReadAloudPaletteActions,
   type CurrentThreadPaletteInput,
 } from "./threadCommandPaletteActions.ts";
 
@@ -235,5 +236,44 @@ describe("buildCurrentThreadPaletteActions", () => {
     ]);
     expect(children[0]?.nestedSearchTerms).toContain("Open in iPhone");
     expect(children[2]?.nestedSearchTerms).toContain("open in laptop");
+  });
+
+  it("includes Read Aloud quick toggle, read last reply, and stop actions across thread states", () => {
+    const idle = buildReadAloudPaletteActions({
+      enabled: true,
+      isReading: false,
+      hasAssistantReply: true,
+    });
+    expect(idle.map((item) => ({ id: item.id, icon: item.icon, detail: item.detail }))).toEqual([
+      { id: "read-aloud:read-last", icon: "read-aloud", detail: undefined },
+      { id: "read-aloud:toggle", icon: "read-aloud", detail: "On" },
+    ]);
+
+    const reading = buildReadAloudPaletteActions({
+      enabled: true,
+      isReading: true,
+      hasAssistantReply: true,
+    });
+    expect(reading.map((item) => ({ id: item.id, icon: item.icon }))).toEqual([
+      { id: "read-aloud:stop", icon: "read-aloud-stop" },
+      { id: "read-aloud:toggle", icon: "read-aloud" },
+    ]);
+
+    const disabledGlobal = buildReadAloudPaletteActions({
+      enabled: false,
+      isReading: false,
+      hasAssistantReply: false,
+    });
+    expect(
+      disabledGlobal.map((item) => ({ id: item.id, icon: item.icon, detail: item.detail })),
+    ).toEqual([{ id: "read-aloud:toggle", icon: "read-aloud-off", detail: "Off" }]);
+
+    const inThread = buildCurrentThreadPaletteActions(
+      baseInput({
+        readAloud: { enabled: true, isReading: false, hasAssistantReply: true },
+      }),
+    );
+    expect(inThread.map((item) => item.id)).toContain("read-aloud:toggle");
+    expect(inThread.map((item) => item.id)).toContain("read-aloud:read-last");
   });
 });

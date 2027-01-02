@@ -1,7 +1,7 @@
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts/server";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { speechLanguageLabel } from "@t3tools/client-runtime/speech-model-search";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { plural, part, T, useGT, useLocale, Var } from "gt-react";
 import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
@@ -32,10 +32,10 @@ import {
 import { CLOUD_SPEECH_PROVIDER_NAMES } from "@t3tools/contracts/speech";
 import { foldSearchText } from "@t3tools/shared/path";
 import {
-  getClientSettings,
-  useClientSettings,
-  updateClientSettings,
-} from "../../hooks/useSettings";
+  readReadAloudSyncState,
+  saveReadAloudSettings,
+  useReadAloudSettings,
+} from "../../hooks/useReadAloudSettings";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
@@ -63,13 +63,7 @@ import {
   SelectGroup,
   SelectGroupLabel,
 } from "../ui/select";
-import {
-  SettingsInertControl,
-  SettingsRow,
-  SettingsSearchTarget,
-  SettingsSection,
-  useSettingsControlLock,
-} from "./settingsLayout";
+import { SettingsRow, SettingsSearchTarget, SettingsSection } from "./settingsLayout";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useCloudRead } from "./CloudVoiceConfiguration";
 import { CatalogCombobox } from "./CatalogCombobox";
@@ -87,7 +81,6 @@ function LocalSpeechModel({
   recommended,
   refreshing,
   onSelect,
-  selectLock,
   onDownloaded,
   onChanged,
 }: {
@@ -98,8 +91,6 @@ function LocalSpeechModel({
   /** A catalog request is in flight; polling waits for it rather than aborting it. */
   refreshing: boolean;
   onSelect: () => void;
-  /** Why this device's model choice can't change in the current settings scope. */
-  selectLock: string | undefined;
   onDownloaded: () => void;
   onChanged: () => void;
 }) {
@@ -242,16 +233,10 @@ function LocalSpeechModel({
               <CheckIcon />
               <T>Selected</T>
             </Button>
-          ) : selectLock === undefined ? (
+          ) : (
             <Button size="sm" variant="outline" onClick={onSelect}>
               <T>Use model</T>
             </Button>
-          ) : (
-            <SettingsInertControl reason={selectLock}>
-              <Button size="sm" variant="outline">
-                <T>Use model</T>
-              </Button>
-            </SettingsInertControl>
           )}
           {install.state === "installed" && (
             <SharedTooltipTrigger
@@ -470,7 +455,6 @@ function LocalSpeechModelBrowser({
 }) {
   const gt = useGT();
   const locale = useLocale();
-  const { reason: selectLock } = useSettingsControlLock({ devicePreference: true });
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<LocalModelSort>("recommended");
   const [downloadedOnly, setDownloadedOnly] = useState(false);
@@ -546,18 +530,11 @@ function LocalSpeechModelBrowser({
             recommended={entry.recommended === true}
             refreshing={refreshing}
             onSelect={() => onSelect(entry.id)}
-            selectLock={selectLock}
             onDownloaded={() => {
               // Settings may have moved on while the model downloaded.
-              const current = getClientSettings().readAloud;
-              if (
-                selectLock === undefined &&
-                current.provider === "local" &&
-                current.environmentId === prepared.environmentId
-              )
-                void updateClientSettings({
-                  readAloud: { ...current, model: entry.id, voice: "" },
-                });
+              const current = readReadAloudSyncState().settings;
+              if (current.provider === "local" && current.environmentId === prepared.environmentId)
+                saveReadAloudSettings({ model: entry.id, voice: "" });
             }}
             onChanged={onChanged}
           />
@@ -568,17 +545,10 @@ function LocalSpeechModelBrowser({
   );
 }
 
-/** The device's read-aloud choice, which a project or checkout scope can't change. */
-function DeviceSelectionLock({ children }: { children: ReactNode }) {
-  const { reason } = useSettingsControlLock({ devicePreference: true });
-  if (reason === undefined) return children;
-  return <SettingsInertControl reason={reason}>{children}</SettingsInertControl>;
-}
-
 export function ReadAloudSettingsSection() {
   const gt = useGT();
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
-  const settings = useClientSettings((value) => value.readAloud);
+  const settings = useReadAloudSettings();
   const { environments } = useEnvironments();
 
   const prepared = Option.getOrNull(usePreparedConnection(settings.environmentId));
@@ -622,7 +592,7 @@ export function ReadAloudSettingsSection() {
   const remote = settings.provider !== "off" && settings.provider !== "system";
   const change = (patch: Partial<ReadAloudSettings>) => {
     readAloudController.stop();
-    void updateClientSettings({ readAloud: { ...settings, ...patch } });
+    saveReadAloudSettings(patch);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The browser loads its installed voices asynchronously.
   useEffect(() => {
@@ -706,142 +676,138 @@ export function ReadAloudSettingsSection() {
           }
           control={
             <div className="flex min-w-0 items-center gap-1.5">
-              <DeviceSelectionLock>
-                <Select
-                  value={source}
-                  onValueChange={(value) => {
-                    if (!value) return;
-                    if (value === "off" || value === "system")
-                      change({ provider: value, environmentId: null, model: "", voice: "" });
-                    else {
-                      const [provider, ...rest] = value.split(":");
-                      const environment = environments.find(
-                        (entry) => entry.environmentId === rest.join(":"),
-                      );
-                      if (!environment) return;
-                      if (provider === "local")
-                        change({
-                          provider: "local",
-                          environmentId: environment.environmentId,
-                          model: "",
-                          voice: "",
-                        });
-                      else
-                        setPendingCloud({
-                          provider: provider as CloudSpeechSynthesisProvider,
-                          environmentId: environment.environmentId,
-                        });
-                    }
-                  }}
+              <Select
+                value={source}
+                onValueChange={(value) => {
+                  if (!value) return;
+                  if (value === "off" || value === "system")
+                    change({ provider: value, environmentId: null, model: "", voice: "" });
+                  else {
+                    const [provider, ...rest] = value.split(":");
+                    const environment = environments.find(
+                      (entry) => entry.environmentId === rest.join(":"),
+                    );
+                    if (!environment) return;
+                    if (provider === "local")
+                      change({
+                        provider: "local",
+                        environmentId: environment.environmentId,
+                        model: "",
+                        voice: "",
+                      });
+                    else
+                      setPendingCloud({
+                        provider: provider as CloudSpeechSynthesisProvider,
+                        environmentId: environment.environmentId,
+                      });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  aria-label={gt`Read-aloud provider`}
+                  className="w-auto min-w-0 max-w-72"
                 >
-                  <SelectTrigger
-                    size="sm"
-                    aria-label={gt`Read-aloud provider`}
-                    className="w-auto min-w-0 max-w-72"
-                  >
-                    <SelectValue>
-                      <span className="flex min-w-0 items-center gap-2">
-                        {settings.provider === "local" ? (
-                          <EnvironmentMachineIcon
-                            aria-hidden
-                            kind={resolveEnvironmentMachineKind(
-                              selectedEnvironment?.serverConfig ?? null,
-                            )}
-                            className="size-4"
-                          />
-                        ) : (
-                          <SpeechProviderIcon provider={settings.provider} />
-                        )}
-                        <span className="truncate">
-                          {settings.provider === "local" ? (
-                            (selectedEnvironment?.label ?? gt`Chosen environment (unavailable)`)
-                          ) : remote ? (
-                            // The environment is muted, as in the transcription picker.
-                            <T>
-                              <Var>{READ_ALOUD_LABELS[settings.provider]}</Var>{" "}
-                              <span className="text-muted-foreground">
-                                via{" "}
-                                <Var>
-                                  {selectedEnvironment?.label ?? gt`unavailable environment`}
-                                </Var>
-                              </span>
-                            </T>
-                          ) : settings.provider === "system" ? (
-                            gt`System voices`
-                          ) : (
-                            gt({ context: "read aloud disabled" })`Off`
+                  <SelectValue>
+                    <span className="flex min-w-0 items-center gap-2">
+                      {settings.provider === "local" ? (
+                        <EnvironmentMachineIcon
+                          aria-hidden
+                          kind={resolveEnvironmentMachineKind(
+                            selectedEnvironment?.serverConfig ?? null,
                           )}
-                        </span>
+                          className="size-4"
+                        />
+                      ) : (
+                        <SpeechProviderIcon provider={settings.provider} />
+                      )}
+                      <span className="truncate">
+                        {settings.provider === "local" ? (
+                          (selectedEnvironment?.label ?? gt`Chosen environment (unavailable)`)
+                        ) : remote ? (
+                          // The environment is muted, as in the transcription picker.
+                          <T>
+                            <Var>{READ_ALOUD_LABELS[settings.provider]}</Var>{" "}
+                            <span className="text-muted-foreground">
+                              via{" "}
+                              <Var>{selectedEnvironment?.label ?? gt`unavailable environment`}</Var>
+                            </span>
+                          </T>
+                        ) : settings.provider === "system" ? (
+                          gt`System voices`
+                        ) : (
+                          gt({ context: "read aloud disabled" })`Off`
+                        )}
                       </span>
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup align="end" alignItemWithTrigger={false}>
-                    <SelectItem value="off">
+                    </span>
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="off">
+                    <span className="flex items-center gap-2">
+                      <SpeechProviderIcon provider="off" />
+                      {gt({ context: "read aloud disabled" })`Off`}
+                    </span>
+                  </SelectItem>
+                  <SelectGroup>
+                    <SelectGroupLabel>
+                      <T>On this device</T>
+                    </SelectGroupLabel>
+                    <SelectItem value="system">
                       <span className="flex items-center gap-2">
-                        <SpeechProviderIcon provider="off" />
-                        {gt({ context: "read aloud disabled" })`Off`}
+                        <SpeechProviderIcon provider="system" />
+                        {gt`System voices`}
                       </span>
                     </SelectItem>
+                  </SelectGroup>
+                  {environments.length > 0 && (
                     <SelectGroup>
                       <SelectGroupLabel>
-                        <T>On this device</T>
+                        <T>On an environment</T>
                       </SelectGroupLabel>
-                      <SelectItem value="system">
-                        <span className="flex items-center gap-2">
-                          <SpeechProviderIcon provider="system" />
-                          {gt`System voices`}
-                        </span>
-                      </SelectItem>
+                      {environments.map((environment) => (
+                        <SelectItem
+                          key={environment.environmentId}
+                          value={`local:${environment.environmentId}`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <EnvironmentMachineIcon
+                              aria-hidden
+                              kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+                              className="size-4"
+                            />
+                            {environment.label}
+                          </span>
+                        </SelectItem>
+                      ))}
                     </SelectGroup>
-                    {environments.length > 0 && (
-                      <SelectGroup>
-                        <SelectGroupLabel>
-                          <T>On an environment</T>
-                        </SelectGroupLabel>
-                        {environments.map((environment) => (
-                          <SelectItem
-                            key={environment.environmentId}
-                            value={`local:${environment.environmentId}`}
-                          >
-                            <span className="flex items-center gap-2">
-                              <EnvironmentMachineIcon
-                                aria-hidden
-                                kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-                                className="size-4"
-                              />
-                              {environment.label}
-                            </span>
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    )}
-                    {environments.map((environment) => (
-                      <SelectGroup key={environment.environmentId}>
-                        <SelectGroupLabel>
-                          <T>
-                            Cloud via <Var>{environment.label}</Var>
-                          </T>
-                        </SelectGroupLabel>
-                        {CloudSpeechSynthesisProvider.literals.map((provider) => (
-                          <SelectItem
-                            key={provider}
-                            value={`${provider}:${environment.environmentId}`}
-                            aria-label={gt`${{ provider: READ_ALOUD_LABELS[provider] }} via ${{ environment: environment.label }}`}
-                          >
-                            <span className="flex items-center gap-2">
-                              <SpeechProviderIcon provider={provider} />
-                              {READ_ALOUD_LABELS[provider]}
-                            </span>
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    ))}
-                    {remote && !selectedEnvironment && (
-                      <SelectItem value={source}>{gt`Chosen environment (unavailable)`}</SelectItem>
-                    )}
-                  </SelectPopup>
-                </Select>
-              </DeviceSelectionLock>
+                  )}
+                  {environments.map((environment) => (
+                    <SelectGroup key={environment.environmentId}>
+                      <SelectGroupLabel>
+                        <T>
+                          Cloud via <Var>{environment.label}</Var>
+                        </T>
+                      </SelectGroupLabel>
+                      {CloudSpeechSynthesisProvider.literals.map((provider) => (
+                        <SelectItem
+                          key={provider}
+                          value={`${provider}:${environment.environmentId}`}
+                          aria-label={gt`${{ provider: READ_ALOUD_LABELS[provider] }} via ${{ environment: environment.label }}`}
+                        >
+                          <span className="flex items-center gap-2">
+                            <SpeechProviderIcon provider={provider} />
+                            {READ_ALOUD_LABELS[provider]}
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  ))}
+                  {remote && !selectedEnvironment && (
+                    <SelectItem value={source}>{gt`Chosen environment (unavailable)`}</SelectItem>
+                  )}
+                </SelectPopup>
+              </Select>
               {cloudProvider && selectedEnvironment && (
                 <Tooltip>
                   <TooltipTrigger
@@ -910,7 +876,6 @@ export function ReadAloudSettingsSection() {
           {cloudProvider && catalog.supportsModelSelection && catalog.models.length > 0 && (
             <SettingsRow
               title={gt({ context: "text-to-speech model setting" })`Model`}
-              devicePreference
               description={gt`The ${{ company: CLOUD_SPEECH_PROVIDER_NAMES[cloudProvider] }} model that reads replies aloud.`}
               control={
                 <div className="w-64 max-w-full">
@@ -932,7 +897,6 @@ export function ReadAloudSettingsSection() {
             (catalog.supportsVoiceSelection && catalog.models.length > 0)) && (
             <SettingsRow
               title={gt({ context: "the speaker voice used to read text aloud" })`Voice`}
-              devicePreference
               description={gt`An empty value uses the provider’s default voice.`}
               control={
                 <div className="w-64 max-w-full">
@@ -942,7 +906,13 @@ export function ReadAloudSettingsSection() {
                         { id: "", name: gt({ context: "default voice" })`Default` },
                         ...voices,
                       ]}
-                      value={settings.voice}
+                      // A system voice chosen on another device may not be on this one.
+                      value={
+                        settings.provider !== "system" ||
+                        voices.some((voice) => voice.id === settings.voice)
+                          ? settings.voice
+                          : ""
+                      }
                       onChange={(voice) => {
                         if (voice !== settings.voice) change({ voice });
                       }}
@@ -965,7 +935,6 @@ export function ReadAloudSettingsSection() {
           )}
           <SettingsRow
             title={gt`Speed`}
-            devicePreference
             description={gt`Playback speed.`}
             control={
               <Select
@@ -996,8 +965,18 @@ export function ReadAloudSettingsSection() {
             />
           )}
           <SettingsRow
+            title={gt`Auto-read replies`}
+            description={gt`Automatically read newly completed replies aloud in the open thread.`}
+            control={
+              <Switch
+                aria-label={gt`Auto-read completed replies`}
+                checked={settings.autoReadReplies}
+                onCheckedChange={(autoReadReplies) => change({ autoReadReplies })}
+              />
+            }
+          />
+          <SettingsRow
             title={gt`Skip code blocks`}
-            devicePreference
             description={gt`Read the prose and inline identifiers without narrating fenced code blocks.`}
             control={
               <Switch

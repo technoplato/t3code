@@ -34,6 +34,7 @@ import {
   preferredMicrophoneInput,
   rememberMicrophones,
 } from "./microphonePriority.ts";
+import { readAloudController } from "../readAloud/playback.ts";
 import { resolvePendingVoiceSend } from "./voiceInputPresentation.ts";
 
 const LEVEL_COUNT = 128;
@@ -235,6 +236,7 @@ class GlobalVoiceSession {
     if (!canStartVoice(rawAudio)) return Promise.resolve();
     const controller = this.ensureController();
     if (voiceInputBlocksSubmission(controller.currentState)) return Promise.resolve();
+    readAloudController.stop();
     this.target = target;
     this.setPendingSend(null);
     const draft = target.readDraft();

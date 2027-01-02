@@ -39,6 +39,7 @@ import {
   createAppleSpeechVoiceInputPlatform,
   createBrowserVoiceInputPlatform,
 } from "./browserVoiceInput";
+import { readAloudController } from "./readAloud";
 import { runEnvironmentSpeech } from "./runEnvironmentSpeech";
 import {
   bindAudioGrant,
@@ -344,6 +345,7 @@ export class VoiceInputSession {
         if (this.target?.attachRecording) {
           for (const listener of registryListeners) listener();
         }
+        notifyActiveVoiceInputListeners();
         if (state.phase !== "recording" && state.phase !== "transcribing")
           this.publishActivity(SILENT_ACTIVITY);
         if (state.phase === "error") {
@@ -404,6 +406,7 @@ export class VoiceInputSession {
       voiceInputBlocksSubmission(this.controller.currentState) &&
       this.target?.ownerKey !== target.ownerKey;
     if (busyElsewhere) return Promise.resolve();
+    readAloudController.stop();
     this.pendingSubmission = null;
     this.target = target;
     this.onSpeechStatus = onSpeechStatus;
@@ -468,6 +471,7 @@ export class VoiceInputSession {
     this.listeners.clear();
     this.activityListeners.clear();
     syncWebVoiceInputActivity();
+    notifyActiveVoiceInputListeners();
   }
 
   private publish(snapshot: VoiceInputSessionSnapshot): void {
@@ -489,6 +493,35 @@ export class VoiceInputSession {
 
 const sessions = new Map<VoiceInputSession, number>();
 const registryListeners = new Set<() => void>();
+const activeVoiceInputListeners = new Set<() => void>();
+let anyVoiceInputActiveSnapshot = false;
+
+function computeAnyVoiceInputActive(): boolean {
+  for (const session of sessions.keys()) {
+    if (voiceInputBlocksSubmission(session.state)) return true;
+  }
+  return false;
+}
+
+function notifyActiveVoiceInputListeners(): void {
+  const next = computeAnyVoiceInputActive();
+  if (next === anyVoiceInputActiveSnapshot) return;
+  anyVoiceInputActiveSnapshot = next;
+  for (const listener of activeVoiceInputListeners) listener();
+}
+
+function subscribeAnyVoiceInputActive(listener: () => void): () => void {
+  activeVoiceInputListeners.add(listener);
+  return () => activeVoiceInputListeners.delete(listener);
+}
+
+export function useAnyVoiceInputActive(): boolean {
+  return useSyncExternalStore(
+    subscribeAnyVoiceInputActive,
+    () => anyVoiceInputActiveSnapshot,
+    () => false,
+  );
+}
 
 export interface ActiveVoiceInputStatus {
   readonly active: boolean;
@@ -574,6 +607,7 @@ function retainVoiceInputSession(key: SessionKey): () => void {
   const session = findSession(key) ?? new VoiceInputSession(key);
   sessions.set(session, (sessions.get(session) ?? 0) + 1);
   for (const listener of registryListeners) listener();
+  notifyActiveVoiceInputListeners();
   let released = false;
   return () => {
     if (released) return;
@@ -587,6 +621,7 @@ function retainVoiceInputSession(key: SessionKey): () => void {
     session.dispose();
     syncWebVoiceInputActivity();
     for (const listener of registryListeners) listener();
+    notifyActiveVoiceInputListeners();
   };
 }
 

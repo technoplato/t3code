@@ -20,6 +20,7 @@ import { CaptainStatusLine } from "./CaptainStatusLine";
 import { FileLinkOpenerContext } from "../files/fileLinkOpener";
 import { openFileLinkFromChat } from "../files/FilePreviewDialog";
 import { MessagesTimeline } from "./MessagesTimeline";
+import { ThreadAutoReadReplies } from "./ThreadAutoReadReplies";
 import { CaptainTimelineContext } from "./TimelineRowParts";
 
 /**
@@ -99,6 +100,11 @@ export function ThreadTimeline({
   }, [activeThreadKey, detailLoading, entries]);
   return (
     <FileLinkOpenerContext value={openFileLinkFromChat}>
+      <ThreadAutoReadReplies
+        threadKey={timelineProps.routeThreadKey}
+        environmentId={timelineProps.activeThreadEnvironmentId}
+        threadDetailRef={threadDetailRef}
+      />
       <CaptainTimelineContext value={captain !== null}>
         <MessagesTimeline
           {...timelineProps}

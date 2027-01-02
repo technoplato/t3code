@@ -25,6 +25,7 @@ import {
   type EnvironmentThreadShell,
   type EnvironmentThreadStructure,
   resolveThreadWorkingStartedAt,
+  type ThreadStructureVisibleTurnItem,
 } from "./models.ts";
 import type {
   PendingThreadRequests,
@@ -137,8 +138,10 @@ const SHOWN_TYPES: ReadonlySet<Row["item"]["type"]> = new Set([
   "secret_request",
 ]);
 
-function isShownByCaptain({ item }: Row, promotedAtMs: number): boolean {
-  if (DateTime.toEpochMillis(item.startedAt ?? item.updatedAt) < promotedAtMs) return true;
+function isShownByCaptain({ item }: ThreadStructureVisibleTurnItem, promotedAtMs: number): boolean {
+  // The quiet thread leaves `updatedAt` off replies; one without any time stays hidden.
+  const at = item.startedAt ?? ("updatedAt" in item ? item.updatedAt : null);
+  if (at !== null && DateTime.toEpochMillis(at) < promotedAtMs) return true;
   switch (item.type) {
     case "user_message":
       return item.createdBy === "user";
@@ -160,21 +163,22 @@ function isShownByCaptain({ item }: Row, promotedAtMs: number): boolean {
 
 // Feeds reuse their last build while they get the same array, so the same rows give the same one.
 const selected = new WeakMap<
-  ReadonlyArray<Row>,
-  { readonly promotedAt: string; readonly shown: ReadonlyArray<Row> }
+  ReadonlyArray<ThreadStructureVisibleTurnItem>,
+  { readonly promotedAt: string; readonly shown: ReadonlyArray<ThreadStructureVisibleTurnItem> }
 >();
 
 /**
  * The conversation a captain's user sees: everything from before the promotion, then only what the
  * user wrote and what the captain sent with `message_user`.
  */
-export function selectCaptainConversation(
-  rows: ReadonlyArray<Row>,
+export function selectCaptainConversation<R extends ThreadStructureVisibleTurnItem>(
+  rows: ReadonlyArray<R>,
   captain: ThreadCaptain | null | undefined,
-): ReadonlyArray<Row> {
+): ReadonlyArray<R> {
   if (captain == null) return rows;
   const previous = selected.get(rows);
-  if (previous?.promotedAt === captain.promotedAt) return previous.shown;
+  // Filled below from these same rows, so what it holds are `R`s.
+  if (previous?.promotedAt === captain.promotedAt) return previous.shown as ReadonlyArray<R>;
   const promotedAtMs = Date.parse(captain.promotedAt);
   const shown = rows.filter((row) => isShownByCaptain(row, promotedAtMs));
   selected.set(rows, { promotedAt: captain.promotedAt, shown });
