@@ -956,11 +956,21 @@ export function makeClaudeProcessMarkerReader(options: {
                           : { markers: found ?? EMPTY_CLAUDE_MARKERS, detachedJob };
                       }),
                       Effect.catch((error) => {
-                        // Cache only permanent outcomes (exited process or permanently denied);
-                        // transient errors (e.g. EMFILE/EAGAIN) must not poison the cache.
+                        // Cache only permanent outcomes (exited process, including ESRCH mid-read,
+                        // or permanently denied); transient errors (e.g. EMFILE/EAGAIN) must not
+                        // poison the cache.
+                        const cause = error.reason.cause;
+                        const causeCode =
+                          typeof cause === "object" &&
+                          cause !== null &&
+                          "code" in cause &&
+                          typeof cause.code === "string"
+                            ? cause.code
+                            : undefined;
                         if (
                           error.reason._tag === "NotFound" ||
-                          error.reason._tag === "PermissionDenied"
+                          error.reason._tag === "PermissionDenied" ||
+                          causeCode === "ESRCH"
                         ) {
                           return Effect.succeed(EMPTY_CLAUDE_PROCESS_MARKERS);
                         }
@@ -1020,12 +1030,13 @@ export function makeClaudeProcessMarkerReader(options: {
     );
   };
 
-  const isCachedDetachedPid = (rowByPid: ReadonlyMap<number, ClaudeProcessRow>) => (pid: number) => {
-    const row = rowByPid.get(pid);
-    if (row === undefined) return false;
-    const cached = cachedProcessMarkers.get(pid);
-    return cached !== undefined && sameClaudeProcessIdentity(cached, row) && cached.detachedJob;
-  };
+  const isCachedDetachedPid =
+    (rowByPid: ReadonlyMap<number, ClaudeProcessRow>) => (pid: number) => {
+      const row = rowByPid.get(pid);
+      if (row === undefined) return false;
+      const cached = cachedProcessMarkers.get(pid);
+      return cached !== undefined && sameClaudeProcessIdentity(cached, row) && cached.detachedJob;
+    };
 
   const readMarked = <E>(
     rows: ReadonlyArray<ClaudeProcessRow>,

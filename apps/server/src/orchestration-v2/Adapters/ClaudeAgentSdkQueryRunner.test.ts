@@ -1496,9 +1496,10 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           selectMarkedMacOsDescendants(rows, psEnvOutput, marker, () => Effect.succeed(comm));
 
         const selected = yield* select(
-          [" 4728 /Applications/My App.app/Contents/MacOS/My App", " 5100 /usr/local/bin/node"].join(
-            "\n",
-          ),
+          [
+            " 4728 /Applications/My App.app/Contents/MacOS/My App",
+            " 5100 /usr/local/bin/node",
+          ].join("\n"),
         );
         assert.deepStrictEqual(
           selected.map((row) => row.pid),

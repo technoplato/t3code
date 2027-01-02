@@ -3551,6 +3551,7 @@ describe("AcpAdapter", () => {
             }),
         };
 
+        const promptStarted = yield* Deferred.make<void>();
         let promptCount = 0;
         const acp = yield* openAcpHarness({
           instanceId: ProviderInstanceId.make("acp-job-probe"),
@@ -3558,7 +3559,10 @@ describe("AcpAdapter", () => {
           flavor: { restartRuntimeAfterInterrupt: true },
           runtime: (index) => ({
             agentScopeUnit: `t3code-acp-unit-${index + 1}.launch`,
-            onPrompt: () => (promptCount++ === 0 ? Effect.never : Effect.succeed(END_TURN)),
+            onPrompt: () =>
+              promptCount++ === 0
+                ? Deferred.succeed(promptStarted, undefined).pipe(Effect.andThen(Effect.never))
+                : Effect.succeed(END_TURN),
           }),
         }).pipe(Effect.provideService(AgentScope, scopeWithJobs));
 
@@ -3570,7 +3574,7 @@ describe("AcpAdapter", () => {
 
         // Replacing the underlying runtime updates the scope unit probed for idle eviction.
         const t1 = yield* acp.thread.startTurn("turn 1");
-        yield* t1.awaitStarted();
+        yield* Deferred.await(promptStarted);
         yield* t1.interrupt({ requestRuntimeRestart: true });
         assert.equal((yield* t1.awaitTerminal()).status, "interrupted");
         const t2 = yield* acp.thread.turn("turn 2");
