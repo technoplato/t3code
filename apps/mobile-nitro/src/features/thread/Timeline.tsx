@@ -90,6 +90,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { useScheduledTaskTitle } from "../../state/server.ts";
 import { environmentThreadDetails, environmentThreadShells } from "../../state/threads.ts";
 import { Button } from "../../ui/Button.tsx";
+import { MessageMomentsChips } from "../provenance/MessageMomentsChips.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge.ts";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -978,6 +979,7 @@ const UserMessage = memo(function UserMessage(props: {
             modelSwitch={modelSwitch}
           />
         ) : null}
+        <MessageMomentsChips messageId={message.id} align="end" />
         <View layout={USER_META_LAYOUT}>
           <DeliveryBadge message={message} continuesSteer={props.continuesSteer} />
           <Text fontSize={12} fontWeight="medium" color={theme.secondary}>
@@ -1050,6 +1052,7 @@ const AssistantMessage = memo(function AssistantMessage(props: {
           />
         ),
       )}
+      {!message.streaming ? <MessageMomentsChips messageId={message.id} /> : null}
       {props.showMeta ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={text} size={30} />
@@ -2249,6 +2252,7 @@ function SentMessageEntry(props: {
         onCite={onCite}
         text={props.text}
       />
+      <MessageMomentsChips messageId={props.itemId} />
       {hasText ? (
         <View layout={ASSISTANT_META_LAYOUT}>
           <CopyButton text={props.text} size={30} />

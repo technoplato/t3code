@@ -551,6 +551,7 @@ const migrationEntries = [
   [192, "ScheduledTaskHidden", () => import("./Migrations/192_ScheduledTaskHidden.ts")],
   [193, "HiddenThreadIndexes", () => import("./Migrations/193_HiddenThreadIndexes.ts")],
   [194, "Provenance", () => import("./Migrations/194_Provenance.ts")],
+  [195, "Moment", () => import("./Migrations/195_Moment.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

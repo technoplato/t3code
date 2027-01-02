@@ -1,3 +1,5 @@
+import { collectSettledMomentMessageIds } from "@t3tools/client-runtime/provenance";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import {
   type CaptainStatus,
   canRemoveFromCaptain,
@@ -205,6 +207,7 @@ import { BrowserPreviewScreen, useOpenBrowserPreview } from "../browser/BrowserP
 import { LocalPreviewScreen } from "../browser/LocalPreviewScreen.tsx";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat.tsx";
 import { DevicePreviewScreen } from "../devices/DevicePreviewScreen.tsx";
+import { MessageMomentsProvider } from "../provenance/MessageMomentsChips.tsx";
 import { ThreadFilesInspectorPane } from "../files/FilesScreen.tsx";
 import { useThreadWorkspace } from "../files/threadWorkspace.ts";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands.ts";
@@ -3252,28 +3255,49 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     !historyLoading &&
     !hasMoreHistory;
 
+  const momentCandidates: Array<{ readonly id: string; readonly streaming?: boolean }> = [];
+  for (const row of items) {
+    const item = row.item;
+    if (item.type === "user_message") {
+      momentCandidates.push({ id: item.messageId });
+    } else if (item.type === "assistant_message") {
+      momentCandidates.push({ id: item.messageId, streaming: item.streaming });
+    } else if (
+      item.type === "dynamic_tool" &&
+      item.status === "completed" &&
+      sentMessageFromToolItem(item) !== undefined
+    ) {
+      momentCandidates.push({ id: item.id });
+    }
+  }
+  const momentMessageIds = collectSettledMomentMessageIds(momentCandidates);
+
   return (
-    <TimelineContext.Provider value={actions}>
-      {timeline}
-      {loadError !== null && pendingEntry === null ? (
-        <ThreadPlaceholder
-          title={m(msg("Could not load conversation"))}
-          detail={loadError}
-          left={contentSidesLeft}
-          right={contentSidesRight}
-        />
-      ) : null}
-      {showEmptyPlaceholder ? (
-        <ThreadPlaceholder
-          title={m(msg("No conversation yet"))}
-          detail={m(
-            msg("Ask the agent to inspect the repo, run a command, or continue the active thread."),
-          )}
-          left={contentSidesLeft}
-          right={contentSidesRight}
-        />
-      ) : null}
-    </TimelineContext.Provider>
+    <MessageMomentsProvider threadRef={threadRef} messageIds={momentMessageIds}>
+      <TimelineContext.Provider value={actions}>
+        {timeline}
+        {loadError !== null && pendingEntry === null ? (
+          <ThreadPlaceholder
+            title={m(msg("Could not load conversation"))}
+            detail={loadError}
+            left={contentSidesLeft}
+            right={contentSidesRight}
+          />
+        ) : null}
+        {showEmptyPlaceholder ? (
+          <ThreadPlaceholder
+            title={m(msg("No conversation yet"))}
+            detail={m(
+              msg(
+                "Ask the agent to inspect the repo, run a command, or continue the active thread.",
+              ),
+            )}
+            left={contentSidesLeft}
+            right={contentSidesRight}
+          />
+        ) : null}
+      </TimelineContext.Provider>
+    </MessageMomentsProvider>
   );
 });
 

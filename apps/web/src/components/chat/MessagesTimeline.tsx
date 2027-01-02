@@ -1,3 +1,4 @@
+import { collectSettledMomentMessageIds } from "@t3tools/client-runtime/provenance";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { useReadAloudSettings } from "../../hooks/useReadAloudSettings";
 import { readAloudController } from "../../speech/readAloud";
@@ -204,6 +205,7 @@ import {
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { resetReasoningDisclosures, resetToolCallDisclosures } from "./TimelineWorkEntryRow.logic";
 import { UserMessageRow } from "./TimelineUserMessageRow";
+import { MessageMomentsContext, useThreadMessageMoments } from "../provenance/MessageMomentsChips";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
@@ -3168,30 +3170,46 @@ const ConversationTimeline = memo(function ConversationTimeline({
             />
           ))
       : null;
+  const momentMessageIds = collectSettledMomentMessageIds(
+    timelineEntries.flatMap((entry) => {
+      if (entry.kind === "message") {
+        return [{ id: entry.message.id, streaming: entry.message.streaming }];
+      }
+      if (entry.kind === "sent-message") {
+        return [{ id: entry.id }];
+      }
+      return [];
+    }),
+  );
+  const momentsByMessageId = useThreadMessageMoments(citationThreadRef, momentMessageIds);
+
   const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
-    <TimelineRowCtx value={sharedState}>
-      {gapControls(item.id)}
-      <div
-        className="messages-timeline-row-frame"
-        onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
-      >
+    <MessageMomentsContext value={momentsByMessageId}>
+      <TimelineRowCtx value={sharedState}>
+        {gapControls(item.id)}
         <div
-          // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
-          data-timeline-root="true"
+          className="messages-timeline-row-frame"
+          onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
         >
-          <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
-          </AudioPreviewUnmountContext>
+          <div
+            // An HTML preview can run wider than this lane, which stays the chat column's width.
+            className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+            data-timeline-root="true"
+          >
+            <AudioPreviewUnmountContext value={onAudioUnmount}>
+              <TimelineRowContent row={item} />
+            </AudioPreviewUnmountContext>
+          </div>
         </div>
-      </div>
-    </TimelineRowCtx>
+      </TimelineRowCtx>
+    </MessageMomentsContext>
   );
   const listExtraData = {
     identity: listIdentityKey,
     sharedState,
+    momentsByMessageId,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
   };

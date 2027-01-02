@@ -1,6 +1,8 @@
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   COMMIT_SHA_PATTERN,
   isProvenanceError,
+  MessageMoment,
   PROVENANCE_SCHEMA_VERSION,
   ProvenanceError,
   ProvenanceJson,
@@ -20,6 +22,51 @@ export const MAX_ATTRIBUTION_SPANS_PER_ENTRY = 500;
 
 const decodeProvenanceJson = Schema.decodeUnknownOption(ProvenanceJson);
 const encodeProvenanceJson = Schema.encodeEffect(ProvenanceJson);
+const decodeMessageMoment = Schema.decodeUnknownOption(MessageMoment);
+const decodeMessageMomentEffect = Schema.decodeUnknownEffect(MessageMoment);
+
+interface MomentRow {
+  readonly id: string;
+  readonly schema_version: number;
+  readonly kind: string;
+  readonly thread_id: string;
+  readonly message_id: string;
+  readonly recording_id: string;
+  readonly recording_number: number | null;
+  readonly segment_id: string | null;
+  readonly segment_number: number | null;
+  readonly offset_seconds: number | null;
+  readonly device: string | null;
+  readonly status: string;
+  readonly url: string;
+  readonly captured_at: string;
+}
+
+function decodeMomentRows(rows: ReadonlyArray<MomentRow>): ReadonlyArray<MessageMoment> {
+  const results: MessageMoment[] = [];
+  for (const row of rows) {
+    const decoded = decodeMessageMoment({
+      id: row.id,
+      schemaVersion: row.schema_version,
+      kind: row.kind,
+      threadId: row.thread_id,
+      messageId: row.message_id,
+      recordingId: row.recording_id,
+      recordingNumber: row.recording_number,
+      segmentId: row.segment_id,
+      segmentNumber: row.segment_number,
+      offsetSeconds: row.offset_seconds,
+      device: row.device,
+      status: row.status,
+      url: row.url,
+      capturedAt: row.captured_at,
+    });
+    if (decoded._tag === "Some" && decoded.value.schemaVersion === PROVENANCE_SCHEMA_VERSION) {
+      results.push(decoded.value);
+    }
+  }
+  return results;
+}
 
 interface PayloadRow {
   readonly payload_json: string;
@@ -99,6 +146,16 @@ export class ProvenanceStore extends Context.Service<
       readonly repoDir: string;
       readonly limit?: number | undefined;
     }) => Effect.Effect<ReadonlyArray<Provenance>, ProvenanceError>;
+    readonly insertMessageMoments: (
+      moments: ReadonlyArray<MessageMoment>,
+    ) => Effect.Effect<void, ProvenanceError>;
+    readonly findMomentsByThread: (input: {
+      readonly threadId: ThreadId;
+      readonly messageIds?: ReadonlyArray<string> | undefined;
+    }) => Effect.Effect<ReadonlyArray<MessageMoment>, ProvenanceError>;
+    readonly findMomentsByMessageIds: (
+      messageIds: ReadonlyArray<string>,
+    ) => Effect.Effect<ReadonlyArray<MessageMoment>, ProvenanceError>;
   }
 >()("t3/provenance/ProvenanceStore") {}
 
@@ -415,6 +472,158 @@ const make = Effect.gen(function* () {
     return decodeRows(rows);
   });
 
+  const insertMessageMoments: ProvenanceStore["Service"]["insertMessageMoments"] = Effect.fn(
+    "ProvenanceStore.insertMessageMoments",
+  )(function* (moments) {
+    if (moments.length === 0) return;
+    const validated: MessageMoment[] = [];
+    for (const candidate of moments) {
+      const parsed = yield* decodeMessageMomentEffect(candidate).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProvenanceError({
+              operation: "insertMessageMoments",
+              detail: "Message moment failed schema validation.",
+              cause,
+            }),
+        ),
+      );
+      validated.push(parsed);
+    }
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          for (const moment of validated) {
+            yield* sql`
+              INSERT OR IGNORE INTO moment (
+                id,
+                schema_version,
+                kind,
+                thread_id,
+                message_id,
+                recording_id,
+                recording_number,
+                segment_id,
+                segment_number,
+                offset_seconds,
+                device,
+                status,
+                url,
+                captured_at
+              ) VALUES (
+                ${moment.id},
+                ${moment.schemaVersion},
+                ${moment.kind},
+                ${moment.threadId},
+                ${moment.messageId},
+                ${moment.recordingId},
+                ${moment.recordingNumber},
+                ${moment.segmentId},
+                ${moment.segmentNumber},
+                ${moment.offsetSeconds},
+                ${moment.device},
+                ${moment.status},
+                ${moment.url},
+                ${moment.capturedAt}
+              )
+            `;
+          }
+        }),
+      )
+      .pipe(Effect.mapError(mapStoreError("insertMessageMoments")));
+  });
+
+  const findMomentsByThread: ProvenanceStore["Service"]["findMomentsByThread"] = Effect.fn(
+    "ProvenanceStore.findMomentsByThread",
+  )(
+    function* (input) {
+      if (input.messageIds !== undefined) {
+        const uniqueIds = Array.from(
+          new Set(input.messageIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+        );
+        if (uniqueIds.length === 0) return [];
+        const rows = yield* sql<MomentRow>`
+          SELECT
+            id,
+            schema_version,
+            kind,
+            thread_id,
+            message_id,
+            recording_id,
+            recording_number,
+            segment_id,
+            segment_number,
+            offset_seconds,
+            device,
+            status,
+            url,
+            captured_at
+          FROM moment
+          WHERE thread_id = ${input.threadId}
+            AND ${sql.in("message_id", uniqueIds)}
+          ORDER BY captured_at ASC, recording_number ASC, recording_id ASC
+          LIMIT 2000
+        `;
+        return decodeMomentRows(rows);
+      }
+
+      const rows = yield* sql<MomentRow>`
+        SELECT
+          id,
+          schema_version,
+          kind,
+          thread_id,
+          message_id,
+          recording_id,
+          recording_number,
+          segment_id,
+          segment_number,
+          offset_seconds,
+          device,
+          status,
+          url,
+          captured_at
+        FROM moment
+        WHERE thread_id = ${input.threadId}
+        ORDER BY captured_at ASC, recording_number ASC, recording_id ASC
+        LIMIT 2000
+      `;
+      return decodeMomentRows(rows);
+    },
+    Effect.mapError(mapStoreError("findMomentsByThread")),
+  );
+
+  const findMomentsByMessageIds: ProvenanceStore["Service"]["findMomentsByMessageIds"] = Effect.fn(
+    "ProvenanceStore.findMomentsByMessageIds",
+  )(function* (messageIds) {
+    const uniqueIds = Array.from(
+      new Set(messageIds.map((id) => id.trim()).filter((id) => id.length > 0)),
+    );
+    if (uniqueIds.length === 0) return [];
+    const rows = yield* sql<MomentRow>`
+      SELECT
+        id,
+        schema_version,
+        kind,
+        thread_id,
+        message_id,
+        recording_id,
+        recording_number,
+        segment_id,
+        segment_number,
+        offset_seconds,
+        device,
+        status,
+        url,
+        captured_at
+      FROM moment
+      WHERE ${sql.in("message_id", uniqueIds)}
+      ORDER BY captured_at ASC, recording_number ASC, recording_id ASC
+      LIMIT 500
+    `.pipe(Effect.mapError(mapStoreError("findMomentsByMessageIds")));
+    return decodeMomentRows(rows);
+  });
+
   return ProvenanceStore.of({
     upsert,
     findUncommittedTurns,
@@ -424,6 +633,9 @@ const make = Effect.gen(function* () {
     findByCommit,
     findByPatchId,
     findRecentByRepo,
+    insertMessageMoments,
+    findMomentsByThread,
+    findMomentsByMessageIds,
   });
 });
 

@@ -9,6 +9,8 @@ import {
   ProvenanceFilesResult,
   ProvenanceLookupInput,
   ProvenanceLookupResult,
+  ProvenanceMessageMomentsInput,
+  ProvenanceMessageMomentsResult,
 } from "./provenance.ts";
 import {
   ModelRoutingActionInput,
@@ -783,6 +785,7 @@ export const WS_METHODS = {
   goldStandardSubscribeForThread: "goldStandard.subscribeForThread",
   provenanceLookup: "provenance.lookup",
   provenanceFiles: "provenance.files",
+  provenanceMessageMoments: "provenance.messageMoments",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2915,6 +2918,12 @@ const WsProvenanceFilesRpc = Rpc.make(WS_METHODS.provenanceFiles, {
   error: Schema.Union([ProvenanceError, EnvironmentAuthorizationError]),
 });
 
+const WsProvenanceMessageMomentsRpc = Rpc.make(WS_METHODS.provenanceMessageMoments, {
+  payload: ProvenanceMessageMomentsInput,
+  success: ProvenanceMessageMomentsResult,
+  error: Schema.Union([ProvenanceError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -3129,6 +3138,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsGoldStandardSubscribeForThreadRpc,
   WsProvenanceLookupRpc,
   WsProvenanceFilesRpc,
+  WsProvenanceMessageMomentsRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

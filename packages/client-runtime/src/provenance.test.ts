@@ -1,12 +1,20 @@
 import { describe, expect, it } from "vite-plus/test";
 import { ThreadId } from "@t3tools/contracts/baseSchemas";
-import { PROVENANCE_SCHEMA_VERSION, type Provenance } from "@t3tools/contracts/provenance";
+import {
+  HttpsUrl,
+  PROVENANCE_SCHEMA_VERSION,
+  type MessageMoment,
+  type Provenance,
+} from "@t3tools/contracts/provenance";
 
 import {
   collectProvenanceFileSpans,
+  collectSettledMomentMessageIds,
+  formatMessageMomentChipLabel,
   formatProvenanceSpanRange,
   formatProvenanceSummarySpans,
   formatProvenanceTimestamp,
+  groupMessageMomentsByMessageId,
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
   provenancePrimaryPrompt,
@@ -134,5 +142,81 @@ describe("client-runtime provenance helpers", () => {
     expect(safe).toHaveLength(2);
     expect(safe[0]!.key).toBe("https://og.pisspoursoftware.xyz/recording/r2?t=20:1");
     expect(safe[1]!.key).toBe("https://og.pisspoursoftware.xyz/recording/r2?t=20:2");
+  });
+
+  it("formats, filters, sorts, and groups MessageMoment chips and collects settled message IDs (#5205)", () => {
+    const baseMoment: MessageMoment = {
+      id: "moment:sent:m1:rec-657",
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      kind: "sent",
+      threadId: ThreadId.make("thread-1"),
+      messageId: "m1",
+      recordingId: "rec-657",
+      recordingNumber: 657,
+      segmentId: "seg-187",
+      segmentNumber: 187,
+      offsetSeconds: 45868.41,
+      device: "desktop",
+      status: "recording",
+      url: HttpsUrl.make(
+        "https://og.pisspoursoftware.xyz/recording/rec-657/section/seg-187?t=45868.41",
+      ),
+      capturedAt: "2027-01-02T02:16:00.000Z",
+    };
+
+    expect(formatMessageMomentChipLabel(baseMoment)).toBe("R657 #187 · desktop");
+    expect(
+      formatMessageMomentChipLabel({
+        ...baseMoment,
+        recordingNumber: 655,
+        segmentId: null,
+        segmentNumber: null,
+        offsetSeconds: null,
+        device: "phone",
+      }),
+    ).toBe("R655 · phone");
+    expect(
+      formatMessageMomentChipLabel({
+        ...baseMoment,
+        recordingNumber: null,
+        segmentNumber: null,
+        device: null,
+        offsetSeconds: 125,
+      }),
+    ).toBe("2:05");
+
+    const grouped = groupMessageMomentsByMessageId([
+      baseMoment,
+      {
+        ...baseMoment,
+        id: "moment:sent:m1:rec-655",
+        recordingId: "rec-655",
+        recordingNumber: 655,
+        segmentId: null,
+        segmentNumber: null,
+        offsetSeconds: null,
+        device: "phone",
+        url: HttpsUrl.make("https://og.pisspoursoftware.xyz/recording/rec-655"),
+      },
+      {
+        ...baseMoment,
+        id: "moment:sent:m1:unsafe",
+        recordingId: "rec-unsafe",
+        url: "javascript:alert(1)" as HttpsUrl,
+      },
+    ]);
+
+    const m1Chips = grouped.get("m1");
+    expect(m1Chips).toHaveLength(2);
+    expect(m1Chips?.map((c) => c.label)).toEqual(["R655 · phone", "R657 #187 · desktop"]);
+
+    const ids = collectSettledMomentMessageIds([
+      { id: "m1" },
+      { id: "m2", streaming: true },
+      { id: "m3", pending: true },
+      { id: "m1" },
+      { id: "item-captain-1" },
+    ]);
+    expect(ids).toEqual(["m1", "item-captain-1"]);
   });
 });

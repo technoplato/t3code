@@ -1138,6 +1138,8 @@ const layerMakeRoutes = Layer.mergeAll(
   RuntimeLayer.layerGoldStandardNodeEvalReactor,
   // Binds GitManager commits to matching turn provenance records & local Git Notes.
   RuntimeLayer.layerProvenanceCommitReactor,
+  // Captures ongoing Tandem recording deep links on sent/received messages with zero added latency.
+  RuntimeLayer.layerMessageMomentReactor,
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(

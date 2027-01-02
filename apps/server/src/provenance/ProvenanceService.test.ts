@@ -7,7 +7,11 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
-import { PROVENANCE_GIT_NOTES_REF, PROVENANCE_SCHEMA_VERSION } from "@t3tools/contracts/provenance";
+import {
+  HttpsUrl,
+  PROVENANCE_GIT_NOTES_REF,
+  PROVENANCE_SCHEMA_VERSION,
+} from "@t3tools/contracts/provenance";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -23,6 +27,7 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import { readCommitNote } from "./gitNotes.ts";
 import * as ProvenanceService from "./ProvenanceService.ts";
+import * as ProvenanceStore from "./ProvenanceStore.ts";
 
 const TEST_ENV_ID = EnvironmentId.make("env-test-5090");
 
@@ -1662,6 +1667,112 @@ describe("ProvenanceService", () => {
         });
         assert.isNotNull(turnFallback);
         assert.strictEqual(turnFallback!.promptText, "ASK 1: original work");
+      }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
+  );
+
+  it.effect(
+    "reads O(1) stored message moments first in recordTurn before falling back to transcript scan (#5205)",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sql = yield* SqlClient.SqlClient;
+        const service = yield* ProvenanceService.ProvenanceService;
+        const store = yield* ProvenanceStore.ProvenanceStore;
+        const repoDir = yield* initTempRepo;
+
+        const threadId = ThreadId.make("thread-5205-moment-first");
+        const promptMsgId = MessageId.make("msg-5205-prompt-1");
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          ) VALUES (
+            ${threadId}, 'proj-5205', 'O(1) Moment Lookup', 'antigravity', 'full-access', 'default',
+            '2027-01-02T05:00:00.000Z', '2027-01-02T05:00:00.000Z',
+            ${JSON.stringify({ id: threadId, title: "O(1) Moment Lookup", createdBy: "user" })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, role, streaming, created_at, updated_at, payload_json
+          ) VALUES (
+            ${promptMsgId}, ${threadId}, 'user', 0, '2027-01-02T05:01:00.000Z',
+            '2027-01-02T05:01:00.000Z',
+            ${JSON.stringify({
+              id: promptMsgId,
+              role: "user",
+              createdBy: "user",
+              text: "Wire O(1) Tandem moments",
+              createdAt: "2027-01-02T05:01:00.000Z",
+            })}
+          )
+        `;
+
+        yield* store.insertMessageMoments([
+          {
+            id: `moment:sent:${promptMsgId}:rec-657`,
+            schemaVersion: PROVENANCE_SCHEMA_VERSION,
+            kind: "sent",
+            threadId,
+            messageId: promptMsgId,
+            recordingId: "3a8fd8c7-c685-40eb-9916-0eeeaf57305f",
+            recordingNumber: 657,
+            segmentId: "01a2d492-431c-78c9-81dc-65d9bb2bfa10",
+            segmentNumber: 187,
+            offsetSeconds: 45868.41,
+            device: "desktop",
+            status: "recording",
+            url: HttpsUrl.make(
+              "https://og.pisspoursoftware.xyz/recording/3a8fd8c7-c685-40eb-9916-0eeeaf57305f/section/01a2d492-431c-78c9-81dc-65d9bb2bfa10?t=45868.41",
+            ),
+            capturedAt: "2027-01-02T05:01:00.100Z",
+          },
+        ]);
+
+        const baseSha = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        const baseRef = CheckpointRef.make("refs/t3/test/5205-base");
+        yield* git(repoDir, ["update-ref", baseRef, baseSha]);
+        yield* fs.writeFileString(path.join(repoDir, "moment.ts"), "export const m = 5205;\n");
+        yield* git(repoDir, ["add", "moment.ts"]);
+        const turnRef = CheckpointRef.make("refs/t3/test/5205-turn");
+        yield* createCheckpointRef(repoDir, turnRef, baseSha);
+
+        // Pass a nonexistent recordingsDir to prove recordTurn uses the stored `moment` row without scanning disk.
+        const turn = yield* service.recordTurn({
+          threadId,
+          runId: RunId.make("run-5205-moment-first"),
+          scopeId: "scope-5205",
+          cwd: repoDir,
+          checkpointRef: turnRef,
+          baselineRef: baseRef,
+          userMessageId: promptMsgId,
+          providerInstanceId: ProviderInstanceId.make("antigravity_sl"),
+          model: "gemini-4-neon",
+          requestedAt: DateTime.makeUnsafe("2027-01-02T05:01:05.000Z"),
+          completedAt: DateTime.makeUnsafe("2027-01-02T05:01:20.000Z"),
+          recordingsDir: path.join(repoDir, "nonexistent-recordings-dir"),
+        });
+
+        assert.isNotNull(turn);
+        assert.strictEqual(turn!.tandemMoments.length, 1);
+        assert.strictEqual(
+          turn!.tandemMoments[0]?.url,
+          "https://og.pisspoursoftware.xyz/recording/3a8fd8c7-c685-40eb-9916-0eeeaf57305f/section/01a2d492-431c-78c9-81dc-65d9bb2bfa10?t=45868.41",
+        );
+        assert.strictEqual(turn!.tandemMoments[0]?.title, "R657 #187 · desktop");
+
+        // RPC service queries return the exact stored moments.
+        const queried = yield* service.messageMoments({
+          threadId,
+          messageIds: [promptMsgId],
+        });
+        assert.strictEqual(queried.schemaVersion, PROVENANCE_SCHEMA_VERSION);
+        assert.strictEqual(queried.moments.length, 1);
+        assert.strictEqual(queried.moments[0]?.recordingNumber, 657);
+
+        const byMessage = yield* service.momentsForMessage(promptMsgId);
+        assert.strictEqual(byMessage.length, 1);
       }).pipe(Effect.scoped, Effect.provide(makeTestLayer())),
   );
 });

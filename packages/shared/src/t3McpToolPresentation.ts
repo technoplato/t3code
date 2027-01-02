@@ -503,6 +503,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Listen", "Listening", "Listened", "to Tandem speech"],
     "background-wait",
   ),
+  t3_provenance_moments: tool(["Check", "Checking", "Checked", "Tandem moments"], "thread-read"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
 

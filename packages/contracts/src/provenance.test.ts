@@ -4,6 +4,8 @@ import * as Schema from "effect/Schema";
 import { CheckpointRef, MessageId, RunId, ThreadId } from "./baseSchemas.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 import {
+  HttpsUrl,
+  MessageMoment,
   Note,
   NoteJson,
   PROVENANCE_SCHEMA_VERSION,
@@ -13,6 +15,8 @@ import {
   ProvenanceJson,
   ProvenanceLookupInput,
   ProvenanceLookupResult,
+  ProvenanceMessageMomentsInput,
+  ProvenanceMessageMomentsResult,
   ScrubbedNote,
   ScrubbedNoteJson,
 } from "./provenance.ts";
@@ -193,5 +197,53 @@ describe("Provenance versioned ADT contracts", () => {
       paths: ["src/a.ts"],
     });
     expect(filesResult.paths).toEqual(["src/a.ts"]);
+
+    const decodeMoment = Schema.decodeUnknownSync(MessageMoment);
+    const decodeMomentsInput = Schema.decodeUnknownSync(ProvenanceMessageMomentsInput);
+    const decodeMomentsResult = Schema.decodeUnknownSync(ProvenanceMessageMomentsResult);
+
+    const moment = decodeMoment({
+      id: "moment:sent:msg-1:rec-657",
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      kind: "sent",
+      threadId: ThreadId.make("thread-1"),
+      messageId: "msg-1",
+      recordingId: "rec-657",
+      recordingNumber: 657,
+      segmentId: "seg-187",
+      segmentNumber: 187,
+      offsetSeconds: 45868.41,
+      device: "desktop",
+      status: "recording",
+      url: HttpsUrl.make(
+        "https://og.pisspoursoftware.xyz/recording/rec-657/section/seg-187?t=45868.41",
+      ),
+      capturedAt: "2027-01-02T02:16:00.000Z",
+    });
+    expect(moment.recordingNumber).toBe(657);
+
+    expect(() =>
+      decodeMoment({
+        ...moment,
+        url: "javascript:alert(1)",
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeMoment({
+        ...moment,
+        kind: "other",
+      }),
+    ).toThrow();
+
+    const momentsInput = decodeMomentsInput({
+      threadId: ThreadId.make("thread-1"),
+      messageIds: ["msg-1"],
+    });
+    expect(momentsInput.messageIds).toEqual(["msg-1"]);
+    const momentsResult = decodeMomentsResult({
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      moments: [moment],
+    });
+    expect(momentsResult.moments).toHaveLength(1);
   });
 });

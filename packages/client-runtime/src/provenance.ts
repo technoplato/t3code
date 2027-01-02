@@ -1,4 +1,4 @@
-import type { Moment, Provenance, Span } from "@t3tools/contracts/provenance";
+import type { MessageMoment, Moment, Provenance, Span } from "@t3tools/contracts/provenance";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 
 export const REDACTED_PROVENANCE_THREAD_LINK = "t3-thread://redacted";
@@ -149,4 +149,105 @@ export function parseProvenanceThreadTarget(
     environmentId: fallbackEnvironmentId,
     threadId: fallbackTrimmed,
   };
+}
+
+export interface SafeMessageMoment {
+  readonly moment: MessageMoment;
+  readonly safeUrl: string;
+  readonly label: string;
+  readonly key: string;
+}
+
+export const EMPTY_MESSAGE_MOMENTS_MAP: ReadonlyMap<
+  string,
+  ReadonlyArray<SafeMessageMoment>
+> = new Map();
+
+/**
+ * Compact label for an ongoing Tandem recording chip on a sent/received message (`#5205`),
+ * e.g. `R657 #187 · desktop` or `R655 · phone` (when captured before the first spoken line).
+ */
+export function formatMessageMomentChipLabel(moment: MessageMoment): string {
+  const recPart = moment.recordingNumber !== null ? `R${moment.recordingNumber}` : null;
+  const segPart = moment.segmentNumber !== null ? `#${moment.segmentNumber}` : null;
+  const primary = [recPart, segPart].filter(Boolean).join(" ");
+  const devicePart = moment.device?.trim() || null;
+  const combined = [primary || null, devicePart].filter(Boolean).join(" · ");
+  if (combined.length > 0) return combined;
+  if (moment.offsetSeconds !== null) {
+    return formatProvenanceTimestamp(moment.offsetSeconds);
+  }
+  return moment.recordingId.slice(0, 8);
+}
+
+/**
+ * Validates URLs strictly (`https:` only), deduplicates, orders deterministically, and groups
+ * captured `MessageMoment` rows by `messageId` so Web, Desktop, Mobile, and Mobile-Nitro share
+ * one pure projection over `provenance.messageMoments`.
+ */
+export function groupMessageMomentsByMessageId(
+  moments: ReadonlyArray<MessageMoment> | null | undefined,
+): ReadonlyMap<string, ReadonlyArray<SafeMessageMoment>> {
+  if (!moments || moments.length === 0) return EMPTY_MESSAGE_MOMENTS_MAP;
+
+  const byMessage = new Map<string, SafeMessageMoment[]>();
+  const seen = new Set<string>();
+  const sorted = [...moments].sort((left, right) => {
+    const leftNum = left.recordingNumber ?? Number.MAX_SAFE_INTEGER;
+    const rightNum = right.recordingNumber ?? Number.MAX_SAFE_INTEGER;
+    if (leftNum !== rightNum) return leftNum - rightNum;
+    const leftDevice = left.device ?? "";
+    const rightDevice = right.device ?? "";
+    if (leftDevice !== rightDevice) return leftDevice.localeCompare(rightDevice);
+    return left.recordingId.localeCompare(right.recordingId);
+  });
+
+  for (const moment of sorted) {
+    const safeUrl = safeProvenanceExternalUrl(moment.url);
+    if (safeUrl === null) continue;
+    const dedupeKey = `${moment.messageId}:${moment.recordingId}:${safeUrl}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    const list = byMessage.get(moment.messageId) ?? [];
+    list.push({
+      moment,
+      safeUrl,
+      label: formatMessageMomentChipLabel(moment),
+      key: `${moment.id}:${safeUrl}`,
+    });
+    byMessage.set(moment.messageId, list);
+  }
+
+  return byMessage.size > 0 ? byMessage : EMPTY_MESSAGE_MOMENTS_MAP;
+}
+
+const MAX_MESSAGE_MOMENT_QUERY_IDS = 500;
+
+/**
+ * Collects unique, bounded message/sent-message IDs for an open thread's single batched
+ * `provenance.messageMoments` RPC query (omitting still-streaming assistant replies so no
+ * extra RPCs fire during token streaming).
+ */
+export function collectSettledMomentMessageIds(
+  candidates: ReadonlyArray<{
+    readonly id: string;
+    readonly streaming?: boolean | undefined;
+    readonly pending?: boolean | undefined;
+  }>,
+): ReadonlyArray<string> {
+  const unique: string[] = [];
+  const seen = new Set<string>();
+  // Walk from newest to oldest when capping at 500 so recent messages always stay covered.
+  for (let index = candidates.length - 1; index >= 0; index -= 1) {
+    const candidate = candidates[index]!;
+    if (candidate.streaming || candidate.pending) continue;
+    const trimmed = candidate.id.trim();
+    if (trimmed.length === 0 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    unique.push(trimmed);
+    if (unique.length >= MAX_MESSAGE_MOMENT_QUERY_IDS) break;
+  }
+  unique.reverse();
+  return unique;
 }

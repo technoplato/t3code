@@ -122,6 +122,7 @@ import {
   writeVideoSize,
 } from "./TimelineUserMessageRow.logic";
 import { TimelineInlineAssetPreviews } from "./TimelineInlineAssetPreviews";
+import { MessageMomentsChips } from "../provenance/MessageMomentsChips";
 
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
@@ -1504,6 +1505,7 @@ function UserTimelineRow({
       ) : (
         footerActions
       )}
+      <MessageMomentsChips messageId={row.message.id} align="end" className="pe-1" />
     </div>
   );
 }

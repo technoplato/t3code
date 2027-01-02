@@ -159,6 +159,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.goldStandardSubscribeForThread]: AuthOrchestrationReadScope,
   [WS_METHODS.provenanceLookup]: AuthFilesystemReadScope,
   [WS_METHODS.provenanceFiles]: AuthFilesystemReadScope,
+  [WS_METHODS.provenanceMessageMoments]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsCounts]: AuthOrchestrationReadScope,
   [WS_METHODS.workflowsGet]: AuthOrchestrationReadScope,

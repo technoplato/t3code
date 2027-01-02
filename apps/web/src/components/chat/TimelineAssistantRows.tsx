@@ -41,6 +41,7 @@ import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../sta
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { TimelineInlineAssetPreviews } from "./TimelineInlineAssetPreviews";
+import { MessageMomentsChips } from "../provenance/MessageMomentsChips";
 import {
   MESSAGE_HEADING_LEVEL,
   MessageAuthorHeading,
@@ -131,6 +132,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           markdown={messageText}
           isStreaming={Boolean(row.message.streaming)}
         />
+        {!row.message.streaming ? (
+          <MessageMomentsChips messageId={row.message.id} className="mt-1.5" />
+        ) : null}
         {!row.showAssistantMeta &&
         !row.assistantMetaBelow &&
         row.projectedItem?.item.status === "interrupted" ? (
@@ -241,6 +245,7 @@ export function SentMessageTimelineRow({
         </AssistantCitationSource>
       </div>
       <TimelineInlineAssetPreviews markdown={row.text} />
+      <MessageMomentsChips messageId={row.id} className="mt-1.5" />
       {isReply ? (
         <AssistantMessageMeta
           className="mt-1.5"

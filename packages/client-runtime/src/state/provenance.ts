@@ -21,8 +21,16 @@ export function createProvenanceEnvironmentAtoms<R, ER>(
     idleTtlMs: 60_000,
   });
 
+  const messageMoments = createEnvironmentRpcQueryAtomFamily(runtime, {
+    label: "environment-data:provenance:messageMoments",
+    tag: WS_METHODS.provenanceMessageMoments,
+    staleTimeMs: 5_000,
+    idleTtlMs: 60_000,
+  });
+
   return {
     lookup,
     files,
+    messageMoments,
   };
 }

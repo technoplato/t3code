@@ -4295,6 +4295,15 @@ const layerWsRpc = (
                 }),
               onSome: (service) => service.filesWithProvenance(input),
             }),
+          [WS_METHODS.provenanceMessageMoments]: (input) =>
+            Option.match(provenance, {
+              onNone: () =>
+                Effect.succeed({
+                  schemaVersion: PROVENANCE_SCHEMA_VERSION,
+                  moments: [],
+                }),
+              onSome: (service) => service.messageMoments(input),
+            }),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
               Effect.andThen(scheduledTasks.delete(input)),
