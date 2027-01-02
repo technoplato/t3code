@@ -636,8 +636,14 @@ public class T3VoiceTranscriptionModule: Module {
 }
 
 /// Reports a recording that ended without `stop()`, for example on an encoder error or a full disk.
-private final class VoiceRecorderDelegate: NSObject, AVAudioRecorderDelegate {
-  var onEnded: ((AVAudioRecorder) -> Void)?
+private final class VoiceRecorderDelegate: NSObject, AVAudioRecorderDelegate, @unchecked Sendable {
+  private let lock = NSLock()
+  private var endedHandler: ((AVAudioRecorder) -> Void)?
+
+  var onEnded: ((AVAudioRecorder) -> Void)? {
+    get { lock.withLock { endedHandler } }
+    set { lock.withLock { endedHandler = newValue } }
+  }
 
   func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully _: Bool) {
     onEnded?(recorder)
