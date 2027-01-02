@@ -42,7 +42,8 @@ const MAX_EXCLUDE_CONFIG_BYTES = 512 * 1024;
 const MAX_SEEN_KEYS = 4_096;
 const DEV_REPLAY_INSTANCE_ID = "devReplay";
 const NEWLINE_BYTE = 0x0a;
-const UNEXPANDED_ENV_VAR_SEGMENT_PATTERN = /(?:^|[/\\])\$\{?[A-Za-z_][A-Za-z0-9_]*\}?(?:[/\\]|$)/u;
+const UNEXPANDED_ENV_VAR_PATTERN = /\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/u;
+const SUSPECT_COMMA_SEPARATED_WORKSPACE_PATTERN = /,\s*(?:\/|~)/u;
 
 const IMPORTED_EVENT_ID_PREFIXES = [
   "migration:v1:",
@@ -190,7 +191,7 @@ function expandHomeAndValidateAbsolutePath(
 ): string | null {
   const trimmed = rawPath.trim();
   if (trimmed.length === 0) return null;
-  if (UNEXPANDED_ENV_VAR_SEGMENT_PATTERN.test(trimmed)) return null;
+  if (UNEXPANDED_ENV_VAR_PATTERN.test(trimmed) || trimmed.includes("*")) return null;
 
   let expanded = trimmed;
   if (trimmed === "~" || trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
@@ -373,6 +374,12 @@ const make = Effect.fn("SettledExportQueueReactor.make")(function* (
       .split(/[\r\n]+/u)
       .map((line) => line.trim())
       .filter((line) => line.length > 0);
+    if (lines.some((line) => SUSPECT_COMMA_SEPARATED_WORKSPACE_PATTERN.test(line))) {
+      return yield* failClosed(
+        "comma_separated_env_workspaces",
+        "SettledExportQueueReactor failing closed: T3CODE_EXPORT_EXCLUDE_WORKSPACES appears comma-separated (use JSON array or newlines)",
+      );
+    }
     return { _tag: "ok", paths: lines };
   });
 

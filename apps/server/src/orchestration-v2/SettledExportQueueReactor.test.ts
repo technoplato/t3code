@@ -680,8 +680,18 @@ describe("SettledExportQueueReactor", () => {
             }),
         );
 
-        // Non-absolute workspace paths (`work/client-a`, `$WORK/client-a`) MUST fail closed for the entire policy.
-        for (const badWorkspace of ["work/client-a", "$WORK/client-a", "~/$WORK/client-a"]) {
+        // Non-absolute, env-var, glob, and comma-separated workspace rules MUST fail closed for the entire policy.
+        for (const badWorkspace of [
+          "work/client-a",
+          "$WORK/client-a",
+          "~/$WORK/client-a",
+          "/work/$CLIENT-a",
+          "/work/${CLIENT}-a",
+          "/work/client-*",
+          "/zzz,/work/client-a",
+          "/zzz,~/work/client-a",
+          "/zzz, /work/client-a",
+        ]) {
           yield* runWithHarness(
             {
               env: {
