@@ -1,5 +1,23 @@
 import * as NodeCrypto from "node:crypto";
 
+import {
+  ENTITY_EMOJI_MASK_CSS,
+  renderMarkedEntityMasksInEscapedHtml,
+  replaceLiteralRedacted,
+  stripEntityMaskMarkers,
+  TANDEM_MASK_PALETTE_V1,
+} from "../../packages/shared/src/entityEmojiMask.ts";
+
+function sanitizeShareHtmlText(value: string, scope: string, maskSalt?: string): string {
+  return replaceLiteralRedacted(value, {
+    scope,
+    salt: maskSalt,
+    includeSharePlaceholders: true,
+    rotateDaily: false,
+    markRedacted: true,
+  });
+}
+
 export interface OgCardRow {
   readonly id: string;
   readonly slug: string;
@@ -61,9 +79,10 @@ export function renderOgHtml(input: {
   readonly card: OgCardRow;
   readonly publicOrigin: string;
   readonly stay: boolean;
+  readonly maskSalt?: string | undefined;
 }): { readonly html: string; readonly nonce: string } {
   const nonce = NodeCrypto.randomBytes(16).toString("base64");
-  const { card, publicOrigin, stay } = input;
+  const { card, publicOrigin, stay, maskSalt } = input;
   const ogUrl = `${publicOrigin}/og/${encodeURIComponent(card.slug)}`;
   const artUrl = `${publicOrigin}/og/${encodeURIComponent(card.slug)}/art.${encodeURIComponent(card.artHash)}.png`;
   const targetPath = card.messageId
@@ -71,14 +90,19 @@ export function renderOgHtml(input: {
     : `/t3/${encodeURIComponent(card.threadId)}`;
   const targetUrl = `${publicOrigin}${targetPath}`;
 
-  const ogTitle = card.teaserOnly
+  const ogTitleMarked = card.teaserOnly
     ? card.projectName
       ? `${card.projectName} · Private Thread (No. ${String(card.issueNumber).padStart(3, "0")})`
       : `Shared T3 Thread (No. ${String(card.issueNumber).padStart(3, "0")})`
-    : card.title;
-  const ogDesc = card.teaserOnly
+    : sanitizeShareHtmlText(card.title, `og:${card.slug}`, maskSalt);
+  const ogDescMarked = card.teaserOnly
     ? `Protected T3 Code thread hosted on ${new URL(publicOrigin).host}.`
-    : card.dek;
+    : sanitizeShareHtmlText(card.dek, `og:${card.slug}`, maskSalt);
+  const safePullQuoteMarked = card.pullQuote
+    ? sanitizeShareHtmlText(card.pullQuote, `og:${card.slug}`, maskSalt)
+    : null;
+  const ogTitle = stripEntityMaskMarkers(ogTitleMarked);
+  const ogDesc = stripEntityMaskMarkers(ogDescMarked);
   const issueLabel = `NO. ${String(card.issueNumber).padStart(3, "0")}`;
 
   const html = `<!doctype html>
@@ -216,6 +240,8 @@ export function renderOgHtml(input: {
       color: var(--muted);
       margin-left: auto;
     }
+    :root { --surface: var(--card); }
+    ${ENTITY_EMOJI_MASK_CSS}
   </style>
 </head>
 <body>
@@ -227,9 +253,9 @@ export function renderOgHtml(input: {
         ${card.projectName ? `<span>${escapeHtml(card.projectName.toUpperCase())}</span>` : ""}
         ${card.messageId ? `<span>MESSAGE ANCHOR</span>` : `<span>THREAD</span>`}
       </div>
-      <h1>${escapeHtml(ogTitle)}</h1>
-      <p class="dek">${escapeHtml(ogDesc)}</p>
-      ${!card.teaserOnly && card.pullQuote ? `<blockquote>“${escapeHtml(card.pullQuote)}”</blockquote>` : ""}
+      <h1>${renderMarkedEntityMasksInEscapedHtml(escapeHtml(ogTitleMarked), { size: 24, ariaLabel: "Masked item" })}</h1>
+      <p class="dek">${renderMarkedEntityMasksInEscapedHtml(escapeHtml(ogDescMarked), { size: 20, ariaLabel: "Masked item" })}</p>
+      ${!card.teaserOnly && safePullQuoteMarked ? `<blockquote>“${renderMarkedEntityMasksInEscapedHtml(escapeHtml(safePullQuoteMarked), { size: 20, ariaLabel: "Masked item" })}”</blockquote>` : ""}
       <div class="actions">
         <a class="btn" href="${escapeHtml(targetUrl)}">Open thread →</a>
         <a class="btn secondary" href="${escapeHtml(ogUrl)}?stay=1">Inspect card</a>
@@ -300,8 +326,9 @@ export function renderIndexHtml(input: {
   readonly email: string | null;
   readonly isOwner: boolean;
   readonly publicOrigin: string;
+  readonly maskSalt?: string | undefined;
 }): string {
-  const { cards, email, isOwner, publicOrigin } = input;
+  const { cards, email, isOwner, publicOrigin, maskSalt } = input;
   const items = cards
     .map((card) => {
       const target = card.messageId
@@ -309,9 +336,12 @@ export function renderIndexHtml(input: {
         : `/t3/${encodeURIComponent(card.threadId)}`;
       const ogHref = `/og/${encodeURIComponent(card.slug)}?stay=1`;
       const artSrc = `/og/${encodeURIComponent(card.slug)}/art.${encodeURIComponent(card.artHash)}.png`;
+      const safeTitleMarked = sanitizeShareHtmlText(card.title, `index:${card.slug}`, maskSalt);
+      const safeDekMarked = sanitizeShareHtmlText(card.dek, `index:${card.slug}`, maskSalt);
+      const safeTitlePlain = stripEntityMaskMarkers(safeTitleMarked);
       return `<article class="card">
         <a href="${escapeHtml(target)}" class="thumb-link">
-          <img src="${escapeHtml(artSrc)}" alt="${escapeHtml(card.title)}" loading="lazy" width="1200" height="630" />
+          <img src="${escapeHtml(artSrc)}" alt="${escapeHtml(safeTitlePlain)}" loading="lazy" width="1200" height="630" />
         </a>
         <div class="card-body">
           <div class="meta">
@@ -320,8 +350,8 @@ export function renderIndexHtml(input: {
             ${card.isLive ? `<span class="live">● ON AIR</span>` : ""}
             ${card.visibility !== "public" ? `<span class="lock">${escapeHtml(card.visibility)}</span>` : ""}
           </div>
-          <h2><a href="${escapeHtml(target)}">${escapeHtml(card.title)}</a></h2>
-          <p>${escapeHtml(card.dek)}</p>
+          <h2><a href="${escapeHtml(target)}">${renderMarkedEntityMasksInEscapedHtml(escapeHtml(safeTitleMarked), { size: 20, ariaLabel: "Masked item" })}</a></h2>
+          <p>${renderMarkedEntityMasksInEscapedHtml(escapeHtml(safeDekMarked), { size: 18, ariaLabel: "Masked item" })}</p>
           <div class="card-links">
             <a href="${escapeHtml(target)}">Read thread →</a>
             <a href="${escapeHtml(ogHref)}">OG card</a>
@@ -432,6 +462,8 @@ export function renderIndexHtml(input: {
     .card-links { display: flex; gap: 16px; padding-top: 8px; font-size: 13px; }
     .card-links a { color: var(--accent); text-decoration: none; font-weight: 600; }
     .empty { color: var(--muted); text-align: center; padding: 64px 16px; }
+    :root { --surface: var(--card); }
+    ${ENTITY_EMOJI_MASK_CSS}
   </style>
 </head>
 <body>
@@ -463,13 +495,18 @@ export function renderViewerHtml(input: {
   readonly publicOrigin: string;
   readonly instantAppId: string;
   readonly ogCard: OgCardRow | null;
+  readonly maskSalt?: string | undefined;
 }): { readonly html: string; readonly nonce: string } {
   const nonce = NodeCrypto.randomBytes(16).toString("base64");
-  const { threadId, anchorMessageId, publicOrigin, instantAppId, ogCard } = input;
+  const { threadId, anchorMessageId, publicOrigin, instantAppId, ogCard, maskSalt } = input;
   const pageTitle =
-    ogCard && !ogCard.teaserOnly ? `${ogCard.title} · T3 Shared Thread` : "T3 Shared Thread";
+    ogCard && !ogCard.teaserOnly
+      ? `${stripEntityMaskMarkers(sanitizeShareHtmlText(ogCard.title, `viewer:${threadId}`, maskSalt))} · T3 Shared Thread`
+      : "T3 Shared Thread";
   const pageDesc =
-    ogCard && !ogCard.teaserOnly ? ogCard.dek : "Self-hosted T3 Code thread powered by InstantDB.";
+    ogCard && !ogCard.teaserOnly
+      ? stripEntityMaskMarkers(sanitizeShareHtmlText(ogCard.dek, `viewer:${threadId}`, maskSalt))
+      : "Self-hosted T3 Code thread powered by InstantDB.";
   const artUrl = ogCard
     ? `${publicOrigin}/og/${encodeURIComponent(ogCard.slug)}/art.${encodeURIComponent(ogCard.artHash)}.png`
     : null;
@@ -479,6 +516,7 @@ export function renderViewerHtml(input: {
     anchorMessageId,
     publicOrigin,
     instantAppId,
+    maskPalette: TANDEM_MASK_PALETTE_V1,
   };
 
   const html = `<!doctype html>
@@ -841,6 +879,7 @@ export function renderViewerHtml(input: {
       z-index: 60;
     }
     .toast.show { opacity: 1; }
+    ${ENTITY_EMOJI_MASK_CSS}
   </style>
 </head>
 <body>
@@ -910,13 +949,77 @@ export function renderViewerHtml(input: {
         .replace(/'/g, "&#39;");
     }
 
+    var MASK_INDEX = Object.create(null);
+    for (var mi = 0; mi < BOOT.maskPalette.length; mi++) {
+      MASK_INDEX[BOOT.maskPalette[mi]] = mi;
+    }
+    var MARKED_MASK_RE = /\\uE010([^\\uE010\\uE011:]+):(\\d{1,3})\\uE011/g;
+
+    function parseMarkedMask(stackText, hueText) {
+      var hue = Number(hueText);
+      if (!Number.isInteger(hue) || hue < 0 || hue > 359) return null;
+      var chars = Array.from(stackText);
+      if (chars.length !== 3) return null;
+      var i0 = MASK_INDEX[chars[0]];
+      var i1 = MASK_INDEX[chars[1]];
+      var i2 = MASK_INDEX[chars[2]];
+      if (i0 === undefined || i1 === undefined || i2 === undefined) return null;
+      if (i0 === i1 || i0 === i2 || i1 === i2) return null;
+      return { emojis: chars, stack: chars[0] + chars[1] + chars[2], hue: hue };
+    }
+
+    function stripMaskMarkers(text) {
+      var raw = String(text == null ? "" : text);
+      if (raw.indexOf("\\uE010") === -1) return raw;
+      return raw.replace(MARKED_MASK_RE, function (full, stackText, hueText) {
+        var parsed = parseMarkedMask(stackText, hueText);
+        return parsed ? parsed.stack : full;
+      });
+    }
+
+    function renderMaskBadges(escapedHtml, size) {
+      if (!escapedHtml) return "";
+      var raw = String(escapedHtml);
+      if (raw.indexOf("\\uE010") === -1) return raw;
+      var badgeSize = size || 20;
+      var segments = raw.split(/(<[^>]+>)/g);
+      var codeDepth = 0;
+      for (var sIdx = 0; sIdx < segments.length; sIdx++) {
+        var seg = segments[sIdx];
+        if (!seg) continue;
+        if (seg.charAt(0) === "<") {
+          if (/^<(?:code|pre)\\b/i.test(seg)) codeDepth++;
+          else if (/^<\\/(?:code|pre)\\b/i.test(seg)) codeDepth = Math.max(0, codeDepth - 1);
+          continue;
+        }
+        if (seg.indexOf("\\uE010") === -1) continue;
+        segments[sIdx] = seg.replace(MARKED_MASK_RE, function (full, stackText, hueText) {
+          var parsed = parseMarkedMask(stackText, hueText);
+          if (!parsed) return full;
+          if (codeDepth > 0) return parsed.stack;
+          return (
+            '<span class="entity-mask-stack" role="img" aria-label="Masked item" style="--mask-hue:' +
+            parsed.hue +
+            ";--mask-size:" +
+            badgeSize +
+            'px">' +
+            '<span class="entity-mask-badge" aria-hidden="true">' + parsed.emojis[0] + "</span>" +
+            '<span class="entity-mask-badge" aria-hidden="true">' + parsed.emojis[1] + "</span>" +
+            '<span class="entity-mask-badge" aria-hidden="true">' + parsed.emojis[2] + "</span>" +
+            "</span>"
+          );
+        });
+      }
+      return segments.join("");
+    }
+
     function renderInline(text) {
       var s = esc(text);
       s = s.replace(/\`([^\`]+)\`/g, "<code>$1</code>");
       s = s.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
       s = s.replace(/\\*([^*]+)\\*/g, "<em>$1</em>");
       s = s.replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^)\\s]+)\\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-      return s;
+      return renderMaskBadges(s, 20);
     }
 
     function renderMarkdown(md) {
@@ -929,7 +1032,7 @@ export function renderViewerHtml(input: {
         if (part.startsWith("\`\`\`")) {
           var firstNl = part.indexOf("\\n");
           var lang = part.slice(3, firstNl).trim() || "code";
-          var code = part.slice(firstNl + 1, part.endsWith("\`\`\`") ? part.length - 3 : part.length);
+          var code = stripMaskMarkers(part.slice(firstNl + 1, part.endsWith("\`\`\`") ? part.length - 3 : part.length));
           out.push(
             '<div class="code-wrap"><div class="code-head"><span>' +
               esc(lang) +
@@ -1121,7 +1224,7 @@ export function renderViewerHtml(input: {
         railHtml +=
           '<div class="rail-card"><h3>Chapters</h3><div class="rail-list">' +
           chapters.map(function (ch) {
-            return '<button type="button" class="rail-link" data-jump-msg="' + esc(ch.startMessageId) + '">' + esc(ch.title) + "</button>";
+            return '<button type="button" class="rail-link" data-jump-msg="' + esc(ch.startMessageId) + '">' + renderMaskBadges(esc(ch.title), 18) + "</button>";
           }).join("") +
           "</div></div>";
       }
@@ -1129,7 +1232,7 @@ export function renderViewerHtml(input: {
         railHtml +=
           '<div class="rail-card"><h3>Highlights</h3><div class="rail-list">' +
           highlights.map(function (hl) {
-            return '<button type="button" class="rail-link" data-jump-msg="' + esc(hl.messageId) + '">' + esc(hl.note) + "</button>";
+            return '<button type="button" class="rail-link" data-jump-msg="' + esc(hl.messageId) + '">' + renderMaskBadges(esc(hl.note), 18) + "</button>";
           }).join("") +
           "</div></div>";
       }
@@ -1153,8 +1256,8 @@ export function renderViewerHtml(input: {
                 (share.modelLabel ? "<span>· " + esc(share.modelLabel) + "</span>" : "") +
                 "<span>· " + esc(share.visibility) + "</span>" +
               "</div>" +
-              "<h1>" + esc(share.title) + "</h1>" +
-              "<p>" + esc(share.summary) + "</p>" +
+              "<h1>" + renderMaskBadges(esc(share.title), 24) + "</h1>" +
+              "<p>" + renderMaskBadges(esc(share.summary), 20) + "</p>" +
             "</section>" +
             staleBanner +
             '<section class="messages">' + msgHtml + "</section>" +

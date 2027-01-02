@@ -7,7 +7,38 @@ import type {
 } from "@t3tools/contracts/provenance";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 
+import { maskDisplayText } from "./entityMask.ts";
+
 export const REDACTED_PROVENANCE_THREAD_LINK = "t3-thread://redacted";
+
+export function isRedactedProvenanceValue(value: string | null | undefined): boolean {
+  const trimmed = value?.trim().toLowerCase() ?? "";
+  return (
+    trimmed === "<redacted>" ||
+    trimmed === "redacted" ||
+    trimmed === REDACTED_PROVENANCE_THREAD_LINK ||
+    trimmed.startsWith(`${REDACTED_PROVENANCE_THREAD_LINK}/`)
+  );
+}
+
+/** Deterministic mask seed for scrubbed provenance entries (commit SHA or entry ID). */
+export function provenanceMaskSeed(entry: Provenance): string {
+  const sha = entry.commitSha?.trim() ?? "";
+  if (sha.length > 0 && !isRedactedProvenanceValue(sha)) return sha;
+  return entry.id.trim() || "provenance";
+}
+
+/** Formats provenance text for UI so literal `<redacted>` / `[REDACTED]` sentinels never display. */
+export function formatProvenanceDisplayText(
+  value: string | null | undefined,
+  seed?: string,
+): string | null {
+  const trimmed = value?.trim() ?? "";
+  if (trimmed.length === 0) return null;
+  return maskDisplayText(trimmed, {
+    scope: seed ? `provenance:${seed}` : "provenance",
+  });
+}
 
 export function normalizeProvenancePath(value: string): string {
   let normalized = value.trim().replaceAll("\\", "/");
@@ -107,16 +138,16 @@ export function formatProvenanceTimestamp(seconds: number): string {
 
 export function provenancePrimaryPrompt(entry: Provenance): string | null {
   const candidate = entry.prompts[0]?.text ?? entry.promptText;
-  const trimmed = candidate?.trim() ?? "";
-  return trimmed.length > 0 ? trimmed : null;
+  return formatProvenanceDisplayText(candidate, provenanceMaskSeed(entry));
 }
 
 export function provenanceLineageLabel(entry: Provenance): string | null {
   if (entry.ancestorChain.length === 0) return null;
-  return entry.ancestorChain
-    .map((node) => node.title.trim())
-    .filter((title) => title.length > 0)
-    .join(" → ");
+  const seed = provenanceMaskSeed(entry);
+  const parts = entry.ancestorChain
+    .map((node) => formatProvenanceDisplayText(node.title, seed))
+    .filter((title): title is string => title !== null);
+  return parts.length > 0 ? parts.join(" → ") : null;
 }
 
 export interface ParsedProvenanceThreadTarget {

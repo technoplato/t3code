@@ -13360,5 +13360,6 @@
   "23dd5cd7d2d5f951": ["Remove ", ["action"]],
   "9b34a93347b03a6e": "Choose which captains and shortcuts appear when long-pressing the mobile app icon (first 4 slots). The desktop Dock always shows New chat, Show quota, and all active captains.",
   "d133f1607e70beef": "App icon quick actions",
-  "7bc5d66e0be43d7d": "app icon shortcuts quick actions dock captains show quota"
+  "7bc5d66e0be43d7d": "app icon shortcuts quick actions dock captains show quota",
+  "09cc1d854a14527e": "Masked item"
 }

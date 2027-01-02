@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/captain";
 import { useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { maskDisplayText } from "@t3tools/client-runtime/entity-mask";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   isAtomCommandInterrupted,
@@ -1602,7 +1603,7 @@ function ErrorRow(props: { readonly row: ThreadFeedActivity }) {
       </View>
       {warning ? null : (
         <Text fontSize={14} color={theme.foreground} layout={{ marginLeft: 26 }}>
-          {item.failure.message}
+          {maskDisplayText(item.failure.message, { scope: "provider-error" })}
         </Text>
       )}
     </Pressable>

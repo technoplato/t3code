@@ -22,6 +22,7 @@ import { useThreadPicks } from "../modelPicker/ModelPicker.tsx";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
 import { useMessages } from "../../i18n/messages.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
+import { EntityMaskBadge } from "../../ui/EntityMaskBadge.tsx";
 import { OpenLink } from "../../ui/OpenLink.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { Icon } from "../../ui/Icon.tsx";
@@ -204,16 +205,42 @@ function AccountLimits(props: {
 /** An email stays masked until pressed, like apps/mobile's AccountInstanceLabel. */
 function InstanceLabel(props: { readonly value: string }) {
   const theme = useTheme();
+  const m = useMessages();
   const [revealed, setRevealed] = useState(false);
-  const label = (
-    <Text fontSize={12} color={theme.tertiary} numberOfLines={1} iosRenderer="label">
-      {`· ${!props.value.includes("@") || revealed ? props.value : "••••••@••••••"}`}
-    </Text>
-  );
-  if (!props.value.includes("@")) return label;
+  if (!props.value.includes("@")) {
+    return (
+      <Text fontSize={12} color={theme.tertiary} numberOfLines={1} iosRenderer="label">
+        {`· ${props.value}`}
+      </Text>
+    );
+  }
   return (
-    <Pressable onPress={() => setRevealed((current) => !current)} layout={{ flexShrink: 1 }}>
-      {label}
+    <Pressable
+      onPress={() => setRevealed((current) => !current)}
+      accessibilityTitle={revealed ? m(msg("Hide account label")) : m(msg("Reveal account label"))}
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        minHeight: 44,
+        flexShrink: 1,
+      }}
+    >
+      <Text fontSize={12} color={theme.tertiary} numberOfLines={1} iosRenderer="label">
+        ·
+      </Text>
+      {revealed ? (
+        <Text fontSize={12} color={theme.tertiary} numberOfLines={1} iosRenderer="label">
+          {props.value}
+        </Text>
+      ) : (
+        <EntityMaskBadge
+          entityKey={props.value}
+          size="xs"
+          surfaceColor={theme.groupedCard}
+          decorative
+        />
+      )}
     </Pressable>
   );
 }

@@ -27,6 +27,7 @@ import * as Atom from "effect/reactivity/Atom";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 
+import { EntityMaskBadge } from "../../components/ui/EntityMaskBadge";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { type MessageResolver } from "../../i18n/messages";
@@ -170,14 +171,22 @@ function AccountInstanceLabel({ value }: { readonly value: string }) {
   }
   return (
     <Pressable
-      className="shrink active:opacity-60"
+      className="min-h-11 shrink flex-row items-center gap-1 active:opacity-60"
+      hitSlop={8}
       accessibilityRole="button"
       accessibilityLabel={revealed ? gt`Hide account label` : gt`Reveal account label`}
       onPress={() => setRevealed((current) => !current)}
     >
       <Text className="text-xs text-foreground-tertiary" numberOfLines={1}>
-        · {revealed ? value : "••••••@••••••"}
+        ·
       </Text>
+      {revealed ? (
+        <Text className="shrink text-xs text-foreground-tertiary" numberOfLines={1}>
+          {value}
+        </Text>
+      ) : (
+        <EntityMaskBadge entityKey={value} size="xs" decorative />
+      )}
     </Pressable>
   );
 }

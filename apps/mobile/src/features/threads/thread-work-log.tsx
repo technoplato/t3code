@@ -23,6 +23,7 @@ import {
   ThreadCommandOutput,
   useCommandOutputStreaming,
 } from "./thread-command-output";
+import { maskDisplayText } from "@t3tools/client-runtime/entity-mask";
 import {
   getQuestionAnswerHistory,
   userInputRequestQuestions,
@@ -1424,12 +1425,13 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
         ? gt`Usage limit reached. Retry after ${{ resetTime }}.`
         : gt`Usage limit reached.`
       : row.summary;
+    const failureMessage = maskDisplayText(failureItem.failure.message, {
+      scope: "provider-error",
+    });
     const errorRow = (
       <WorkLogPressable
         accessibilityLabel={
-          warning
-            ? label
-            : gt`${{ summary: row.summary }}: ${{ message: failureItem.failure.message }}`
+          warning ? label : gt`${{ summary: row.summary }}: ${{ message: failureMessage }}`
         }
         accessibilityHint={gt`Long press to copy.`}
         onLongPress={() => props.onCopyRow({ row, fetchedItem: null, isRead: false })}
@@ -1471,7 +1473,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
           </View>
           {!warning ? (
             <Text selectable className="ml-7 text-sm text-foreground">
-              {failureItem.failure.message}
+              {failureMessage}
             </Text>
           ) : null}
           {failureItem.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE &&

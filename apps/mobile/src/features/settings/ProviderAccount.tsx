@@ -42,6 +42,7 @@ import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import type { MenuAction } from "@react-native-menu/menu";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { ProviderIcon } from "../../components/ProviderIcon";
+import { EntityMaskBadge } from "../../components/ui/EntityMaskBadge";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ControlPill } from "../../components/ui/ControlPill";
 import { ListInputRow } from "../../components/ui/ListInputRow";
@@ -672,27 +673,56 @@ function ProviderAccountSummary({
 }) {
   const gt = useGT();
   const [revealed, setRevealed] = useState(false);
-  const says = email ? gt`Signed in as ${{ email: revealed ? email : "••••••@••••••" }}` : status;
+  const says = email ? (revealed ? gt`Signed in as ${{ email }}` : gt`Signed in`) : status;
   const under = name === null ? program : [program, says].filter(Boolean).join(" · ");
+  const showMaskedBadge = Boolean(email) && !revealed;
   const content = (
     <>
-      <Text
-        accessibilityLiveRegion={name === null ? "polite" : "none"}
-        textRole="body"
-        className="text-foreground"
-        numberOfLines={name === null ? 2 : 1}
-      >
-        {name ?? says}
-      </Text>
-      {under ? (
+      {name === null && showMaskedBadge && email ? (
+        <View className="flex-row items-center gap-1.5">
+          <Text
+            accessibilityLiveRegion="polite"
+            textRole="body"
+            className="text-foreground"
+            numberOfLines={1}
+          >
+            {says}
+          </Text>
+          <EntityMaskBadge entityKey={email} size="sm" decorative />
+        </View>
+      ) : (
         <Text
-          accessibilityLiveRegion={name === null ? "none" : "polite"}
-          textRole="footnote"
-          className="text-foreground-muted"
-          numberOfLines={email ? 1 : 2}
+          accessibilityLiveRegion={name === null ? "polite" : "none"}
+          textRole="body"
+          className="text-foreground"
+          numberOfLines={name === null ? 2 : 1}
         >
-          {under}
+          {name ?? says}
         </Text>
+      )}
+      {under ? (
+        name !== null && showMaskedBadge && email ? (
+          <View className="flex-row items-center gap-1.5">
+            <Text
+              accessibilityLiveRegion="polite"
+              textRole="footnote"
+              className="shrink text-foreground-muted"
+              numberOfLines={1}
+            >
+              {under}
+            </Text>
+            <EntityMaskBadge entityKey={email} size="xs" decorative />
+          </View>
+        ) : (
+          <Text
+            accessibilityLiveRegion={name === null ? "none" : "polite"}
+            textRole="footnote"
+            className="text-foreground-muted"
+            numberOfLines={email ? 1 : 2}
+          >
+            {under}
+          </Text>
+        )
       ) : null}
     </>
   );
@@ -715,7 +745,7 @@ function ProviderAccountSummary({
         .join(", ")}
       accessibilityHint={revealed ? gt`Hides the account email` : gt`Reveals the account email`}
       onPress={() => setRevealed((value) => !value)}
-      className="min-w-0 shrink grow gap-0.5"
+      className="min-h-11 min-w-0 shrink grow justify-center gap-0.5"
     >
       {content}
     </Pressable>

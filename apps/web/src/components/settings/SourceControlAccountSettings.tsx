@@ -36,7 +36,7 @@ import {
   type SourceControlDefinition,
   type SourceControlHostCredentials,
 } from "@t3tools/client-runtime/source-control-clients";
-import { redactedPlaceholder } from "./RedactedSensitiveText";
+import { EntityMaskBadge } from "../EntityMaskBadge";
 
 /** Sentinel select value for "follow the CLI's active login"; logins never contain spaces. */
 const ACTIVE_ACCOUNT = "active cli account";
@@ -48,20 +48,19 @@ function RedactedLogin(props: {
   readonly onToggle?: () => void;
 }) {
   const gt = useGT();
+  const hiddenLabel = props.label ?? gt`Hidden account`;
   const content = props.revealed ? (
     <span className="min-w-0 truncate font-mono text-2xs">{props.account}</span>
   ) : (
-    <span className="min-w-0 truncate font-mono text-2xs">
-      <span className="select-none blur-xs" aria-hidden>
-        {redactedPlaceholder(props.account)}
-      </span>
-      <span className="sr-only">{props.label ?? gt`Hidden account`}</span>
+    <span className="inline-flex min-w-0 items-center">
+      <EntityMaskBadge entityKey={props.account} size="xs" decorative />
+      <span className="sr-only">{hiddenLabel}</span>
     </span>
   );
   return props.onToggle ? (
     <button
       type="button"
-      className="min-w-0 cursor-pointer rounded-sm text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      className="inline-flex min-w-0 cursor-pointer items-center rounded-sm text-left outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       aria-label={
         props.revealed
           ? gt`Toggle source control account visibility: ${{ account: props.account }}`

@@ -3,10 +3,12 @@ import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 import {
   collectProvenanceFileSpans,
+  formatProvenanceDisplayText,
   formatProvenanceSummarySpans,
   formatProvenanceTimestamp,
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
+  provenanceMaskSeed,
   provenancePrimaryPrompt,
   safeProvenanceMoments,
   shortProvenanceSha,
@@ -27,6 +29,7 @@ import { openUrl } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { environmentPresentations } from "../../state/environments.ts";
 import { peerLinkEnvironment } from "../../state/peerLinks.ts";
+import { EntityMaskBadge } from "../../ui/EntityMaskBadge.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -115,15 +118,22 @@ function FileProvenanceSheetContent(
       background={theme.sheet}
     >
       {props.entries.map((entry) => {
+        const maskSeed = provenanceMaskSeed(entry);
         const sha = shortProvenanceSha(entry.commitSha);
         const spans = collectProvenanceFileSpans(entry, props.relativePath);
         const spanSummary = formatProvenanceSummarySpans(spans);
+        const commitSubject =
+          entry.kind === "commit"
+            ? formatProvenanceDisplayText(entry.commitSubject, maskSeed)
+            : null;
         const promptText = provenancePrimaryPrompt(entry);
         const lineageLabel = provenanceLineageLabel(entry);
         const sectionTitle = [sha ?? m(msg("Uncommitted turn")), spanSummary, entry.model]
           .filter(Boolean)
           .join(" · ");
-        const rootTitle = entry.ancestorChain[0]?.title || m(msg("Originating thread"));
+        const rootTitle =
+          formatProvenanceDisplayText(entry.ancestorChain[0]?.title, maskSeed) ||
+          m(msg("Originating thread"));
         const rootTarget = parseProvenanceThreadTarget(
           entry.rootThreadLink,
           String(props.environmentId),
@@ -165,12 +175,18 @@ function FileProvenanceSheetContent(
               key={`${entry.id}:root`}
               icon="bubble.left"
               title={rootTitle}
-              {...(entry.kind === "commit" && entry.commitSubject
-                ? { subtitle: entry.commitSubject }
-                : {})}
+              {...(commitSubject ? { subtitle: commitSubject } : {})}
               {...(rootTarget
                 ? { chevron: true, onPress: () => props.onOpenThread(rootTarget, rootTitle) }
-                : {})}
+                : {
+                    accessory: (
+                      <EntityMaskBadge
+                        entityKey={maskSeed}
+                        size="xs"
+                        surfaceColor={theme.groupedCard}
+                      />
+                    ),
+                  })}
             />
             {hasSeparateWorker ? (
               <GroupedRow
@@ -179,7 +195,15 @@ function FileProvenanceSheetContent(
                 title={m(msg("Worker thread"))}
                 {...(workerTarget
                   ? { chevron: true, onPress: () => props.onOpenThread(workerTarget, null) }
-                  : {})}
+                  : {
+                      accessory: (
+                        <EntityMaskBadge
+                          entityKey={`${maskSeed}:worker`}
+                          size="xs"
+                          surfaceColor={theme.groupedCard}
+                        />
+                      ),
+                    })}
               />
             ) : null}
             {safeMoments.map(({ moment, safeUrl, key }) => (

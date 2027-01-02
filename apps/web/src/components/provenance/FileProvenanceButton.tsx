@@ -1,9 +1,11 @@
 import {
   collectProvenanceFileSpans,
+  formatProvenanceDisplayText,
   formatProvenanceSummarySpans,
   formatProvenanceTimestamp,
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
+  provenanceMaskSeed,
   provenancePrimaryPrompt,
   safeProvenanceMoments,
   shortProvenanceSha,
@@ -23,6 +25,7 @@ import {
 import { createContext, type ReactNode, useContext, useState } from "react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
+import { EntityMaskBadge } from "~/components/EntityMaskBadge";
 import { Button } from "~/components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "~/components/ui/popover";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
@@ -119,6 +122,7 @@ function ProvenanceThreadAction(props: {
   readonly viaEnvironmentId: EnvironmentId;
   readonly link: string;
   readonly fallbackThreadId: string;
+  readonly maskSeed: string;
   readonly label: ReactNode;
   readonly title: string | null;
   readonly primary?: boolean | undefined;
@@ -148,8 +152,9 @@ function ProvenanceThreadAction(props: {
 
   if (targetEnvId === null || targetThreadId === null) {
     return (
-      <span className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground">
+      <span className="inline-flex max-w-full items-center gap-1.5 rounded px-1.5 py-0.5 text-2xs text-muted-foreground">
         {props.primary ? <MessagesSquareIcon className="size-3 shrink-0" /> : null}
+        <EntityMaskBadge entityKey={props.maskSeed} size="xs" decorative />
         <span dir={labelDir} className="truncate">
           {props.label}
         </span>
@@ -222,15 +227,21 @@ function ProvenanceEntryCard(props: {
 }) {
   const gt = useGT();
   const openLink = useOpenLink(props.threadRef);
+  const maskSeed = provenanceMaskSeed(props.entry);
   const sha = shortProvenanceSha(props.entry.commitSha);
   const spans = collectProvenanceFileSpans(props.entry, props.relativePath);
   const spanSummary = formatProvenanceSummarySpans(spans);
+  const commitSubject =
+    props.entry.kind === "commit"
+      ? formatProvenanceDisplayText(props.entry.commitSubject, maskSeed)
+      : null;
   const promptText = provenancePrimaryPrompt(props.entry);
   const lineageLabel = provenanceLineageLabel(props.entry);
   const hasSeparateWorker = props.entry.threadId !== props.entry.rootThreadId;
   const safeMoments = safeProvenanceMoments(props.entry, 3);
-  const rootLabel = props.entry.ancestorChain[0]?.title || gt`Originating thread`;
-  const rootTitle = props.entry.ancestorChain[0]?.title ?? "";
+  const rawRootTitle = formatProvenanceDisplayText(props.entry.ancestorChain[0]?.title, maskSeed);
+  const rootLabel = rawRootTitle || gt`Originating thread`;
+  const rootTitle = rawRootTitle ?? "";
 
   return (
     <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
@@ -257,9 +268,9 @@ function ProvenanceEntryCard(props: {
         ) : null}
       </div>
 
-      {props.entry.kind === "commit" && props.entry.commitSubject ? (
+      {commitSubject ? (
         <p dir="auto" className="line-clamp-2 font-medium text-foreground">
-          {props.entry.commitSubject}
+          {commitSubject}
         </p>
       ) : null}
 
@@ -283,6 +294,7 @@ function ProvenanceEntryCard(props: {
           viaEnvironmentId={props.environmentId}
           link={props.entry.rootThreadLink}
           fallbackThreadId={String(props.entry.rootThreadId)}
+          maskSeed={maskSeed}
           label={rootLabel}
           title={rootTitle}
           primary
@@ -293,6 +305,7 @@ function ProvenanceEntryCard(props: {
             viaEnvironmentId={props.environmentId}
             link={props.entry.threadLink}
             fallbackThreadId={String(props.entry.threadId)}
+            maskSeed={`${maskSeed}:worker`}
             label={<T>Worker thread</T>}
             title={null}
             threadRef={props.threadRef}

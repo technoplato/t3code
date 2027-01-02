@@ -13,6 +13,7 @@ import {
   type OrchestrationV2ThreadReference,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { maskDisplayText } from "@t3tools/client-runtime/entity-mask";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { splitThreadNames } from "@t3tools/client-runtime/thread-origin";
 import { useSyncLayout } from "@legendapp/list/react";
@@ -779,7 +780,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
       >
         {!warning ? (
           <p className="ms-7.5 whitespace-pre-wrap break-words py-1 text-sm leading-relaxed text-foreground/80">
-            {item.failure.message}
+            {maskDisplayText(item.failure.message, { scope: "provider-error" })}
           </p>
         ) : null}
         {verificationUrl !== undefined ? (

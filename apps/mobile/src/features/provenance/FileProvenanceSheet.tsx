@@ -1,9 +1,11 @@
 import {
   collectProvenanceFileSpans,
+  formatProvenanceDisplayText,
   formatProvenanceSummarySpans,
   formatProvenanceTimestamp,
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
+  provenanceMaskSeed,
   provenancePrimaryPrompt,
   safeProvenanceMoments,
   shortProvenanceSha,
@@ -14,6 +16,7 @@ import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
+import { EntityMaskBadge } from "../../components/ui/EntityMaskBadge";
 import { ListRow } from "../../components/ui/ListRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
@@ -52,15 +55,22 @@ export function FileProvenanceSheet(props: {
     <Sheet open={props.open} title={gt`Why this exists`} onClose={props.onClose}>
       <SheetScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 12, gap: 16 }}>
         {props.entries.map((entry) => {
+          const maskSeed = provenanceMaskSeed(entry);
           const sha = shortProvenanceSha(entry.commitSha);
           const spans = collectProvenanceFileSpans(entry, props.relativePath);
           const spanSummary = formatProvenanceSummarySpans(spans);
+          const commitSubject =
+            entry.kind === "commit"
+              ? (formatProvenanceDisplayText(entry.commitSubject, maskSeed) ?? undefined)
+              : undefined;
           const promptText = provenancePrimaryPrompt(entry);
           const lineageLabel = provenanceLineageLabel(entry);
           const sectionTitle = [sha ?? gt`Uncommitted turn`, spanSummary, entry.model]
             .filter(Boolean)
             .join(" · ");
-          const rootTitle = entry.ancestorChain[0]?.title || gt`Originating thread`;
+          const rootTitle =
+            formatProvenanceDisplayText(entry.ancestorChain[0]?.title, maskSeed) ||
+            gt`Originating thread`;
           const rootTarget = parseProvenanceThreadTarget(
             entry.rootThreadLink,
             String(props.environmentId),
@@ -94,9 +104,7 @@ export function FileProvenanceSheet(props: {
                 <ListRow
                   icon="bubble.left"
                   label={rootTitle}
-                  description={
-                    entry.kind === "commit" && entry.commitSubject ? entry.commitSubject : undefined
-                  }
+                  description={commitSubject}
                   onPress={() => openThread(rootTarget, rootTitle)}
                 />
               ) : (
@@ -104,11 +112,8 @@ export function FileProvenanceSheet(props: {
                   <ListRowLayout
                     icon="bubble.left"
                     label={rootTitle}
-                    description={
-                      entry.kind === "commit" && entry.commitSubject
-                        ? entry.commitSubject
-                        : undefined
-                    }
+                    description={commitSubject}
+                    accessory={<EntityMaskBadge entityKey={maskSeed} size="xs" decorative />}
                   />
                 </View>
               )}
@@ -121,7 +126,13 @@ export function FileProvenanceSheet(props: {
                   />
                 ) : (
                   <View className="bg-grouped-card">
-                    <ListRowLayout icon="bubble.left" label={gt`Worker thread`} />
+                    <ListRowLayout
+                      icon="bubble.left"
+                      label={gt`Worker thread`}
+                      accessory={
+                        <EntityMaskBadge entityKey={`${maskSeed}:worker`} size="xs" decorative />
+                      }
+                    />
                   </View>
                 )
               ) : null}

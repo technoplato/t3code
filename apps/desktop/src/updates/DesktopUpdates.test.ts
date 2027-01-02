@@ -912,6 +912,39 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect("masks URLs and credentials in update state when quitAndInstall fails", () => {
+    const harness = makeHarness({
+      quitAndInstall: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterQuitAndInstallError({
+          channel: "latest",
+          isSilent: true,
+          isForceRunAfter: true,
+          cause: new Error(
+            "GET https://user:topsecret@updates.example.com/app.zip failed Bearer tok-secret-999",
+          ),
+        }),
+      ),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        const result = yield* updates.install;
+        assert.isTrue(result.accepted);
+        const stateMessage = result.state.message ?? "";
+        assert.include(stateMessage, "Error: GET ");
+        assert.notInclude(stateMessage, "topsecret");
+        assert.notInclude(stateMessage, "tok-secret-999");
+        assert.notInclude(stateMessage, "https://");
+        assert.notMatch(stateMessage, /\[redacted|REDACTED/iu);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("restores only desired-running instances after an installer error event", () => {
     const starts: string[] = [];
     const stops: string[] = [];
@@ -1110,6 +1143,13 @@ describe("describeUpdateErrorCause", () => {
       assert.notInclude(summary, "secret");
       assert.notInclude(summary, "https://");
       assert.notInclude(summary, "Headers:");
+
+      const displaySummary = DesktopUpdates.describeUpdateErrorCauseForDisplay(new Error(message));
+      assert.include(displaySummary, "Error:");
+      assert.notInclude(displaySummary, "secret");
+      assert.notInclude(displaySummary, "https://");
+      assert.notInclude(displaySummary, "Headers:");
+      assert.notMatch(displaySummary, /\[redacted|REDACTED/iu);
     }
     assert.equal(
       DesktopUpdates.describeUpdateErrorCause("404 Not Found\nbody-secret"),

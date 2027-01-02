@@ -3,6 +3,10 @@ import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 
+import {
+  replaceLiteralRedacted,
+  stripEntityMaskMarkers,
+} from "../../packages/shared/src/entityEmojiMask.ts";
 import type { ThreadShareArtInput } from "../../packages/shared/src/threadShareArt.ts";
 import { deterministicShareEntityId } from "../../packages/shared/src/threadShareRedact.ts";
 import {
@@ -244,6 +248,15 @@ async function loadAuthorizedSharePayload(
         payload: { error: "This shared link has expired or been revoked.", session: sessionInfo },
       };
     }
+    const shareMaskOptions = {
+      salt: `${cfg.adminToken}:${share.threadId}`,
+      scope: `share:${share.threadId}`,
+      includeSharePlaceholders: true,
+      rotateDaily: share.mode === "live",
+      markRedacted: true,
+    } as const;
+    const sanitizeDisplay = (value: string) => replaceLiteralRedacted(value, shareMaskOptions);
+
     const safeShare = {
       id: share.id,
       threadId: share.threadId,
@@ -252,8 +265,8 @@ async function loadAuthorizedSharePayload(
       slug: share.slug,
       projectName: share.projectName ?? null,
       modelLabel: share.modelLabel ?? null,
-      title: share.title,
-      summary: share.summary,
+      title: sanitizeDisplay(share.title),
+      summary: sanitizeDisplay(share.summary),
       visibility: share.visibility,
       scope: share.scope,
       anchorMessageId: share.anchorMessageId ?? null,
@@ -273,7 +286,12 @@ async function loadAuthorizedSharePayload(
         session: sessionInfo,
         watching: Math.max(1, viewerCount(threadId)),
         share: safeShare,
-        messages: [...(share.messages ?? [])].sort((a, b) => a.ord - b.ord),
+        messages: [...(share.messages ?? [])]
+          .sort((a, b) => a.ord - b.ord)
+          .map((message) => ({
+            ...message,
+            body: sanitizeDisplay(message.body),
+          })),
         reactions: share.reactions ?? [],
         comments: [...(share.comments ?? [])].sort((a, b) => a.createdAt - b.createdAt),
       },
@@ -468,9 +486,9 @@ const server = NodeHttp.createServer(async (req, res) => {
           site: new URL(cfg.publicOrigin).host,
           slug: card.slug,
           issueNumber: card.issueNumber,
-          title: card.title,
-          dek: card.dek,
-          pullQuote: card.pullQuote ?? null,
+          title: stripEntityMaskMarkers(card.title),
+          dek: stripEntityMaskMarkers(card.dek),
+          pullQuote: card.pullQuote ? stripEntityMaskMarkers(card.pullQuote) : null,
           kind: (card.kind as ThreadShareArtInput["kind"]) || "essay",
           palette: (card.palette as ThreadShareArtInput["palette"]) || "riso-cream",
           motif: (card.motif as ThreadShareArtInput["motif"]) || "grid-study",
@@ -517,6 +535,7 @@ const server = NodeHttp.createServer(async (req, res) => {
         card,
         publicOrigin: cfg.publicOrigin,
         stay,
+        maskSalt: cfg.sessionSecret,
       });
       sendHtml(res, 200, html, nonce);
       return;
@@ -536,6 +555,7 @@ const server = NodeHttp.createServer(async (req, res) => {
         publicOrigin: cfg.publicOrigin,
         instantAppId: cfg.appId,
         ogCard,
+        maskSalt: cfg.sessionSecret,
       });
       sendHtml(res, 200, html, nonce);
       return;
@@ -784,6 +804,7 @@ const server = NodeHttp.createServer(async (req, res) => {
           email: session?.email ?? null,
           isOwner: Boolean(session?.isOwner),
           publicOrigin: cfg.publicOrigin,
+          maskSalt: cfg.sessionSecret,
         }),
       );
       return;

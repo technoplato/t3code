@@ -86,6 +86,7 @@
     "./user-message": "./src/userMessage.ts",
     "./new-provider": "./src/newProvider.ts",
     "./prompt-links": "./src/promptLinks.ts",
+    "./entity-mask": "./src/entityMask.ts",
     "./provenance": "./src/provenance.ts",
     "./provider-environment-variables": "./src/providerEnvironmentVariables.ts",
     "./provider-install": "./src/providerInstall.ts",

@@ -1,3 +1,4 @@
+import { maskDisplayText } from "@t3tools/client-runtime/entity-mask";
 import { desktopTrackMismatchText } from "@t3tools/client-runtime/state/server";
 import type {
   DesktopBridge,
@@ -177,7 +178,9 @@ export function getDesktopUpdateButtonTooltip(
         }),
       );
     }
-    return state.message ?? resolve(msg("Update failed"));
+    return state.message
+      ? maskDisplayText(state.message, { scope: "desktop-update" })
+      : resolve(msg("Update failed"));
   }
   if (state.status === "manual") return resolve(msg("Manual update required"));
   const disabledReason = getDesktopUpdateDisabledReason(state, undefined, resolve);
@@ -240,7 +243,7 @@ export function getDesktopUpdateActionError(
   if (result.completed) return null;
   if (typeof result.state.message !== "string") return null;
   const message = result.state.message.trim();
-  return message.length > 0 ? message : null;
+  return message.length > 0 ? maskDisplayText(message, { scope: "desktop-update" }) : null;
 }
 
 /**

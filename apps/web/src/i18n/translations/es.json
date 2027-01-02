@@ -13900,5 +13900,6 @@
   "23dd5cd7d2d5f951": ["Quitar ", ["action"]],
   "9b34a93347b03a6e": "Elige qué capitanes y accesos directos aparecen al mantener pulsado el icono de la app móvil (primeros 4 espacios). El Dock de escritorio siempre muestra Nuevo chat, Mostrar cuota y todos los capitanes activos.",
   "d133f1607e70beef": "Acciones rápidas del icono de la app",
-  "7bc5d66e0be43d7d": "icono app accesos directos acciones rápidas dock capitanes mostrar cuota"
+  "7bc5d66e0be43d7d": "icono app accesos directos acciones rápidas dock capitanes mostrar cuota",
+  "09cc1d854a14527e": "Elemento enmascarado"
 }

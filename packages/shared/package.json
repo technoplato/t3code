@@ -229,6 +229,7 @@
     "./turnFoldReplies": "./src/turnFoldReplies.ts",
     "./threadShareArt": "./src/threadShareArt.ts",
     "./threadShareRedact": "./src/threadShareRedact.ts",
+    "./entityEmojiMask": "./src/entityEmojiMask.ts",
     "./customChangelog": "./src/customChangelog.ts",
     "./modelRouting": "./src/modelRouting.ts",
     "./routingRefusal": "./src/routingRefusal.ts",

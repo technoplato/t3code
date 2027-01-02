@@ -100,4 +100,25 @@ describe("desktop update button state", () => {
     };
     expect(resolveDesktopUpdateButtonAction(state)).toBe("download");
   });
+
+  it("masks literal redacted placeholders in desktop update error banners with 3-emoji stacks", () => {
+    const state: DesktopUpdateState = {
+      ...baseState,
+      status: "error",
+      message: "Download failed for [redacted URL] with [redacted credential] and [REDACTED]",
+      errorContext: "check",
+      canRetry: true,
+    };
+    const tooltip = getDesktopUpdateButtonTooltip(state);
+    expect(tooltip).not.toMatch(/\[redacted|REDACTED/iu);
+    expect(tooltip).toContain("Download failed for ");
+
+    const actionError = getDesktopUpdateActionError({
+      accepted: true,
+      completed: false,
+      state,
+    });
+    expect(actionError).not.toBeNull();
+    expect(actionError).not.toMatch(/\[redacted|REDACTED/iu);
+  });
 });

@@ -41,6 +41,7 @@ import { Defs, Path, Pattern, Rect, Svg } from "react-native-svg";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { EntityMaskBadge } from "../../components/ui/EntityMaskBadge";
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import type { MessageResolver } from "../../i18n/messages";
@@ -1192,9 +1193,11 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   onPress={() => setRevealed((value) => !value)}
                   className="min-h-[44px] justify-center"
                 >
-                  <Text className="text-sm text-foreground-muted">
-                    {revealed ? account.email : "••••••@••••••"}
-                  </Text>
+                  {revealed ? (
+                    <Text className="text-sm text-foreground-muted">{account.email}</Text>
+                  ) : (
+                    <EntityMaskBadge entityKey={account.email} size="md" decorative />
+                  )}
                 </Pressable>
               ) : null}
               {account.plan ? (

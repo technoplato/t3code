@@ -19,6 +19,7 @@ import {
   type ThreadShareUpdateInput,
   type ThreadShareVisibility,
 } from "@t3tools/contracts/threadShare";
+import { stripEntityMaskMarkers } from "@t3tools/shared/entityEmojiMask";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   renderThreadShareOgSvg,
@@ -178,14 +179,18 @@ function parseInstantConfig(raw: string): InstantShareConfig | null {
   try {
     const parsed = JSON.parse(raw) as Partial<InstantShareConfig>;
     const publicOrigin = process.env.T3_THREADS_SHARE_ORIGIN || parsed.publicOrigin;
+    const ownerEmail = (process.env.T3_THREADS_SHARE_OWNER_EMAIL || parsed.ownerEmail || "")
+      .trim()
+      .toLowerCase();
     if (!parsed.apiUrl || !parsed.appId || !parsed.adminToken) return null;
     if (!publicOrigin || !URL.canParse(publicOrigin)) return null;
+    if (!ownerEmail || !ownerEmail.includes("@")) return null;
     return {
       publicOrigin: publicOrigin.replace(/\/+$/, ""),
       apiUrl: parsed.apiUrl.replace(/\/+$/, ""),
       appId: parsed.appId,
       adminToken: parsed.adminToken,
-      ownerEmail: (parsed.ownerEmail || "halfjew22@gmail.com").toLowerCase(),
+      ownerEmail,
     };
   } catch {
     return null;
@@ -302,8 +307,11 @@ function buildHeuristicBrief(input: {
     essay: "grid-study",
   };
 
-  const title = (input.threadTitle || input.projectName || "Shared T3 Thread").slice(0, 64);
-  const pullQuote = verifyPullQuoteAgainstRedacted(anchorMsg?.body ?? null, corpus, 144);
+  const plainTitle = stripEntityMaskMarkers(input.threadTitle);
+  const title = (plainTitle || input.projectName || "Shared T3 Thread").slice(0, 64);
+  const plainCorpus = corpus.map(stripEntityMaskMarkers);
+  const plainAnchorBody = anchorMsg ? stripEntityMaskMarkers(anchorMsg.body) : null;
+  const pullQuote = verifyPullQuoteAgainstRedacted(plainAnchorBody, plainCorpus, 144);
   const dek =
     pullQuote.length > 0
       ? pullQuote.slice(0, 152)
@@ -313,7 +321,7 @@ function buildHeuristicBrief(input: {
   const step = Math.max(1, Math.floor(input.messages.length / 4));
   for (let i = 0; i < input.messages.length && chapters.length < 4; i += step) {
     const m = input.messages[i]!;
-    const snippet = m.body
+    const snippet = stripEntityMaskMarkers(m.body)
       .replace(/```[\s\S]*?```/g, "")
       .replace(/[#>*_`]/g, "")
       .replace(/\s+/g, " ")
@@ -665,16 +673,20 @@ const make = Effect.gen(function* () {
       const transcriptExcerpt = (
         anchorMsg
           ? [
-              `ANCHORED MESSAGE (id=${anchorMsg.sourceMessageId}, ord=${anchorMsg.ord}, role=${anchorMsg.role}):\n${anchorMsg.body.slice(0, 2600)}`,
+              `ANCHORED MESSAGE (id=${anchorMsg.sourceMessageId}, ord=${anchorMsg.ord}, role=${anchorMsg.role}):\n${stripEntityMaskMarkers(anchorMsg.body).slice(0, 2600)}`,
               ...input.messages
                 .slice(Math.max(0, anchorMsg.ord - 3), anchorMsg.ord + 2)
                 .map(
-                  (m) => `[id=${m.sourceMessageId} #${m.ord} ${m.role}] ${m.body.slice(0, 500)}`,
+                  (m) =>
+                    `[id=${m.sourceMessageId} #${m.ord} ${m.role}] ${stripEntityMaskMarkers(m.body).slice(0, 500)}`,
                 ),
             ]
           : input.messages
               .slice(-24)
-              .map((m) => `[id=${m.sourceMessageId} #${m.ord} ${m.role}] ${m.body.slice(0, 600)}`)
+              .map(
+                (m) =>
+                  `[id=${m.sourceMessageId} #${m.ord} ${m.role}] ${stripEntityMaskMarkers(m.body).slice(0, 600)}`,
+              )
       )
         .join("\n\n")
         .slice(0, 9000);
@@ -694,15 +706,18 @@ const make = Effect.gen(function* () {
         '- "highlights": array of 1 to 3 objects {"messageId": exact message id from [id=...], "note": short takeaway <= 96 chars}',
         "",
         `Project: ${input.projectName ?? "T3 Code"}`,
-        `Thread Title: ${input.threadTitle}`,
+        `Thread Title: ${stripEntityMaskMarkers(input.threadTitle)}`,
         "",
         "TRANSCRIPT:",
         transcriptExcerpt,
       ].join("\n");
 
       const redactedTexts = anchorMsg
-        ? [anchorMsg.body, ...input.messages.map((m) => m.body)]
-        : input.messages.map((m) => m.body);
+        ? [
+            stripEntityMaskMarkers(anchorMsg.body),
+            ...input.messages.map((m) => stripEntityMaskMarkers(m.body)),
+          ]
+        : input.messages.map((m) => stripEntityMaskMarkers(m.body));
       const validIds = new Set(input.messages.map((m) => m.sourceMessageId));
 
       const settings = yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => null));
@@ -729,6 +744,8 @@ const make = Effect.gen(function* () {
   const buildRedactedMessages = (
     rawMessages: ReadonlyArray<OrchestrationV2ConversationMessage>,
     secrets: ReadonlyArray<string>,
+    shareSalt: string,
+    rotateDaily: boolean,
   ) => {
     const completed = rawMessages
       .filter(
@@ -738,7 +755,12 @@ const make = Effect.gen(function* () {
       .slice(-MAX_PUBLISHED_MESSAGES);
 
     return completed.map((m, index) => {
-      const scrubbed = redactSharedText(m.text, { extraSecrets: secrets });
+      const scrubbed = redactSharedText(m.text, {
+        extraSecrets: secrets,
+        shareSalt,
+        rotateDaily,
+        markRedacted: true,
+      });
       const hasCode = scrubbed.includes("```");
       return {
         sourceMessageId: m.id,
@@ -794,7 +816,13 @@ const make = Effect.gen(function* () {
     if (!projection) return;
 
     const secrets = collectRuntimeEnvSecrets();
-    const redacted = buildRedactedMessages(projection.messages, secrets);
+    const shareSalt = `${cfg.adminToken}:${threadId}`;
+    const redacted = buildRedactedMessages(
+      projection.messages,
+      secrets,
+      shareSalt,
+      share.mode === "live",
+    );
     const steps: Array<ReadonlyArray<unknown>> = [
       ["update", "shares", share.id, { updatedAt: now }],
     ];
@@ -894,8 +922,15 @@ const make = Effect.gen(function* () {
         });
       }
 
+      const mode = input.mode ?? existingShare?.mode ?? "snapshot";
+      const shareSalt = `${cfg.adminToken}:${input.threadId}`;
       const secrets = collectRuntimeEnvSecrets();
-      const redactedMessages = buildRedactedMessages(projection.messages, secrets);
+      const redactedMessages = buildRedactedMessages(
+        projection.messages,
+        secrets,
+        shareSalt,
+        mode === "live",
+      );
       const anchorMessageId = input.messageId ?? null;
       const anchorMsg = anchorMessageId
         ? redactedMessages.find((m) => m.sourceMessageId === anchorMessageId)
@@ -915,7 +950,11 @@ const make = Effect.gen(function* () {
         ? yield* summarizeWithT3Agent({
             projectId: projection.thread.projectId,
             cwd: workspacePath || NodeOS.homedir(),
-            threadTitle: redactSharedText(projection.thread.title, { extraSecrets: secrets }),
+            threadTitle: redactSharedText(projection.thread.title, {
+              extraSecrets: secrets,
+              shareSalt,
+              rotateDaily: mode === "live",
+            }),
             projectName,
             messages: redactedMessages,
             anchorMessageId,
@@ -950,7 +989,6 @@ const make = Effect.gen(function* () {
       const threadSlug = existingShare?.slug ?? randomSlug();
       const cardSlug = existingCardForTarget?.slug ?? (anchorMessageId ? randomSlug() : threadSlug);
 
-      const mode = input.mode ?? existingShare?.mode ?? "snapshot";
       const liveMinutes = input.liveDurationMinutes ?? DEFAULT_LIVE_MINUTES;
       const liveUntil =
         mode === "live"
@@ -988,9 +1026,9 @@ const make = Effect.gen(function* () {
         site: new URL(cfg.publicOrigin).host,
         slug: cardSlug,
         issueNumber,
-        title: brief.title,
-        dek: brief.dek,
-        pullQuote: brief.pullQuote || null,
+        title: stripEntityMaskMarkers(brief.title),
+        dek: stripEntityMaskMarkers(brief.dek),
+        pullQuote: brief.pullQuote ? stripEntityMaskMarkers(brief.pullQuote) : null,
         kind: finalKind,
         palette: finalPalette,
         motif: brief.motif,

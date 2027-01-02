@@ -11,6 +11,7 @@ import {
   type DesktopUpdateCheckResult,
   type DesktopUpdateState,
 } from "@t3tools/contracts/ipc";
+import { entityEmojiMask, replaceLiteralRedacted } from "@t3tools/shared/entityEmojiMask";
 import { errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -281,21 +282,45 @@ function redactMessage(message: string): string {
     .replace(/\p{Surrogate}$/u, "");
 }
 
-function summarizeCause(cause: unknown, depth: number): string {
+function redactMessageForDisplay(message: string): string {
+  const maskMatch = (raw: string) => entityEmojiMask(raw).stack;
+  const masked = (message.split(/[\r\n]/, 1)[0] ?? "")
+    .replace(/\b(?:https?|file):\/\/[^\s"'<>]+/gi, maskMatch)
+    .replace(/\b((?:Bearer|Basic)\s+)([^\s,;]+)/gi, (_match, scheme: string, secret: string) => {
+      return `${scheme}${maskMatch(secret)}`;
+    })
+    .replace(
+      /\b((?:authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*)(.*)$/gi,
+      (_match, header: string, value: string) => `${header}${maskMatch(value || header)}`,
+    )
+    .replace(
+      /\b([\w-]*(?:token|password|secret|credential|api[_-]?key)[\w-]*\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/gi,
+      (_match, key: string, value: string) => `${key}${maskMatch(value)}`,
+    );
+  return replaceLiteralRedacted(masked, { scope: "desktop-update" })
+    .slice(0, 512)
+    .replace(/\p{Surrogate}$/u, "");
+}
+
+function summarizeCause(
+  cause: unknown,
+  depth: number,
+  redact: (message: string) => string,
+): string {
   if (depth >= 3) return "[truncated cause]";
   if (Cause.isCause(cause)) {
     return cause.reasons
       .slice(0, 3)
       .map((reason) =>
         reason._tag === "Fail"
-          ? summarizeCause(reason.error, depth + 1)
+          ? summarizeCause(reason.error, depth + 1, redact)
           : reason._tag === "Die"
-            ? summarizeCause(reason.defect, depth + 1)
+            ? summarizeCause(reason.defect, depth + 1, redact)
             : "Interrupted",
       )
       .join("; ");
   }
-  if (typeof cause === "string") return redactMessage(cause);
+  if (typeof cause === "string") return redact(cause);
   if (typeof cause !== "object" || cause === null) return errorTag(cause);
 
   const error = cause as {
@@ -307,15 +332,28 @@ function summarizeCause(cause: unknown, depth: number): string {
     typeof error.code === "string" && /^[A-Z][A-Z0-9_]{0,127}$/.test(error.code)
       ? ` [${error.code}]`
       : "";
-  const message = typeof error.message === "string" ? `: ${redactMessage(error.message)}` : "";
+  const message = typeof error.message === "string" ? `: ${redact(error.message)}` : "";
   const nested =
-    error.cause === undefined ? "" : `; caused by ${summarizeCause(error.cause, depth + 1)}`;
+    error.cause === undefined
+      ? ""
+      : `; caused by ${summarizeCause(error.cause, depth + 1, redact)}`;
   return `${errorTag(cause)}${code}${message}${nested}`;
 }
 
 export function describeUpdateErrorCause(cause: unknown): string {
   try {
-    return summarizeCause(cause, 0)
+    return summarizeCause(cause, 0, redactMessage)
+      .slice(0, 1024)
+      .replace(/\p{Surrogate}$/u, "");
+  } catch {
+    return "UnknownError";
+  }
+}
+
+/** User-facing update error summary using 3-emoji stacks instead of literal `[redacted ...]` tokens. */
+export function describeUpdateErrorCauseForDisplay(cause: unknown): string {
+  try {
+    return summarizeCause(cause, 0, redactMessageForDisplay)
       .slice(0, 1024)
       .replace(/\p{Surrogate}$/u, "");
   } catch {
@@ -920,8 +958,12 @@ export const make = Effect.gen(function* () {
         ElectronUpdaterDownloadUpdateError: Effect.fn("desktop.updates.handleDownloadFailure")(
           function* (error) {
             const cause = describeUpdateErrorCause(error.cause);
+            const displayCause = describeUpdateErrorCauseForDisplay(error.cause);
             yield* updateState((current) =>
-              reduceDesktopUpdateStateOnDownloadFailure(current, `${error.message} ${cause}`),
+              reduceDesktopUpdateStateOnDownloadFailure(
+                current,
+                `${error.message} ${displayCause}`,
+              ),
             );
             yield* logUpdaterError(error.message, {
               errorTag: error._tag,
@@ -1241,7 +1283,8 @@ export const make = Effect.gen(function* () {
             ElectronUpdaterQuitAndInstallError: Effect.fn("desktop.updates.handleInstallFailure")(
               function* (error) {
                 const cause = describeUpdateErrorCause(error.cause);
-                yield* recoverFailedInstall(`${error.message} ${cause}`);
+                const displayCause = describeUpdateErrorCauseForDisplay(error.cause);
+                yield* recoverFailedInstall(`${error.message} ${displayCause}`);
                 yield* logUpdaterError(error.message, {
                   errorTag: error._tag,
                   cause,
@@ -1517,7 +1560,8 @@ export const make = Effect.gen(function* () {
     });
     if (Option.isSome(activeAction) && activeAction.value === "install") {
       const reason = describeUpdateErrorCause(error.cause);
-      yield* recoverFailedInstall(`${error.message} ${reason}`);
+      const displayReason = describeUpdateErrorCauseForDisplay(error.cause);
+      yield* recoverFailedInstall(`${error.message} ${displayReason}`);
       yield* logUpdaterError(error.message, {
         errorTag: error._tag,
         cause: reason,

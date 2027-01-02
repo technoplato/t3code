@@ -63,6 +63,7 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Button } from "../../ui/Button.tsx";
+import { EntityMaskBadge } from "../../ui/EntityMaskBadge.tsx";
 import { GroupedSection } from "../../ui/Grouped.tsx";
 import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -830,26 +831,63 @@ function ProviderAccountSummary(props: {
   const theme = useTheme();
   const [revealed, setRevealed] = useState(false);
   const says = props.email
-    ? m(msg`Signed in as ${{ email: revealed ? props.email : "••••••@••••••" }}`)
+    ? revealed
+      ? m(msg`Signed in as ${{ email: props.email }}`)
+      : m(msg("Signed in"))
     : props.status;
   const under =
     props.name === null ? props.program : [props.program, says].filter(Boolean).join(" · ");
+  const showMaskedBadge = Boolean(props.email) && !revealed;
   const content = (
     <>
       <ProviderIcon driver={props.provider.driver} iconUrl={props.provider.iconUrl} size={22} />
       <View layout={{ flex: 1, gap: 4 }}>
-        <Text fontSize={17} color={theme.foreground} numberOfLines={props.name === null ? 2 : 1}>
-          {props.name ?? says ?? ""}
-        </Text>
-        {under ? (
-          <Text
-            fontSize={14}
-            color={theme.secondary}
-            numberOfLines={props.email ? 1 : 2}
-            lineHeight={19}
-          >
-            {under}
+        {props.name === null && showMaskedBadge && props.email ? (
+          <View layout={MASKED_INLINE_LAYOUT}>
+            <Text fontSize={17} color={theme.foreground} numberOfLines={1}>
+              {says ?? ""}
+            </Text>
+            <EntityMaskBadge
+              entityKey={props.email}
+              size="sm"
+              surfaceColor={theme.groupedCard}
+              decorative
+            />
+          </View>
+        ) : (
+          <Text fontSize={17} color={theme.foreground} numberOfLines={props.name === null ? 2 : 1}>
+            {props.name ?? says ?? ""}
           </Text>
+        )}
+        {under ? (
+          props.name !== null && showMaskedBadge && props.email ? (
+            <View layout={MASKED_INLINE_LAYOUT}>
+              <Text
+                fontSize={14}
+                color={theme.secondary}
+                numberOfLines={1}
+                lineHeight={19}
+                layout={{ flexShrink: 1 }}
+              >
+                {under}
+              </Text>
+              <EntityMaskBadge
+                entityKey={props.email}
+                size="xs"
+                surfaceColor={theme.groupedCard}
+                decorative
+              />
+            </View>
+          ) : (
+            <Text
+              fontSize={14}
+              color={theme.secondary}
+              numberOfLines={props.email ? 1 : 2}
+              lineHeight={19}
+            >
+              {under}
+            </Text>
+          )
         ) : null}
       </View>
     </>
@@ -868,7 +906,13 @@ function ProviderAccountSummary(props: {
       }}
     >
       {props.email ? (
-        <Pressable onPress={() => setRevealed((value) => !value)} layout={ACCOUNT_SUMMARY_LAYOUT}>
+        <Pressable
+          onPress={() => setRevealed((value) => !value)}
+          accessibilityTitle={
+            revealed ? m(msg("Hide account email")) : m(msg("Reveal account email"))
+          }
+          layout={ACCOUNT_SUMMARY_LAYOUT}
+        >
           {content}
         </Pressable>
       ) : (
@@ -884,4 +928,10 @@ const ACCOUNT_SUMMARY_LAYOUT = {
   flexDirection: "row",
   alignItems: "center",
   gap: 12,
+} as const;
+
+const MASKED_INLINE_LAYOUT = {
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 6,
 } as const;

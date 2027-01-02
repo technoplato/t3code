@@ -1,3 +1,4 @@
+import { maskDisplayText } from "../entityMask.ts";
 import { isMsg, mSource, type M, type Msg } from "gt-i18n";
 import * as Schema from "effect/Schema";
 
@@ -50,10 +51,11 @@ export function errorI18nMessage(error: unknown): MarkedText | undefined {
  */
 export function errorDisplayMessage(error: unknown, resolve: M = mSource): string | null {
   const text = errorI18nMessage(error);
-  if (text !== undefined) return resolveMarkedText(text, resolve);
+  if (text !== undefined)
+    return maskDisplayText(resolveMarkedText(text, resolve), { scope: "error" });
   if (typeof error !== "object" || error === null || !("message" in error)) return null;
   return typeof error.message === "string" && error.message.trim().length > 0
-    ? error.message
+    ? maskDisplayText(error.message, { scope: "error" })
     : null;
 }
 
@@ -64,7 +66,8 @@ export function errorDisplayMessage(error: unknown, resolve: M = mSource): strin
 export function thrownErrorMessage(error: unknown, resolve: M = mSource): string | null {
   if (!(error instanceof Error)) return null;
   const text = errorI18nMessage(error);
-  return text === undefined ? error.message : resolveMarkedText(text, resolve);
+  const raw = text === undefined ? error.message : resolveMarkedText(text, resolve);
+  return maskDisplayText(raw, { scope: "error" });
 }
 
 /** Carries another error's message, and its marked text when it has one, into `detail`. */

@@ -3168,3 +3168,13 @@ code {
   min-width: 60px;
   min-height: 60px;
 }
+
+/* Runtime-hue chip fill for overlapping 3-emoji entity masks (`tandem-mask-palette-v1`). */
+.entity-mask-chip {
+  background-color: hsl(var(--mask-hue, 210) 45% 93%);
+  box-shadow: inset 0 0 0 1px hsl(var(--mask-hue, 210) 38% 80%);
+  @variant dark {
+    background-color: hsl(var(--mask-hue, 210) 30% 22%);
+    box-shadow: inset 0 0 0 1px hsl(var(--mask-hue, 210) 32% 34%);
+  }
+}

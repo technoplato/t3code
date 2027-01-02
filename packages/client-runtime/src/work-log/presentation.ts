@@ -32,6 +32,7 @@ import {
   formatSearchToolLabel,
 } from "@t3tools/shared/toolActivity";
 import { toolOutputIndicatesFailure } from "@t3tools/shared/toolOutput";
+import { maskDisplayText } from "../entityMask.ts";
 
 import {
   summarizeT3ToolCalls,
@@ -108,13 +109,16 @@ export function providerErrorPresentation(
   resolve: M = mSource,
   locale?: string,
 ): { readonly label: string; readonly detail: string } {
+  const maskedFailureMessage = maskDisplayText(item.failure.message, {
+    scope: "provider-error",
+  });
   if (item.retry === undefined) {
     return {
       label:
         item.failure.class === "usage_limit"
           ? resolve(msg("Usage limit reached"))
           : item.title?.trim() || resolve(msg("Provider error")),
-      detail: item.failure.message,
+      detail: maskedFailureMessage,
     };
   }
   const progress =
@@ -166,7 +170,7 @@ export function providerErrorPresentation(
       : "";
   return {
     label,
-    detail: `${item.failure.message}${retryDelay}`,
+    detail: `${maskedFailureMessage}${retryDelay}`,
   };
 }
 

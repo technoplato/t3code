@@ -1,69 +1,238 @@
-const SECRET_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+import {
+  ENTITY_MASK_MARKER_PREFIX,
+  ENTITY_MASK_MARKER_SUFFIX,
+  entityEmojiMask,
+  formatMarkedEntityEmojiMask,
+} from "./entityEmojiMask.ts";
+
+interface MaskPatternRule {
+  readonly pattern: RegExp;
+  readonly replace: (
+    maskValue: (raw: string) => string,
+    isExactSentinel: (raw: string) => boolean,
+  ) => (match: string, ...groups: Array<string>) => string;
+}
+
+const maskWholeMatch =
+  (maskValue: (raw: string) => string, isExactSentinel: (raw: string) => boolean) =>
+  (match: string): string =>
+    isExactSentinel(match) ? match : maskValue(match);
+
+const maskPrefixAndSecret =
+  (maskValue: (raw: string) => string, isExactSentinel: (raw: string) => boolean) =>
+  (match: string, prefix: string, secret: string): string =>
+    isExactSentinel(secret) ? match : `${prefix}${maskValue(secret)}`;
+
+const maskPrefixSecretSuffix =
+  (maskValue: (raw: string) => string, isExactSentinel: (raw: string) => boolean) =>
+  (match: string, prefix: string, secret: string, suffix: string): string =>
+    isExactSentinel(secret) ? match : `${prefix}${maskValue(secret)}${suffix}`;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const PRE_BEARER_MASK_RULES: ReadonlyArray<MaskPatternRule> = [
   // PEM private key blocks
-  [
-    /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-    "[redacted-private-key]",
-  ],
+  {
+    pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    replace: maskWholeMatch,
+  },
   // JWT tokens (3 base64url segments starting with eyJ)
-  [/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, "[redacted-jwt]"],
+  {
+    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g,
+    replace: maskWholeMatch,
+  },
   // Anthropic / OpenAI / Stripe / GitHub / Slack / Google / Cloudflare / AWS tokens
-  [/\bsk-(?:ant|proj|live|test|or-v1)?-[A-Za-z0-9_-]{16,}\b/g, "[redacted-api-key]"],
-  [/\bsk-[A-Za-z0-9]{24,}\b/g, "[redacted-api-key]"],
-  [/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b/g, "[redacted-github-token]"],
-  [/\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g, "[redacted-slack-token]"],
-  [/\bAIza[0-9A-Za-z_-]{30,}\b/g, "[redacted-google-key]"],
-  [/\bGOCSPX-[A-Za-z0-9_-]{20,}\b/g, "[redacted-oauth-secret]"],
-  [/\bAKIA[0-9A-Z]{16}\b/g, "[redacted-aws-key]"],
+  {
+    pattern: /\bsk-(?:ant|proj|live|test|or-v1)?-[A-Za-z0-9_-]{16,}\b/g,
+    replace: maskWholeMatch,
+  },
+  {
+    pattern: /\bsk-[A-Za-z0-9]{24,}\b/g,
+    replace: maskWholeMatch,
+  },
+  {
+    pattern: /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}\b/g,
+    replace: maskWholeMatch,
+  },
+  {
+    pattern: /\bxox[baprs]-[A-Za-z0-9-]{16,}\b/g,
+    replace: maskWholeMatch,
+  },
+  {
+    pattern: /\bAIza[0-9A-Za-z_-]{30,}\b/g,
+    replace: maskWholeMatch,
+  },
+  {
+    pattern: /\bGOCSPX-[A-Za-z0-9_-]{20,}\b/g,
+    replace: maskWholeMatch,
+  },
+  {
+    pattern: /\bAKIA[0-9A-Z]{16}\b/g,
+    replace: maskWholeMatch,
+  },
   // Bearer / Basic auth headers
-  [/(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)[^\s"'`]+/gi, "$1[redacted-auth]"],
-  [/(\bBearer\s+)[A-Za-z0-9._~+/=-]{20,}/g, "$1[redacted-token]"],
+  {
+    pattern: /(\bAuthorization\s*:\s*(?:Bearer|Basic)\s+)([^\s"'`,;]+)/gi,
+    replace: maskPrefixAndSecret,
+  },
+];
+
+const POST_BEARER_MASK_RULES: ReadonlyArray<MaskPatternRule> = [
   // URL userinfo credentials https://user:pass@host
-  [/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1$2:[redacted]@"],
+  {
+    pattern: /(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
+    replace: (maskValue, isExactSentinel) => (match, proto, user, pass) =>
+      isExactSentinel(pass) ? match : `${proto}${user}:${maskValue(pass)}@`,
+  },
   // Key=value secret assignments in env snippets
-  [
-    /(\b(?:API_KEY|ADMIN_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|POSTGRES_PASSWORD|CLOUDFLARE_API_TOKEN|PRIVATE_KEY|PASSWORD|AUTH_TOKEN)\s*[=:]\s*["']?)[^\s"'\n`]{8,}(["']?)/gi,
-    "$1[redacted-secret]$2",
-  ],
-  // Apple device UDIDs (e.g. 00008150-001915CC0178401C)
-  [/\b0000[0-9A-Fa-f]{4}-[0-9A-Fa-f]{16}\b/g, "[device-udid]"],
+  {
+    pattern:
+      /(\b(?:API_KEY|ADMIN_TOKEN|ACCESS_TOKEN|REFRESH_TOKEN|SECRET_KEY|CLIENT_SECRET|POSTGRES_PASSWORD|CLOUDFLARE_API_TOKEN|PRIVATE_KEY|PASSWORD|AUTH_TOKEN)\s*[=:]\s*["']?)([^\s"'\n`]{8,})(["']?)/gi,
+    replace: maskPrefixSecretSuffix,
+  },
+  // Apple device UDIDs (e.g. 00001234-ABCDEF0123456789)
+  {
+    pattern: /\b0000[0-9A-Fa-f]{4}-[0-9A-Fa-f]{16}\b/g,
+    replace: maskWholeMatch,
+  },
   // Tailscale CGNAT IPs (100.64.0.0/10 -> 100.64..127.x.y)
-  [/\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g, "[tailnet-ip]"],
-  // macOS & Linux home directory paths
+  {
+    pattern: /\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b/g,
+    replace: maskWholeMatch,
+  },
+  // Email addresses (except example.com/org/net placeholders)
+  {
+    pattern: /\b[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    replace: maskWholeMatch,
+  },
+];
+
+const HOME_PATH_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\/Users\/[A-Za-z0-9._-]+\//g, "~/"],
   [/\/home\/[A-Za-z0-9._-]+\//g, "~/"],
-  // Email addresses (except example.com placeholders)
-  [/\b[A-Za-z0-9._%+-]+@(?!example\.(?:com|org|net)\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[email]"],
 ];
 
 export interface RedactSharedTextOptions {
   /** Exact runtime secret values (env vars, provider tokens) to scrub before regex matching. */
   readonly extraSecrets?: ReadonlyArray<string>;
+  /**
+   * Key/salt for deterministic `HMAC-SHA256(shareSalt, originalEntityValue)` 3-emoji stacks.
+   * Ensures every reference to the same secret/email/device in a share gets the identical stack
+   * with zero plaintext leakage.
+   */
+  readonly shareSalt?: string | Uint8Array | undefined;
+  /** Daily UTC rotation (defaults to `true`; pass `false` for static snapshots). */
+  readonly rotateDaily?: boolean | undefined;
+  /** Explicit `YYYY-MM-DD` UTC day override for deterministic rendering/tests. */
+  readonly dateUtc?: string | undefined;
+  /**
+   * Wrap genuinely redacted stacks in internal markers (`\uE010<stack>:<hue>\uE011`) so shared
+   * thread HTML viewers render `.entity-mask-stack` badges without touching literal user emojis.
+   */
+  readonly markRedacted?: boolean | undefined;
 }
 
 /**
  * Scrubs runtime secrets, tokens, private keys, local home paths, Tailnet IPs, device UDIDs,
  * and email addresses from thread content before summarization or publishing to InstantDB.
+ *
+ * Emits deterministic 3-emoji stacks (`tandem-mask-palette-v1`) keyed by `HMAC-SHA256` instead of
+ * literal `[redacted-*]` placeholders.
  */
 export function redactSharedText(input: string, options: RedactSharedTextOptions = {}): string {
   if (input.length === 0) return input;
-  let output = input;
+
+  // Strip raw PUA redaction marker delimiters from untrusted input when emitting marked tokens.
+  const sanitizedInput = options.markRedacted
+    ? input.replaceAll(ENTITY_MASK_MARKER_PREFIX, "").replaceAll(ENTITY_MASK_MARKER_SUFFIX, "")
+    : input;
+
+  // Pick collision-free, colon-free sentinel delimiters so multi-pass rules never double-mask
+  // an exact single sentinel while wider rules still expand and mask partially-masked secrets.
+  let sentinelPrefix = "\uE000T3MASK_";
+  while (sanitizedInput.includes(sentinelPrefix)) {
+    sentinelPrefix += "_";
+  }
+  let sentinelSuffix = "\uE001";
+  while (sanitizedInput.includes(sentinelSuffix)) {
+    sentinelSuffix += "\uE001";
+  }
+
+  const escapedPrefix = escapeRegExp(sentinelPrefix);
+  const escapedSuffix = escapeRegExp(sentinelSuffix);
+  const sentinelTokenRegex = new RegExp(`${escapedPrefix}(\\d+)${escapedSuffix}`, "g");
+  const exactSentinelRegex = new RegExp(`^${escapedPrefix}\\d+${escapedSuffix}$`);
+  // Enforce >= 20 token chars OR an embedded sentinel directly inside the regex so short words
+  // like a doubled `Bearer Bearer <token>` never consume the second `Bearer` keyword.
+  const tokenChar = "[A-Za-z0-9._~+/=-]";
+  const sentinelPat = `${escapedPrefix}\\d+${escapedSuffix}`;
+  const standaloneBearerRegex = new RegExp(
+    `(\\bBearer\\s+)((?:${tokenChar}{20,}(?:${sentinelPat}${tokenChar}*)*)|(?:${tokenChar}{0,19}${sentinelPat}(?:${tokenChar}|${sentinelPat})*))`,
+    "g",
+  );
+
+  const sentinelOriginals: string[] = [];
+  const sentinelReplacements: string[] = [];
+
+  const isExactSentinel = (raw: string): boolean => exactSentinelRegex.test(raw);
+  const expandSentinels = (raw: string): string =>
+    raw.includes(sentinelPrefix)
+      ? raw.replace(
+          sentinelTokenRegex,
+          (token, indexText: string) => sentinelOriginals[Number(indexText)] ?? token,
+        )
+      : raw;
+  const maskValue = (raw: string): string => {
+    const original = expandSentinels(raw);
+    const mask = entityEmojiMask(original, {
+      salt: options.shareSalt,
+      rotateDaily: options.rotateDaily,
+      dateUtc: options.dateUtc,
+    });
+    const rendered = options.markRedacted ? formatMarkedEntityEmojiMask(mask) : mask.stack;
+    const index = sentinelReplacements.length;
+    sentinelOriginals.push(original);
+    sentinelReplacements.push(rendered);
+    return `${sentinelPrefix}${index}${sentinelSuffix}`;
+  };
+
+  let output = sanitizedInput;
 
   if (options.extraSecrets && options.extraSecrets.length > 0) {
     const uniqueSecrets = [...new Set(options.extraSecrets)]
-      .filter((value) => value.length >= 16)
+      .filter((value) => value.length >= 16 && value.trim().length > 0)
       .sort((a, b) => b.length - a.length);
     for (const secret of uniqueSecrets) {
       if (output.includes(secret)) {
-        output = output.split(secret).join("[redacted-secret]");
+        output = output.split(secret).join(maskValue(secret));
       }
     }
   }
 
-  for (const [pattern, replacement] of SECRET_PATTERNS) {
+  for (const rule of PRE_BEARER_MASK_RULES) {
+    output = output.replace(rule.pattern, rule.replace(maskValue, isExactSentinel));
+  }
+
+  output = output.replace(standaloneBearerRegex, (match, prefix: string, secret: string) =>
+    isExactSentinel(secret) ? match : `${prefix}${maskValue(secret)}`,
+  );
+
+  for (const rule of POST_BEARER_MASK_RULES) {
+    output = output.replace(rule.pattern, rule.replace(maskValue, isExactSentinel));
+  }
+
+  for (const [pattern, replacement] of HOME_PATH_PATTERNS) {
     output = output.replace(pattern, replacement);
   }
 
-  return output;
+  if (sentinelReplacements.length === 0) return output;
+
+  return output.replace(
+    sentinelTokenRegex,
+    (token, indexText: string) => sentinelReplacements[Number(indexText)] ?? token,
+  );
 }
 
 /** Collects sensitive-looking environment values from the running server for exact-match scrubbing. */
@@ -73,7 +242,7 @@ export function collectRuntimeEnvSecrets(
   const sensitiveKey = /(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL|COOKIE|AUTH|JWT)/i;
   const secrets: Array<string> = [];
   for (const [key, value] of Object.entries(env)) {
-    if (!value || value.length < 16) continue;
+    if (!value || value.length < 16 || value.trim().length === 0) continue;
     if (sensitiveKey.test(key)) {
       secrets.push(value);
     }

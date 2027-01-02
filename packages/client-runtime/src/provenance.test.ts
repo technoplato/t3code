@@ -13,13 +13,16 @@ import {
   collectSettledMomentMessageIds,
   EMPTY_MESSAGE_MOMENTS_MAP,
   formatMessageMomentChipLabel,
+  formatProvenanceDisplayText,
   formatProvenanceSpanRange,
   formatProvenanceSummarySpans,
   formatProvenanceTimestamp,
   groupMessageMomentsByMessageId,
+  isRedactedProvenanceValue,
   mergeMessageMomentsMap,
   parseProvenanceThreadTarget,
   provenanceLineageLabel,
+  provenanceMaskSeed,
   provenancePrimaryPrompt,
   safeProvenanceExternalUrl,
   safeProvenanceMoments,
@@ -107,6 +110,35 @@ describe("client-runtime provenance helpers", () => {
     expect(
       parseProvenanceThreadTarget("t3-thread://v2/env-1/redacted", "env-1", "redacted"),
     ).toBeNull();
+
+    const scrubbedEntry: Provenance = {
+      ...sampleEntry,
+      repoDir: "<redacted>",
+      cwd: "<redacted>",
+      threadId: ThreadId.make("redacted"),
+      threadLink: "t3-thread://redacted",
+      rootThreadId: ThreadId.make("redacted"),
+      rootThreadLink: "t3-thread://redacted",
+      commitSubject: "Scrubbed commit <redacted>",
+      promptText: "Prompt from <redacted> with [REDACTED]",
+      prompts: [],
+      ancestorChain: [],
+    };
+    expect(isRedactedProvenanceValue("<redacted>")).toBe(true);
+    expect(isRedactedProvenanceValue("t3-thread://redacted")).toBe(true);
+    expect(isRedactedProvenanceValue("redacted")).toBe(true);
+    expect(provenanceMaskSeed(scrubbedEntry)).toBe(sampleEntry.commitSha);
+
+    const maskedPrompt = provenancePrimaryPrompt(scrubbedEntry);
+    expect(maskedPrompt).not.toBeNull();
+    expect(maskedPrompt).not.toMatch(/<redacted>|\[REDACTED\]/iu);
+
+    const maskedSubject = formatProvenanceDisplayText(
+      scrubbedEntry.commitSubject,
+      provenanceMaskSeed(scrubbedEntry),
+    );
+    expect(maskedSubject).not.toBeNull();
+    expect(maskedSubject).not.toMatch(/<redacted>/iu);
   });
 
   it("strictly validates https:// external URLs and produces unique moment keys", () => {

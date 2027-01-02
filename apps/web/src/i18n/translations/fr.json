@@ -13953,5 +13953,6 @@
   "23dd5cd7d2d5f951": ["Retirer ", ["action"]],
   "9b34a93347b03a6e": "Choisissez quels capitaines et raccourcis apparaissent lors d'un appui long sur l'icône mobile (4 premiers emplacements). Le Dock de bureau affiche toujours Nouveau chat, Afficher le quota et tous les capitaines actifs.",
   "d133f1607e70beef": "Actions rapides de l'icône",
-  "7bc5d66e0be43d7d": "icône app raccourcis actions rapides dock capitaines afficher quota"
+  "7bc5d66e0be43d7d": "icône app raccourcis actions rapides dock capitaines afficher quota",
+  "09cc1d854a14527e": "Élément masqué"
 }

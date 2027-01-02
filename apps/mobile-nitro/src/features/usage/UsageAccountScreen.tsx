@@ -34,6 +34,7 @@ import {
   serverEnvironment,
   sessionHasScope,
 } from "../../state/server.ts";
+import { EntityMaskBadge } from "../../ui/EntityMaskBadge.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
@@ -212,11 +213,23 @@ export function UsageAccountScreen() {
             {account.email ? (
               <Pressable
                 onPress={() => setRevealed((value) => !value)}
+                accessibilityTitle={
+                  revealed ? m(msg("Hide account email")) : m(msg("Reveal account email"))
+                }
                 layout={{ minHeight: 44, justifyContent: "center" }}
               >
-                <Text fontSize={14} color={theme.secondary}>
-                  {revealed ? account.email : "••••••@••••••"}
-                </Text>
+                {revealed ? (
+                  <Text fontSize={14} color={theme.secondary}>
+                    {account.email}
+                  </Text>
+                ) : (
+                  <EntityMaskBadge
+                    entityKey={account.email}
+                    size="md"
+                    surfaceColor={theme.screen}
+                    decorative
+                  />
+                )}
               </Pressable>
             ) : null}
             {account.plan ? (
