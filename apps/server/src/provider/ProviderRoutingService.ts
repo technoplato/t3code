@@ -1142,13 +1142,15 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           );
 
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    const routingCooldowns = Effect.fnUntraced(function* (atMs: number) {
+    const routingBlocks = Effect.fnUntraced(function* (atMs: number) {
       const current = yield* pruneCooldowns(atMs, allProviders);
-      return input.unattended === true
-        ? cooldownsWithHolds(current, yield* activeHolds(atMs, allProviders))
-        : current;
+      const holds = yield* activeHolds(atMs, allProviders);
+      return {
+        cooldowns: input.unattended === true ? cooldownsWithHolds(current, holds) : current,
+        holds,
+      };
     });
-    let cooldowns = yield* routingCooldowns(nowMs);
+    let blocks = yield* routingBlocks(nowMs);
     let choice = selectRoutedInstance({
       model: input.modelSelection.model,
       driverKind: resolvedDriver,
@@ -1156,7 +1158,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
       providerInstances: settings.providerInstances,
       routingSettings: settings.modelRouting,
       nowMs,
-      cooldowns,
+      ...blocks,
       preferStickyInstanceId: input.preferStickyInstanceId,
       excludeInstanceIds: input.excludeInstanceIds,
     });
@@ -1233,7 +1235,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
         }
 
         const refreshedNowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        cooldowns = yield* routingCooldowns(refreshedNowMs);
+        blocks = yield* routingBlocks(refreshedNowMs);
         const refreshedProbes = yield* Ref.get(creditProbesRef);
         const hasAnyVerifiedCredit = readyCreditCandidates.some((candidate) => {
           const record = refreshedProbes.get(candidate.provider.instanceId);
@@ -1256,7 +1258,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           providerInstances: settings.providerInstances,
           routingSettings: settings.modelRouting,
           nowMs: refreshedNowMs,
-          cooldowns,
+          ...blocks,
           preferStickyInstanceId: input.preferStickyInstanceId,
           excludeInstanceIds: mergedExclusions,
         });
@@ -1692,7 +1694,6 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
             ? {
                 status: creditBlocked ? ("exhausted" as const) : ("remaining" as const),
                 remainingPercent: null,
-                allotmentResetAtMs: null,
                 weeklyResetAtMs: null,
               }
             : evaluateRoutingQuota(provider, null, nowMs);
@@ -1714,7 +1715,7 @@ const make = Effect.fn("ProviderRoutingService.make")(function* (
           ready,
           remainingPercent: quota.remainingPercent,
           weeklyResetsAt:
-            quota.allotmentResetAtMs !== null ? formatEpochIso(quota.allotmentResetAtMs) : null,
+            quota.weeklyResetAtMs !== null ? formatEpochIso(quota.weeklyResetAtMs) : null,
           cooldownUntil: activeCooldown ? formatEpochIso(activeCooldown.untilMs) : null,
           cooldownReason:
             activeCooldown?.reason ?? (creditBlocked ? ("credit_exhausted" as const) : null),

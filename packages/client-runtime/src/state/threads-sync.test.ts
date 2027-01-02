@@ -63,6 +63,8 @@ import { onThreadRequestsResolved, type ThreadRequestsResolved } from "./threadR
 import { MAX_AUTO_CONTINUE_HISTORY_PAGES } from "./threadHistoryMerge.ts";
 import * as ThreadHistoryController from "./threadHistoryController.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
+import { captainActivityStore } from "./captainActivity.ts";
+import { scopedThreadKey } from "../environment/scoped.ts";
 import { makeEnvironmentThreadState, saveLatestThreadPage } from "./environmentThreads.ts";
 import { THREAD_SNAPSHOT_IDLE_TTL_MS } from "./threadRetention.ts";
 import { resolveThreadSyncPhase } from "./threadState.ts";
@@ -164,6 +166,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   const lastRequestCompletionMarker = yield* Ref.make(false);
   const lastAcceptBoundedSnapshot = yield* Ref.make<true | undefined>(undefined);
   const lastAcceptCompactTurnItems = yield* Ref.make<true | undefined>(undefined);
+  const lastAcceptCaptainView = yield* Ref.make<true | undefined>(undefined);
   const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
   const savedThreads = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
   const backgroundSaves = yield* Ref.make<ReadonlyArray<OrchestrationV2ThreadDetailSnapshot>>([]);
@@ -187,6 +190,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
       readonly requestCompletionMarker?: true;
       readonly acceptBoundedSnapshot?: true;
       readonly acceptCompactTurnItems?: true;
+      readonly acceptCaptainView?: true;
     }) =>
       Stream.unwrap(
         Effect.all([
@@ -194,6 +198,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
           Ref.set(lastRequestCompletionMarker, input.requestCompletionMarker === true),
           Ref.set(lastAcceptBoundedSnapshot, input.acceptBoundedSnapshot),
           Ref.set(lastAcceptCompactTurnItems, input.acceptCompactTurnItems),
+          Ref.set(lastAcceptCaptainView, input.acceptCaptainView),
         ]).pipe(
           Effect.andThen(SubscriptionRef.updateAndGet(subscriptionCount, (count) => count + 1)),
           Effect.map(
@@ -369,6 +374,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     lastRequestCompletionMarker,
     lastAcceptBoundedSnapshot,
     lastAcceptCompactTurnItems,
+    lastAcceptCaptainView,
     supervisorState,
     supervisorSession,
     savedThreads,
@@ -2233,6 +2239,119 @@ describe("EnvironmentThreads", () => {
       expect(advanced.history.latestLocalTurnOrdinal).toBe(22);
       expect(advanced.history.historyCursor).toBe("wm-cursor");
     }),
+  );
+
+  it.effect(
+    "a captain loads its conversation, and every row while its activity is shown (#5227)",
+    () =>
+      Effect.gen(function* () {
+        const key = scopedThreadKey({ environmentId: TARGET.environmentId, threadId: THREAD_ID });
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => captainActivityStore.setShown(key, false)),
+        );
+        const captain: OrchestrationV2ThreadProjection = {
+          ...BASE_PROJECTION,
+          thread: {
+            ...BASE_PROJECTION.thread,
+            captain: { promotedAt: DateTime.formatIso(v2Now) },
+          },
+        };
+        const harness = yield* makeHarness({
+          initialConfig: Effect.succeed({
+            threadSnapshotPagination: true,
+            captainConversationHistory: true,
+          }),
+          // Saved by an older app: a page of hidden work, with the conversation behind it.
+          cached: captain,
+          cachedHistory: { historyCursor: "raw", hasMoreHistory: true },
+        });
+        const request = Effect.all({
+          resumedFrom: Ref.get(harness.lastSubscribeAfterSequence),
+          conversation: Ref.get(harness.lastAcceptCaptainView),
+        });
+        const open = (sequence: number, conversation: boolean) =>
+          Queue.offer(harness.inputs, {
+            ...snapshot(captain, sequence),
+            historyCursor: null,
+            hasMoreHistory: false,
+            latestLocalTurnOrdinal: 500,
+            ...(conversation ? { captainConversation: true as const } : {}),
+          }).pipe(
+            Effect.andThen(
+              awaitThreadState(
+                harness.observed,
+                (state) => state.status === "live" && state.sequence === sequence,
+              ),
+            ),
+          );
+
+        yield* awaitSubscriptionCount(harness, 1);
+        expect(yield* request).toEqual({ resumedFrom: undefined, conversation: true });
+        expect((yield* open(20, true)).history.captainConversation).toBe(true);
+
+        // No earlier page is left, yet hidden rows are: an update to one must not add it at the end.
+        yield* Queue.offerAll(harness.inputs, [
+          {
+            kind: "event",
+            sequence: 21,
+            event: {
+              id: EventId.make("event-hidden-row"),
+              type: "turn-item.updated",
+              threadId: THREAD_ID,
+              occurredAt: v2Now,
+              payload: { ...QUESTION_CARD, id: TurnItemId.make("hidden-row"), ordinal: 10 },
+            },
+          },
+          {
+            kind: "event",
+            sequence: 22,
+            event: {
+              id: EventId.make("event-captain-renamed"),
+              type: "thread.metadata-updated",
+              threadId: THREAD_ID,
+              occurredAt: v2Now,
+              payload: { ...captain.thread, title: "After the hidden row" },
+            },
+          },
+        ]);
+        const updated = yield* awaitThreadState(harness.observed, (state) => state.sequence === 22);
+        expect(
+          Option.getOrThrow(updated.data).visibleTurnItems.map((row) => row.sourceItemId),
+        ).not.toContain("hidden-row");
+
+        captainActivityStore.setShown(key, true);
+        yield* awaitSubscriptionCount(harness, 2);
+        expect(yield* request).toEqual({ resumedFrom: undefined, conversation: undefined });
+        expect((yield* open(30, false)).history.captainConversation).toBeUndefined();
+
+        // Every row is loaded here, so hiding the activity again needs no new page.
+        captainActivityStore.setShown(key, false);
+        yield* awaitSubscriptionCount(harness, 3);
+        expect(yield* request).toEqual({ resumedFrom: 30, conversation: true });
+
+        // Without the role its hidden work is ordinary history, which only a new snapshot has.
+        yield* open(40, true);
+        yield* Queue.offer(harness.inputs, titleUpdated("No captain", 41));
+        yield* awaitSubscriptionCount(harness, 4);
+        expect((yield* request).resumedFrom).toBeUndefined();
+
+        // Promoted anew while away: the work from before that is shown from now on.
+        yield* open(50, true);
+        const promotedAt = DateTime.formatIso(DateTime.add(v2Now, { hours: 1 }));
+        yield* Queue.offer(harness.inputs, {
+          kind: "event",
+          sequence: 51,
+          event: {
+            id: EventId.make("event-captain-again"),
+            type: "thread.metadata-updated",
+            threadId: THREAD_ID,
+            occurredAt: v2Now,
+            payload: { ...captain.thread, captain: { promotedAt } },
+          },
+        });
+        yield* awaitSubscriptionCount(harness, 5);
+        expect(yield* request).toEqual({ resumedFrom: undefined, conversation: true });
+      }),
   );
 
   it.effect("saves a finished thread's latest page only while nothing holds the thread", () =>

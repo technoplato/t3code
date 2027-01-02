@@ -1,4 +1,9 @@
 import {
+  CAPTAIN_UNREAD_DIVIDER_LABEL,
+  deriveCaptainMessageSeparators,
+  type CaptainMessageSeparatorKind,
+} from "@t3tools/client-runtime/state/captain";
+import {
   buildFileDragAssetResource,
   inferFileDragMimeType,
   sanitizeFileDragName,
@@ -307,6 +312,11 @@ import {
   useReviewCommentColors,
   type ReviewCommentColors,
 } from "../review/ReviewCommentCard";
+import {
+  MessageMomentsChips,
+  MessageMomentsContext,
+  useThreadMessageMoments,
+} from "../provenance/MessageMomentsChips";
 import { cn } from "../../lib/cn";
 import {
   deriveCenteredContentHorizontalPadding,
@@ -603,6 +613,8 @@ export interface ThreadFeedProps {
   /** Null while the thread's creation is queued: reading detail then caches a not-found as deleted. */
   readonly detailRef: ScopedThreadRef | null;
   readonly threadTitle: string;
+  readonly isCaptain?: boolean;
+  readonly unreadWatermarkMs?: number | null;
   readonly workspaceRoot?: string | null;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly pendingHandoff?: HandoffEndpoints | null;
@@ -2659,6 +2671,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
         onPressPreview={props.onPressPreview}
         onPlaybackStart={props.onPlaybackStart}
       />
+      {!message.streaming ? <MessageMomentsChips messageId={message.id} /> : null}
       {showAssistantMeta ? (
         <View className="mt-1 flex-row items-center gap-1">
           <CopyTextButton
@@ -2801,6 +2814,7 @@ function renderFeedEntry(
     readonly contentWidth: number;
     readonly threadTitle: string;
     readonly workflowOpening: WorkflowOpening | null;
+    readonly captainMessageSeparators: ReadonlyMap<string, CaptainMessageSeparatorKind>;
     readonly m: ReturnType<typeof useMessages>;
   },
 ) {
@@ -2944,8 +2958,23 @@ function renderFeedEntry(
 
   if (entry.type === "sent-message") {
     const readAloudId = `${props.environmentId}:${props.threadId}:${entry.itemId}`;
+    const captainSeparator = props.captainMessageSeparators.get(entry.id);
+    const unreadLabel = captainSeparator === "unread" ? m(CAPTAIN_UNREAD_DIVIDER_LABEL) : null;
     return (
       <View className="mb-1 px-1">
+        {captainSeparator === "unread" && unreadLabel !== null ? (
+          <View
+            accessible
+            accessibilityLabel={unreadLabel}
+            className="mb-3 mt-2 flex-row items-center gap-2.5"
+          >
+            <View className="h-px flex-1 bg-primary/35" />
+            <Text className="shrink font-t3-medium text-xs text-primary-text">{unreadLabel}</Text>
+            <View className="h-px flex-1 bg-primary/35" />
+          </View>
+        ) : captainSeparator === "consecutive" ? (
+          <View className="mb-3 mt-2 h-px bg-dot-separator" />
+        ) : null}
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
             markdown={entry.text}
@@ -2961,6 +2990,7 @@ function renderFeedEntry(
             readAloudReadable
           />
         </MarkdownImageAvailableWidthContext>
+        <MessageMomentsChips messageId={entry.itemId} />
         {entry.text.trim().length > 0 ? (
           <View className="mt-1 flex-row items-center gap-1">
             <CopyTextButton
@@ -2978,6 +3008,9 @@ function renderFeedEntry(
               iconSize={props.replyActionSize.icon}
               windowsDrivePaths={props.markdownLinkHandlers.windowsDrivePaths}
             />
+            <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+              {props.formatMessageTime(entry.createdAt)}
+            </Text>
           </View>
         ) : null}
       </View>
@@ -3560,6 +3593,7 @@ function renderFeedEntry(
           ) : null}
           {bubbleBodyVisible ? null : collapsedProblem}
           {modelSwitchNote}
+          <MessageMomentsChips messageId={message.id} align="end" />
           {bubbleBodyVisible ? (
             <View className="mt-1 flex-row items-center justify-end gap-1 pr-0.5">
               {foldRowId !== null && senderRef ? (
@@ -5654,13 +5688,27 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     [props.historyControls?.gaps, groupedFeed],
   );
   const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
+  const captainMessageSeparators = useMemo(
+    () =>
+      deriveCaptainMessageSeparators({
+        isCaptain: props.isCaptain === true,
+        rows: groupedFeed,
+        unreadWatermarkMs: props.unreadWatermarkMs,
+      }),
+    [props.isCaptain, groupedFeed, props.unreadWatermarkMs],
+  );
+  const captainSeparatorsKey =
+    captainMessageSeparators.size === 0 ? "" : JSON.stringify([...captainMessageSeparators]);
   const historyLoading = props.historyControls?.loading ?? false;
+  const momentsByMessageId = useThreadMessageMoments(props.environmentId, props.threadId);
   const listExtraData = {
     appearance: listAppearanceData,
+    momentsByMessageId,
     pendingFoldMessageId,
     setupAnchorId: presentedFeed[setupAnchorIndex]?.id,
     setupFoldRowId,
     gapRowsKey,
+    captainSeparatorsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
   };
   const onLoadGap = props.historyControls?.onLoadGap;
@@ -6564,76 +6612,79 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
               iconColor={iconSubtleColor}
             />
           ) : null}
-          {renderFeedEntry(info, {
-            m,
-            onWorkGroupResize: (key, height) => {
-              if (gapSeamsByRow.has(key) || info.index === setupAnchorIndex) return;
-              listRef.current?.setItemSize(key, { width: 0, height });
-            },
-            detailRef: props.detailRef,
-            formatMessageTime,
-            formatThoughtClock,
-            environmentId: props.environmentId,
-            dispatchingMessageId: props.dispatchingMessageId,
-            pendingFoldMessageId,
-            setupFoldRowId,
-            worktreeSetup: props.worktreeSetup,
-            setupDetailsOpen,
-            onOpenSetupDetails: openSetupDetails,
-            onEditPendingMessage: props.onEditPendingMessage,
-            onOpenAgents: props.onOpenAgents,
-            onUseArtifactTemplate: props.onUseArtifactTemplate,
-            canCiteInThread: props.canCiteInThread === true,
-            onCiteAssistantText: props.onCiteAssistantText,
-            threadId: props.threadId,
-            copiedRowId,
-            expandedWorkGroups,
-            expandedWorkRows,
-            expandThinkingByDefault,
-            expandToolCallsByDefault,
-            expandInlineAssetsByDefault: props.expandInlineAssetsByDefault ?? true,
-            globalExpandToolCallsByDefault: props.globalExpandToolCallsByDefault ?? false,
-            onSetThreadToolCallsExpanded: props.onSetThreadToolCallsExpanded,
-            onSetGlobalToolCallsExpanded: props.onSetGlobalToolCallsExpanded,
-            workLogScrollHeight,
-            workRowSizing,
-            workGroupScrollPositions,
-            expandedWorkRowHeights,
-            unsettledTurnId,
-            runlessWorkActive,
-            compactionLabelsByEntryId,
-            locale,
-            onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
-            onCopyWorkRow,
-            onToggleWorkGroup,
-            onToggleWorkRow,
-            onToggleToolRow,
-            onToggleUserMessage,
-            onToggleTurnFold,
-            onPressPreview,
-            onPlaybackStart: onInlinePlaybackStart,
-            markdownLinkHandlers,
-            renderMarkdownImage,
-            renderViewedImage,
-            renderAssistantMarkdown,
-            renderReasoning,
-            iconSubtleColor,
-            replyActionSize,
-            screenColor,
-            userBubbleColor,
-            markdownStyles,
-            reviewCommentColors,
-            reviewCommentBubbleWidth,
-            themeAppearance,
-            duoColumns,
-            userBubbleMaxWidth,
-            markdownContentWidth,
-            contentWidth,
-            threadTitle: props.threadTitle,
-            skills: props.skills,
-            workspaceRoot: props.workspaceRoot,
-            workflowOpening,
-          })}
+          <MessageMomentsContext.Provider value={momentsByMessageId}>
+            {renderFeedEntry(info, {
+              m,
+              onWorkGroupResize: (key, height) => {
+                if (gapSeamsByRow.has(key) || info.index === setupAnchorIndex) return;
+                listRef.current?.setItemSize(key, { width: 0, height });
+              },
+              detailRef: props.detailRef,
+              formatMessageTime,
+              formatThoughtClock,
+              environmentId: props.environmentId,
+              dispatchingMessageId: props.dispatchingMessageId,
+              pendingFoldMessageId,
+              setupFoldRowId,
+              worktreeSetup: props.worktreeSetup,
+              setupDetailsOpen,
+              onOpenSetupDetails: openSetupDetails,
+              onEditPendingMessage: props.onEditPendingMessage,
+              onOpenAgents: props.onOpenAgents,
+              onUseArtifactTemplate: props.onUseArtifactTemplate,
+              canCiteInThread: props.canCiteInThread === true,
+              onCiteAssistantText: props.onCiteAssistantText,
+              threadId: props.threadId,
+              copiedRowId,
+              expandedWorkGroups,
+              expandedWorkRows,
+              expandThinkingByDefault,
+              expandToolCallsByDefault,
+              expandInlineAssetsByDefault: props.expandInlineAssetsByDefault ?? true,
+              globalExpandToolCallsByDefault: props.globalExpandToolCallsByDefault ?? false,
+              onSetThreadToolCallsExpanded: props.onSetThreadToolCallsExpanded,
+              onSetGlobalToolCallsExpanded: props.onSetGlobalToolCallsExpanded,
+              workLogScrollHeight,
+              workRowSizing,
+              workGroupScrollPositions,
+              expandedWorkRowHeights,
+              unsettledTurnId,
+              runlessWorkActive,
+              compactionLabelsByEntryId,
+              locale,
+              onCancelPendingWorkRowCopy: cancelPendingWorkRowCopy,
+              onCopyWorkRow,
+              onToggleWorkGroup,
+              onToggleWorkRow,
+              onToggleToolRow,
+              onToggleUserMessage,
+              onToggleTurnFold,
+              onPressPreview,
+              onPlaybackStart: onInlinePlaybackStart,
+              markdownLinkHandlers,
+              renderMarkdownImage,
+              renderViewedImage,
+              renderAssistantMarkdown,
+              renderReasoning,
+              iconSubtleColor,
+              replyActionSize,
+              screenColor,
+              userBubbleColor,
+              markdownStyles,
+              reviewCommentColors,
+              reviewCommentBubbleWidth,
+              themeAppearance,
+              duoColumns,
+              userBubbleMaxWidth,
+              markdownContentWidth,
+              contentWidth,
+              threadTitle: props.threadTitle,
+              skills: props.skills,
+              workspaceRoot: props.workspaceRoot,
+              workflowOpening,
+              captainMessageSeparators,
+            })}
+          </MessageMomentsContext.Provider>
           {props.worktreeSetup && info.index === setupAnchorIndex ? (
             <WorktreeSetupCard
               key={props.threadId}

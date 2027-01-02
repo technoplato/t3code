@@ -5,6 +5,7 @@ type AudioSessionToken = {
   readonly onCancel?: () => void;
   readonly onRelease?: () => void;
   released: boolean;
+  needsDeactivationRetry?: boolean;
 };
 
 let owner: AudioSessionToken | null = null;
@@ -95,14 +96,27 @@ export function activateAudioSession(
 export function releaseAudioSession(token: AudioSessionToken): Promise<void> {
   token.released = true;
   return enqueue(async () => {
-    if (owner !== token) return;
+    const isRetry = owner === null && token.needsDeactivationRetry === true;
+    if (owner !== token && !isRetry) return;
+    token.needsDeactivationRetry = false;
+    let releaseError: unknown;
     try {
       if (token.kind === "recording") {
-        await setAudioModeAsync({ allowsRecording: false, allowsBackgroundRecording: false });
+        try {
+          await setAudioModeAsync({ allowsRecording: false, allowsBackgroundRecording: false });
+        } catch (error) {
+          releaseError = error;
+        }
+        if (owner === token || (isRetry && owner === null)) {
+          try {
+            await setIsAudioActiveAsync(false);
+          } catch (error) {
+            releaseError ??= error;
+          }
+        }
       }
     } finally {
       if (owner === token) {
-        if (token.kind === "recording") await setIsAudioActiveAsync(false);
         // Expo pause releases the native session without disabling its global playback gate.
         // Repeat it after any pending activation, even if playback never started.
         token.onRelease?.();
@@ -110,7 +124,13 @@ export function releaseAudioSession(token: AudioSessionToken): Promise<void> {
           AudioModule.setAudioSessionOwner?.(false);
           owner = null;
         }
+      } else if (isRetry && owner === null) {
+        AudioModule.setAudioSessionOwner?.(false);
       }
+    }
+    if (releaseError !== undefined) {
+      if (token.kind === "recording" && owner === null) token.needsDeactivationRetry = true;
+      throw releaseError;
     }
   });
 }

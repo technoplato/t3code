@@ -50,6 +50,8 @@ import * as ConnectionWakeups from "../connection/wakeups.ts";
 import { safeErrorLogAttributes } from "../errors/safeLog.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import * as Persistence from "../platform/persistence.ts";
+import { scopedThreadKey } from "../environment/scoped.ts";
+import { captainActivityStore } from "./captainActivity.ts";
 import { runCachePersistence } from "./cachePersistence.ts";
 import * as ManagedRelay from "../relay/managedRelay.ts";
 import {
@@ -167,6 +169,7 @@ function historyMetaFromSnapshot(snapshot: OrchestrationV2ThreadDetailSnapshot):
     expanded: false,
     latestLocalTurnOrdinal: snapshot.latestLocalTurnOrdinal ?? null,
     ...(gap === undefined ? {} : { gaps: [gap] }),
+    ...(snapshot.captainConversation === true ? { captainConversation: true as const } : {}),
   };
 }
 
@@ -184,7 +187,8 @@ function snapshotToPersist(
     acceptsBoundedSnapshots ||
     history.hasMoreHistory ||
     history.historyCursor !== null ||
-    history.gaps !== undefined
+    history.gaps !== undefined ||
+    history.captainConversation === true
   ) {
     return {
       ...cursor,
@@ -194,6 +198,7 @@ function snapshotToPersist(
       latestLocalTurnOrdinal: history.latestLocalTurnOrdinal,
       // Only the snapshot's own gap reaches here: loading a page expands the history.
       ...(history.gaps?.[0] === undefined ? {} : { historyGapCursor: history.gaps[0].cursor }),
+      ...(history.captainConversation === true ? { captainConversation: true as const } : {}),
     };
   }
   return { ...cursor, projection };
@@ -257,7 +262,7 @@ function matchesThreadSnapshot(
   sequence: number,
   history: Pick<
     ThreadHistoryMeta,
-    "historyCursor" | "hasMoreHistory" | "latestLocalTurnOrdinal" | "gaps"
+    "historyCursor" | "hasMoreHistory" | "latestLocalTurnOrdinal" | "gaps" | "captainConversation"
   >,
 ): boolean {
   if (current.sequence !== sequence || Option.getOrNull(current.state.data) !== projection)
@@ -267,6 +272,7 @@ function matchesThreadSnapshot(
     currentHistory.historyCursor === history.historyCursor &&
     currentHistory.hasMoreHistory === history.hasMoreHistory &&
     currentHistory.gaps?.[0]?.cursor === history.gaps?.[0]?.cursor &&
+    currentHistory.captainConversation === history.captainConversation &&
     (!(history.hasMoreHistory || history.historyCursor !== null) ||
       currentHistory.latestLocalTurnOrdinal === history.latestLocalTurnOrdinal)
   );
@@ -459,6 +465,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   if (resumeCache?.owner === owner) resumeCache.snapshot = committed;
   const awaitingCompletion = yield* Ref.make(false);
   const applyLock = yield* Semaphore.make(1);
+  const scopedKey = scopedThreadKey({ environmentId, threadId });
+  const showsCaptainActivity = () => captainActivityStore.isShown(scopedKey);
   // Save only completed data/cursor updates. A canceled scope must not cache
   // a cursor whose event has not reached the data yet.
   const announceRequests = makeThreadRequestsResolvedAnnouncer(environmentId, threadId);
@@ -752,6 +760,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
 
     const waiting = yield* Ref.get(awaitingCompletion);
     const liveAfterBatch = !waiting || completeCatchUp;
+    const promotedAtBefore = Option.getOrUndefined((yield* SubscriptionRef.get(state)).data)?.thread
+      .captain?.promotedAt;
     // Apply against the latest projection/history in one update so a concurrent
     // loadEarlier merge (or history-meta patch) cannot be clobbered by a stale
     // get-then-set rebuild.
@@ -778,7 +788,8 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
     const partialFor = (current: EnvironmentThreadState) =>
       current.history.hasMoreHistory ||
       current.history.historyCursor !== null ||
-      (current.history.gaps?.length ?? 0) > 0
+      (current.history.gaps?.length ?? 0) > 0 ||
+      current.history.captainConversation === true
         ? {
             partialTimeline: true as const,
             latestLocalTurnOrdinal: current.history.latestLocalTurnOrdinal,
@@ -1105,6 +1116,18 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
       httpMisses = 0;
       yield* setDeleted();
       return false;
+    }
+    // Rows its conversation hid until now are ordinary ones, and only a fresh snapshot has them. The
+    // copy saved before this event stays, so an open that ends here replays it and asks again.
+    if (
+      result._tag === "applied" &&
+      result.history.captainConversation === true &&
+      promotedAtBefore !== undefined &&
+      result.projection.thread.captain?.promotedAt !== promotedAtBefore
+    ) {
+      yield* Ref.set(forceSnapshot, true);
+      yield* Queue.offer(resubscribes, undefined);
+      return true;
     }
     if (result._tag === "applied" && shouldPersistThread(result.projection, result.history)) {
       const snapshotSequence = yield* SubscriptionRef.get(lastSequence);
@@ -1437,6 +1460,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           const reloadResult = yield* snapshotLoader.load(preparedOption.value, threadId, {
             deferTurns: false,
             ...(historyGap ? { historyGap } : {}),
+            ...(showsCaptainActivity() ? { captainConversation: false } : {}),
           });
           if (reloadResult._tag === "present") {
             const applied = yield* applyLock.withPermits(1)(
@@ -1747,6 +1771,14 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   });
   // A stream defect parks the subscription until something resubscribes it.
   const resubscribes = yield* Queue.unbounded<void>();
+  yield* Effect.acquireRelease(
+    Effect.sync(() =>
+      captainActivityStore.subscribe((key) => {
+        if (key === scopedKey) Queue.offerUnsafe(resubscribes, undefined);
+      }),
+    ),
+    (unsubscribe) => Effect.sync(unsubscribe),
+  );
   // A resumed replay that dies (an event this client cannot decode) dies the same
   // way from the same cursor, so later attempts reload the full snapshot until one applies.
   const resuming = yield* Ref.make(false);
@@ -1835,10 +1867,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
             yield* snapshotLoader.load(
               prepared,
               threadId,
-              allowDeferredTurns && !historyGap
+              allowDeferredTurns && !historyGap && !showsCaptainActivity()
                 ? undefined
                 : {
                     ...(historyGap ? { historyGap } : {}),
+                    ...(showsCaptainActivity() ? { captainConversation: false } : {}),
                     ...(allowDeferredTurns ? {} : { deferTurns: false }),
                   },
             );
@@ -1887,7 +1920,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
           Effect.gen(function* () {
             const latest = yield* SubscriptionRef.get(state);
             const sequence = yield* SubscriptionRef.get(lastSequence);
-            const canResume = Option.isSome(latest.data) && !(yield* Ref.get(forceSnapshot));
+            const activityShown = showsCaptainActivity();
+            const isCaptain = Option.exists(latest.data, ({ thread }) => thread.captain != null);
+            // Replay cannot add rows the loaded view leaves out. This also replaces a copy saved
+            // before captains had their own pages, which can hold nothing to show.
+            const needsOtherRows =
+              latest.history.captainConversation === true
+                ? activityShown || !isCaptain
+                : isCaptain &&
+                  !activityShown &&
+                  latest.history.hasMoreHistory &&
+                  Option.exists(config, (value) => value.captainConversationHistory === true);
+            const canResume =
+              Option.isSome(latest.data) && !needsOtherRows && !(yield* Ref.get(forceSnapshot));
             yield* Ref.set(resuming, canResume);
             const acceptBoundedSnapshot = yield* Ref.get(acceptsBoundedSocketSnapshots);
             const acceptTextDeltas = (yield* Ref.get(deltaResyncs)) < MAX_TEXT_DELTA_RESYNCS;
@@ -1907,6 +1952,7 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
                     acceptCompactIds: true as const,
                     acceptPrunedOffWindowMessages: true as const,
                     ...(historyGap ? { acceptHistoryGap: true as const } : {}),
+                    ...(activityShown ? {} : { acceptCaptainView: true as const }),
                   }
                 : {}),
               acceptDedupedBodies: true as const,

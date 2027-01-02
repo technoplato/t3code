@@ -637,7 +637,13 @@ export const layer = Layer.effectDiscard(
       Effect.sync(() =>
         observeClientView({
           nowMs: () => clock.currentTimeMillisUnsafe(),
-          onChange: requestReport,
+          onChange: (change) => {
+            if (change.immediate) {
+              requestImmediateReport();
+            } else {
+              requestReport();
+            }
+          },
         }),
       ),
       (stop) => Effect.sync(stop),

@@ -451,7 +451,7 @@ import {
 } from "./chat/threadImageGallery";
 import { CaptainThreadsPanel } from "./chat/CaptainThreadsPanel";
 import { ThreadDetailsCard } from "./chat/ThreadDetailsCard";
-import { useCaptainActivityStore } from "../captainActivityStore";
+import { useCaptainActivityShown } from "../captainActivityStore";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import {
   canRemoveFromCaptain,
@@ -460,6 +460,7 @@ import {
   composerQuestions,
   type CaptainCounts,
 } from "@t3tools/client-runtime/state/captain";
+import { captainActivityStore } from "@t3tools/client-runtime/state/captain-activity";
 import { useMoveToCaptain } from "../hooks/useMoveToCaptain";
 import { useSetThreadCaptain } from "../hooks/useSetThreadCaptain";
 import { NoActiveThreadState } from "./NoActiveThreadState";
@@ -1262,7 +1263,7 @@ export default function ChatView(props: ChatViewProps) {
   const runlessWorkStartedAt = serverRunState?.runlessWorkStartedAt ?? null;
   const providerSubagentStatus = serverRunState?.providerSubagentStatus ?? null;
   const activeCaptain = serverThread?.captain ?? null;
-  const captainActivityShown = useCaptainActivityStore((state) => state.shown.has(routeThreadKey));
+  const captainActivityShown = useCaptainActivityShown(routeThreadKey);
   // Null for an ordinary thread, and for a captain whose hidden work the user asked to see.
   const captainView = captainActivityShown ? null : activeCaptain;
   const runningCaptain = useAtomValue(
@@ -3379,7 +3380,7 @@ export default function ChatView(props: ChatViewProps) {
   })();
   const openOriginStable = useStableCallback(() => originLink?.open?.());
   const showCaptainActivityStable = useStableCallback(() =>
-    useCaptainActivityStore.getState().setShown(routeThreadKey, true),
+    captainActivityStore.setShown(routeThreadKey, true),
   );
   const askAboutThreadStable = useStableCallback((threadRef: ScopedThreadRef, title: string) => {
     if (activeThreadRef === null) return;
@@ -4258,6 +4259,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn: anchorNewTurnWithScrollSync,
+    onUserSentMessage: () => traversalNavigationRef.current?.recordUserSentMessage(),
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,

@@ -5,6 +5,7 @@ import {
   composerQuestions,
   captainStatus,
   captainStatusText,
+  deriveCaptainMessageSeparators,
   selectCaptainConversation,
 } from "@t3tools/client-runtime/state/captain";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -88,6 +89,7 @@ import { THREAD_SCROLL_SYNC_DEBOUNCE_MS } from "@t3tools/client-runtime/state/th
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { isExcludedFromThreadHistoryShell } from "@t3tools/client-runtime/state/thread-navigation-history";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import { CLIENT_VIEW_MAX_ITEMS, type ClientViewItem } from "@t3tools/contracts/background";
 import { MessageId, type RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGuestMessage } from "@t3tools/contracts/guestShare";
@@ -123,8 +125,15 @@ import {
   View,
 } from "nitro-ui-renderer";
 
+import {
+  recordNitroClientViewGesture,
+  touchNitroClientView,
+  viewNitroThread,
+} from "../../connection/backgroundActivity.ts";
 import { type MessageResolver, m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
 import { useAppForeground, useIsFocused } from "../../lib/screenState.ts";
+import { bindFocusedThreadView } from "../../navigation/focusedThreadView.ts";
+import { activeTabRoutesAtom } from "../../navigation/rootNavigation.ts";
 import { reviewPrompt } from "../appStore/reviewPrompt.ts";
 import {
   SplitInspector,
@@ -196,6 +205,7 @@ import { BrowserPreviewScreen, useOpenBrowserPreview } from "../browser/BrowserP
 import { LocalPreviewScreen } from "../browser/LocalPreviewScreen.tsx";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat.tsx";
 import { DevicePreviewScreen } from "../devices/DevicePreviewScreen.tsx";
+import { MessageMomentsProvider } from "../provenance/MessageMomentsChips.tsx";
 import { ThreadFilesInspectorPane } from "../files/FilesScreen.tsx";
 import { useThreadWorkspace } from "../files/threadWorkspace.ts";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands.ts";
@@ -387,6 +397,7 @@ const sameEntryRow = (
   left.data.entry === right.data.entry &&
   left.data.showAssistantMeta === right.data.showAssistantMeta &&
   left.data.continuesSteer === right.data.continuesSteer &&
+  left.data.captainSeparator === right.data.captainSeparator &&
   left.data.compactionActive === right.data.compactionActive &&
   left.data.foldLoadFailed === right.data.foldLoadFailed &&
   left.data.worktreeSetupFold?.snapshot === right.data.worktreeSetupFold?.snapshot &&
@@ -634,6 +645,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
   // This screen shows one thread of one environment for its lifetime, so the run names the target.
   const confirmedStopRunIds = useRef(new Set<RunId>());
   const stop = async () => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
     const runId = runControls.interruptibleRunId;
     if (runId === null) return;
     if (!confirmedStopRunIds.current.has(runId)) {
@@ -654,6 +666,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
   };
   const missingWorkspace = useMissingWorkspace(shell);
   const resume = async () => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
     if (missingWorkspace !== null) return;
     const result = await resumeThreadRun(
       threadRef,
@@ -724,6 +737,43 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
     visitedThreadRef.current = true;
     void visitThread(threadRef);
   }, [shellReadyForVisit, threadRef]);
+
+  useEffect(() => {
+    if (inspectorPreview !== undefined) return;
+    return bindFocusedThreadView({
+      threadRef,
+      readContent: () => {
+        const rows = timelineBridgeRef.current?.readRows() ?? [];
+        const current = scrollStateRef.current;
+        const start = Math.trunc(current.visibleStartIndex);
+        const end = Math.trunc(current.visibleEndIndex);
+        if (start < 0 || end < start) return { items: [] };
+        const seen = new Set<string>();
+        const items: Array<ClientViewItem> = [];
+        for (let idx = start; idx <= end; idx += 1) {
+          const id = rows[idx]?.itemId;
+          if (!id || seen.has(id)) continue;
+          seen.add(id);
+          items.push({ id, from: 0, to: 1 });
+          if (items.length === CLIENT_VIEW_MAX_ITEMS) break;
+        }
+        return { items };
+      },
+      readActiveTabRoutes: () => appAtomRegistry.get(activeTabRoutesAtom),
+      subscribeActiveTabRoutes: (listener) =>
+        appAtomRegistry.subscribe(activeTabRoutesAtom, () => listener()),
+      isNavigationFocused: () => navigation.isFocused(),
+      subscribeNavigationFocusBlur: (listener) => {
+        const offFocus = navigation.addListener("focus", listener);
+        const offBlur = navigation.addListener("blur", listener);
+        return () => {
+          offFocus();
+          offBlur();
+        };
+      },
+      viewThread: viewNitroThread,
+    });
+  }, [inspectorPreview, navigation, threadRef]);
 
   const hiddenThreadKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const isHiddenThread =
@@ -957,6 +1007,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
 
   const handleScrollStateChange = useCallback(
     (next: KeyboardInsetScrollState) => {
+      const previous = scrollStateRef.current;
       scrollStateRef.current = next;
       setScrollState(next);
       if (next.userScrolled) {
@@ -981,12 +1032,24 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           }),
         );
         scheduleNitroScrollSave();
+        // HybridKeyboardInsetView latches `userScrolled = true` across passive streaming updates,
+        // so only bump gesture recency on the fresh false -> true scroll-away transition.
+        if (inspectorPreview === undefined && focused) {
+          if (!previous.userScrolled) {
+            recordNitroClientViewGesture();
+          } else {
+            touchNitroClientView();
+          }
+        }
+      } else if (inspectorPreview === undefined && focused) {
+        touchNitroClientView();
       }
     },
-    [scheduleNitroScrollSave],
+    [focused, inspectorPreview, scheduleNitroScrollSave],
   );
 
   const handleScrollToEnd = useCallback(() => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
     const currentAnchor = readCurrentNitroAnchor();
     setTraversalState((current) =>
       transitionThreadTraversalState(current, {
@@ -1008,6 +1071,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
   }, [environmentId, inspectorPreview, readCurrentNitroAnchor, threadId]);
 
   const handleJumpToLastRead = useCallback(() => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
     const target = traversalControls.rawLastReadTarget;
     if (target === null) return;
     const currentAnchor = readCurrentNitroAnchor();
@@ -1035,6 +1099,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
     timelineBridgeRef.current?.jumpToItem(target.itemId, useExactSavedOffset ? target.from : 0);
     scheduleNitroScrollSave();
   }, [
+    inspectorPreview,
     readCurrentNitroAnchor,
     scheduleNitroScrollSave,
     traversalControls.rawLastReadTarget,
@@ -1042,6 +1107,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
   ]);
 
   const handleReturnToOrigin = useCallback(() => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
     const origin = traversalControls.originAnchor;
     if (origin === null) return;
     const currentAnchor = readCurrentNitroAnchor();
@@ -1059,17 +1125,24 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
     }
     timelineBridgeRef.current?.jumpToItem(origin.itemId, origin.from);
     scheduleNitroScrollSave();
-  }, [readCurrentNitroAnchor, scheduleNitroScrollSave, traversalControls.originAnchor]);
+  }, [
+    inspectorPreview,
+    readCurrentNitroAnchor,
+    scheduleNitroScrollSave,
+    traversalControls.originAnchor,
+  ]);
 
   const handleStepPrevious = useCallback(() => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
     timelineBridgeRef.current?.step("previous");
     scheduleNitroScrollSave();
-  }, [scheduleNitroScrollSave]);
+  }, [inspectorPreview, scheduleNitroScrollSave]);
 
   const handleStepNext = useCallback(() => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
     timelineBridgeRef.current?.step("next");
     scheduleNitroScrollSave();
-  }, [scheduleNitroScrollSave]);
+  }, [inspectorPreview, scheduleNitroScrollSave]);
 
   const traversalKeyboardCommands = useMemo(() => {
     if (inspectorPreview !== undefined) return [] as const;
@@ -1337,7 +1410,10 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
             title: m(msg("Side chats")),
             icon: "bubble.left.and.bubble.right",
             selected: accessory === "side-chats",
-            onPress: () => setAccessory(accessory === "side-chats" ? null : "side-chats"),
+            onPress: () => {
+              if (inspectorPreview === undefined) recordNitroClientViewGesture();
+              setAccessory(accessory === "side-chats" ? null : "side-chats");
+            },
           },
         ]
       : []),
@@ -1348,7 +1424,10 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
             title: m(msg("Background work")),
             icon: "terminal",
             selected: accessory === "background",
-            onPress: () => setAccessory(accessory === "background" ? null : "background"),
+            onPress: () => {
+              if (inspectorPreview === undefined) recordNitroClientViewGesture();
+              setAccessory(accessory === "background" ? null : "background");
+            },
           },
         ]
       : []),
@@ -1814,15 +1893,24 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
   const header = { title, subtitle };
 
   const sideChatsShown = accessory === "side-chats" ? sideChats : pendingSideChats;
-  const openThreadReview = useCallback(
-    () =>
-      canUseInspectorColumn
-        ? openInspectorMode("review")
-        : navigation.push("ThreadReview", { environmentId, threadId }),
-    [canUseInspectorColumn, environmentId, navigation, openInspectorMode, threadId],
-  );
+  const openThreadReview = useCallback(() => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
+    if (canUseInspectorColumn) {
+      openInspectorMode("review");
+      return;
+    }
+    navigation.push("ThreadReview", { environmentId, threadId });
+  }, [
+    canUseInspectorColumn,
+    environmentId,
+    inspectorPreview,
+    navigation,
+    openInspectorMode,
+    threadId,
+  ]);
   const openThread = useCallback(
     (target: ScopedThreadRef, targetTitle: string) => {
+      recordNitroClientViewGesture();
       const state = navigation.getState();
       if (
         inspectorPreview === undefined &&
@@ -1835,10 +1923,10 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
     },
     [inspectorPreview, navigation],
   );
-  const toggleAgentsInspector = useCallback(
-    () => toggleInspectorMode("agents"),
-    [toggleInspectorMode],
-  );
+  const toggleAgentsInspector = useCallback(() => {
+    if (inspectorPreview === undefined) recordNitroClientViewGesture();
+    toggleInspectorMode("agents");
+  }, [inspectorPreview, toggleInspectorMode]);
   const runHandlersRef = useRef({ stop, resume });
   useLayoutEffect(() => {
     runHandlersRef.current = { stop, resume };
@@ -2070,6 +2158,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
                 actions: {
                   items: headerActions,
                   onSelect: (id) => {
+                    if (inspectorPreview === undefined) recordNitroClientViewGesture();
                     if (id === "history") {
                       navigation.push("ThreadHistory", { environmentId, threadId });
                     } else if (id === "back-to-agents") {
@@ -2110,6 +2199,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           workingThreads={counts.working}
           threadsNeedingYou={counts.needsYou}
           captainAsks={counts.asks}
+          unreadWatermarkMs={traversalState.unreadWatermarkMs}
           hasSubagents={hasSubagents}
           cwd={cwd}
           canQuoteBase={hasComposer && canOperate}
@@ -2208,6 +2298,7 @@ interface ThreadTimelinePaneProps {
   /** Threads this captain runs that wait for the user. */
   readonly threadsNeedingYou: number;
   readonly captainAsks: boolean;
+  readonly unreadWatermarkMs: number | null;
   readonly hasSubagents: boolean;
   readonly cwd: string | null;
   readonly canQuoteBase: boolean;
@@ -2239,6 +2330,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     workingThreads,
     threadsNeedingYou,
     captainAsks,
+    unreadWatermarkMs,
     hasSubagents,
     cwd,
     canQuoteBase,
@@ -2500,6 +2592,11 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     const unsettledRunId = threadFeedRunIsUnsettled(latestRun) ? latestRun.runId : null;
     const failedRunIds = failedFeedRunIds(feed, latestRun, feedCache);
     const terminalAnswers = terminalAnswerIds(feed);
+    const captainMessageSeparators = deriveCaptainMessageSeparators({
+      isCaptain: captain !== null,
+      rows: presented,
+      unreadWatermarkMs,
+    });
     const showSetupFoldChip =
       worktreeSetupProps !== null &&
       worktreeSetupHandedOff(worktreeSetupProps) &&
@@ -2536,6 +2633,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         unsettledRunId !== null &&
         entry.runId === unsettledRunId &&
         entry.activities[0]?.projectedItem.item.status === "running";
+      const captainSeparator = captainMessageSeparators.get(entry.id);
       return {
         type: entryCellType(entry),
         key: entry.id,
@@ -2544,6 +2642,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
           expandedRowIds: expandedIdsForEntry(entry, expandedRows),
           showAssistantMeta,
           ...(continuesSteer ? { continuesSteer } : {}),
+          ...(captainSeparator !== undefined ? { captainSeparator } : {}),
           compactionActive,
           foldLoadFailed: isRunFoldLoadFailed(entry, failedAnchorsByRun),
           dimmed: syncingMessages,
@@ -2882,6 +2981,7 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     workingThreads,
     threadsNeedingYou,
     captainAsks,
+    unreadWatermarkMs,
     embedWidth,
     environmentId,
     expandedGroups,
@@ -3053,8 +3153,12 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
       windowsDrivePaths,
       canQuote,
       canQuoteBase,
-      onQuote: (citation) => insertComposerCitation(threadRef, citation),
+      onQuote: (citation) => {
+        recordNitroClientViewGesture();
+        insertComposerCitation(threadRef, citation);
+      },
       copyWorkRow: (request, onCopied) => {
+        recordNitroClientViewGesture();
         let coordinator = workRowCopyRef.current;
         if (coordinator === null) {
           coordinator = createWorkRowCopyCoordinator({ onCopyStart: notifyClipboardWriteStart });
@@ -3079,18 +3183,27 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
         });
       },
       toggleRow: (rowId, groupId) => {
+        recordNitroClientViewGesture();
         setExpandedRows((current) => toggled(current, rowId));
         // A lone call stands in for its group: they open and close together.
         if (groupId !== undefined) setExpandedGroups((current) => toggled(current, groupId));
       },
-      toggleGroup: (groupId) => setExpandedGroups((current) => toggled(current, groupId)),
+      toggleGroup: (groupId) => {
+        recordNitroClientViewGesture();
+        setExpandedGroups((current) => toggled(current, groupId));
+      },
       openAgents,
-      toggleFold: (runId, deferredWorkItemIds) => foldExpansion.toggle(runId, deferredWorkItemIds),
-      loadEarlier: () =>
+      toggleFold: (runId, deferredWorkItemIds) => {
+        recordNitroClientViewGesture();
+        foldExpansion.toggle(runId, deferredWorkItemIds);
+      },
+      loadEarlier: () => {
+        recordNitroClientViewGesture();
         void runAtomCommand(appAtomRegistry, threadEnvironment.loadEarlierHistory, {
           environmentId,
           input: { threadId },
-        }),
+        });
+      },
     }),
     [
       canQuote,
@@ -3141,27 +3254,31 @@ const ThreadTimelinePane = memo(function ThreadTimelinePane(props: ThreadTimelin
     !hasMoreHistory;
 
   return (
-    <TimelineContext.Provider value={actions}>
-      {timeline}
-      {loadError !== null && pendingEntry === null ? (
-        <ThreadPlaceholder
-          title={m(msg("Could not load conversation"))}
-          detail={loadError}
-          left={contentSidesLeft}
-          right={contentSidesRight}
-        />
-      ) : null}
-      {showEmptyPlaceholder ? (
-        <ThreadPlaceholder
-          title={m(msg("No conversation yet"))}
-          detail={m(
-            msg("Ask the agent to inspect the repo, run a command, or continue the active thread."),
-          )}
-          left={contentSidesLeft}
-          right={contentSidesRight}
-        />
-      ) : null}
-    </TimelineContext.Provider>
+    <MessageMomentsProvider threadRef={threadRef}>
+      <TimelineContext.Provider value={actions}>
+        {timeline}
+        {loadError !== null && pendingEntry === null ? (
+          <ThreadPlaceholder
+            title={m(msg("Could not load conversation"))}
+            detail={loadError}
+            left={contentSidesLeft}
+            right={contentSidesRight}
+          />
+        ) : null}
+        {showEmptyPlaceholder ? (
+          <ThreadPlaceholder
+            title={m(msg("No conversation yet"))}
+            detail={m(
+              msg(
+                "Ask the agent to inspect the repo, run a command, or continue the active thread.",
+              ),
+            )}
+            left={contentSidesLeft}
+            right={contentSidesRight}
+          />
+        ) : null}
+      </TimelineContext.Provider>
+    </MessageMomentsProvider>
   );
 });
 

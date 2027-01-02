@@ -23,6 +23,7 @@ import {
   resolvePendingThreadPromptLink,
   takeThreadPromptLink,
 } from "../features/prompt-links/threadPromptLink.ts";
+import { recordNitroClientViewGesture } from "../connection/backgroundActivity.ts";
 import { t3Platform } from "../platform/native.ts";
 import { selectForgeList } from "../features/forge/forgeList.tsx";
 import type { TabRoutes } from "../routes.ts";
@@ -32,6 +33,7 @@ import { appAtomRegistry } from "../state/registry.ts";
 import { environmentProjects, environmentThreadShells } from "../state/threads.ts";
 import { setComposeTabHidden } from "../ui/uikit.ts";
 import { type AppLink, parseAppLink } from "./appLinks.ts";
+import { type NavigationRouteSnapshot, sameNavigationRouteSnapshots } from "./focusedThreadView.ts";
 import { notificationLinkFromBody, threadDeepLinkOnScreen } from "./notificationLinks.ts";
 import { isPresentedRoute } from "./routePresentations.ts";
 import {
@@ -59,6 +61,10 @@ export const activeNavigationRouteAtom = Atom.make<ActiveNavigationRoute>({
   name: null,
   threadRef: null,
 }).pipe(Atom.keepAlive, Atom.withLabel("nitro:active-navigation-route"));
+
+export const activeTabRoutesAtom = Atom.make<ReadonlyArray<NavigationRouteSnapshot> | null>(
+  null,
+).pipe(Atom.keepAlive, Atom.withLabel("nitro:active-tab-routes"));
 
 const selectedSplitDetailsAtom = Atom.make<
   Readonly<Partial<Record<keyof TabRoutes, SelectedSplitDetail>>>
@@ -565,6 +571,7 @@ export function openAppLink(link: AppLink): void {
       // An unmounted tab gets its stack on a later state change, which resolves the prompt then.
       const tab = hasTab("Chats") ? "Chats" : "SettingsTab";
       const tabMounted = stackOf(tab) !== undefined;
+      recordNitroClientViewGesture();
       showDetailInTab(
         tab,
         { name: "Thread", params: thread },
@@ -736,7 +743,27 @@ export function recordRootNavigationState(): void {
     if (changed) appAtomRegistry.set(selectedSplitDetailsAtom, nextMap);
   }
 
-  const activeRoutes = tabs?.routes[tabs.index ?? 0]?.state?.routes ?? [];
+  const selectedTab = tabs?.routes[tabs.index ?? 0];
+  const activeRoutes = selectedTab?.state?.routes ?? [];
+  if (tabs !== undefined) {
+    const nextTabRoutes: ReadonlyArray<NavigationRouteSnapshot> =
+      selectedTab?.state?.routes !== undefined
+        ? selectedTab.state.routes.map((entry) => ({
+            name: entry.name,
+            ...(entry.params === undefined ? {} : { params: entry.params }),
+          }))
+        : selectedTab !== undefined
+          ? [
+              {
+                name: selectedTab.name,
+                ...(selectedTab.params === undefined ? {} : { params: selectedTab.params }),
+              },
+            ]
+          : [];
+    if (!sameNavigationRouteSnapshots(appAtomRegistry.get(activeTabRoutesAtom), nextTabRoutes)) {
+      appAtomRegistry.set(activeTabRoutesAtom, nextTabRoutes);
+    }
+  }
   t3Platform().setForegroundSuppressedDeepLink(threadDeepLinkOnScreen(activeRoutes));
 
   resolvePendingNewTaskPromptLink(promptLinkNav);

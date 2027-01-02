@@ -1,3 +1,4 @@
+import { CAPTAIN_UNREAD_DIVIDER_LABEL } from "@t3tools/client-runtime/state/captain";
 import { htmlRenderCitation } from "@t3tools/client-runtime/html-render-citation";
 import { ReadAloudButton, toastReadAloudError } from "./ReadAloudButton";
 import {
@@ -40,6 +41,7 @@ import { readEnvironmentThreadsWithFamily, readThreadTurnItems } from "../../sta
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { TimelineInlineAssetPreviews } from "./TimelineInlineAssetPreviews";
+import { MessageMomentsChips } from "../provenance/MessageMomentsChips";
 import {
   MESSAGE_HEADING_LEVEL,
   MessageAuthorHeading,
@@ -130,6 +132,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           markdown={messageText}
           isStreaming={Boolean(row.message.streaming)}
         />
+        {!row.message.streaming ? (
+          <MessageMomentsChips messageId={row.message.id} className="mt-1.5" />
+        ) : null}
         {!row.showAssistantMeta &&
         !row.assistantMetaBelow &&
         row.projectedItem?.item.status === "interrupted" ? (
@@ -179,11 +184,32 @@ export function SentMessageTimelineRow({
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
+  const m = useMessages();
   const isReply = use(CaptainTimelineContext);
+  const separator = ctx.captainMessageSeparators?.get(row.id);
+  const unreadLabel = separator === "unread" ? m(CAPTAIN_UNREAD_DIVIDER_LABEL) : null;
   const readAloudId = `${ctx.routeThreadKey}:${row.id}`;
 
   return (
     <div className={cn("min-w-0 px-1 py-0.5", isReply && "group/assistant pb-2.5")}>
+      {separator === "unread" && unreadLabel !== null ? (
+        <div
+          role="separator"
+          aria-label={unreadLabel}
+          data-captain-message-divider="unread"
+          className="mb-4 mt-0.5 flex select-none items-center gap-2.5"
+        >
+          <div className="h-px flex-1 bg-primary/35" />
+          <span className="shrink-0 font-medium text-xs text-primary">{unreadLabel}</span>
+          <div className="h-px flex-1 bg-primary/35" />
+        </div>
+      ) : separator === "consecutive" ? (
+        <div
+          aria-hidden="true"
+          data-captain-message-divider="consecutive"
+          className="mb-4 mt-0.5 h-px bg-muted-foreground/30"
+        />
+      ) : null}
       <MessageAuthorHeading>T3 Code</MessageAuthorHeading>
       <div
         ref={readAloudHighlightRoot(readAloudId)}
@@ -219,6 +245,7 @@ export function SentMessageTimelineRow({
         </AssistantCitationSource>
       </div>
       <TimelineInlineAssetPreviews markdown={row.text} />
+      <MessageMomentsChips messageId={row.id} className="mt-1.5" />
       {isReply ? (
         <AssistantMessageMeta
           className="mt-1.5"
@@ -233,6 +260,7 @@ export function SentMessageTimelineRow({
           }}
           showCopyButton
           copyStreaming={false}
+          alwaysVisible
         />
       ) : null}
     </div>

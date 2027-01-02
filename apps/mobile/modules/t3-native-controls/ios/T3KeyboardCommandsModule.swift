@@ -80,9 +80,11 @@ public final class T3KeyboardCommandsView: ExpoView {
         || id == "paletteDismiss"
         || id == "toggleFullscreenComposer"
         || id == "exitFullscreenComposer"
+        || id == "toggleTandemListen"
         || id == "jumpToLastRead"
         || id == "returnToOrigin"
         || id == "scrollToEnd"
+        || id == "toggleCaptainThreads"
         || id.hasPrefix("captain.open."),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {
@@ -121,6 +123,18 @@ public final class T3KeyboardCommandsView: ExpoView {
         input: "x",
         modifiers: [.command, .alternate],
         title: "Toggle Full-Screen Composer"
+      ),
+      enabledCommand(
+        "toggleCaptainThreads",
+        input: "f",
+        modifiers: [.command, .alternate],
+        title: "Toggle Live Threads on Captain Card"
+      ),
+      enabledCommand(
+        "toggleTandemListen",
+        input: "l",
+        modifiers: [.command, .alternate],
+        title: "Toggle Tandem Listen"
       ),
       enabledCommands.contains("paletteDismiss")
         ? nil

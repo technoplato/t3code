@@ -409,6 +409,10 @@ describe("mobile keybinding mapping helpers", () => {
     expect(mobileShortcutLabelForPaletteItem("toggleFullscreenComposer", defaults, true)).toBe(
       "⌥⌘X",
     );
+    expect(mobilePaletteKeyToKeybindingCommand("toggleCaptainThreads")).toBe(
+      "captain.toggleThreads",
+    );
+    expect(mobileShortcutLabelForPaletteItem("toggleCaptainThreads", defaults, true)).toBe("⌥⌘F");
 
     const customized = mergeWithDefaultKeybindings(
       compileResolvedKeybindingsConfig([

@@ -574,9 +574,9 @@ export function hasUnseenRunFailure(
 export function hasUnseenPermissionDenial(thread: {
   readonly latestRun: Pick<ThreadRunSummary, "completedAt"> | null;
   readonly lastVisitedAt?: string | null | undefined;
-  readonly source?: Pick<EnvironmentThreadShell["source"], "latestRunPermissionDenied"> | undefined;
+  readonly source: Pick<EnvironmentThreadShell["source"], "latestRunPermissionDenied">;
 }): boolean {
-  if (thread.source?.latestRunPermissionDenied !== true) return false;
+  if (thread.source.latestRunPermissionDenied !== true) return false;
   const endedAtMs = Date.parse(thread.latestRun?.completedAt ?? "");
   return !(Date.parse(thread.lastVisitedAt ?? "") >= endedAtMs);
 }

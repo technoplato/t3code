@@ -8,6 +8,7 @@ import {
   type Ancestor,
   type AncestorRole,
   type CommitProvenance,
+  type MessageMoment,
   type Moment,
   type Prompt,
   type Provenance,
@@ -15,6 +16,10 @@ import {
   type ProvenanceFilesResult,
   type ProvenanceLookupInput,
   type ProvenanceLookupResult,
+  type ProvenanceMessageMomentsInput,
+  type ProvenanceMessageMomentsResult,
+  type ProvenanceMessageMomentsStreamEvent,
+  type ProvenanceSubscribeMessageMomentsInput,
   type Span,
   type TurnProvenance,
 } from "@t3tools/contracts/provenance";
@@ -27,6 +32,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -302,6 +308,15 @@ export class ProvenanceService extends Context.Service<
     readonly filesWithProvenance: (
       input: ProvenanceFilesInput,
     ) => Effect.Effect<ProvenanceFilesResult, ProvenanceError>;
+    readonly messageMoments: (
+      input: ProvenanceMessageMomentsInput,
+    ) => Effect.Effect<ProvenanceMessageMomentsResult, ProvenanceError>;
+    readonly subscribeMessageMoments: (
+      input: ProvenanceSubscribeMessageMomentsInput,
+    ) => Stream.Stream<ProvenanceMessageMomentsStreamEvent, ProvenanceError>;
+    readonly momentsForMessage: (
+      messageId: string,
+    ) => Effect.Effect<ReadonlyArray<MessageMoment>, ProvenanceError>;
     readonly installHook: (
       cwd: string,
       options?: PostCommitHookInstallOptions,
@@ -662,12 +677,42 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const messageMomentToProvenanceMoment = (row: MessageMoment): Moment => {
+    const recPart = row.recordingNumber !== null ? `R${row.recordingNumber}` : null;
+    const segPart = row.segmentNumber !== null ? `#${row.segmentNumber}` : null;
+    const primary = [recPart, segPart].filter(Boolean).join(" ");
+    const devicePart = row.device?.trim() || null;
+    const title = [primary || null, devicePart].filter(Boolean).join(" · ") || undefined;
+    return {
+      recordingId: row.recordingId,
+      ...(title ? { title } : {}),
+      ...(row.segmentId !== null ? { sectionId: row.segmentId } : {}),
+      timestampSec: row.offsetSeconds ?? 0,
+      url: row.url,
+      excerpt: "",
+    };
+  };
+
   const findPromptAnchoredTandemMoments = Effect.fnUntraced(function* (input: {
+    readonly promptMessageIds?: ReadonlyArray<MessageId> | undefined;
     readonly originatingHumanPromptAtMs: number | null;
     readonly maxEndMs?: number | undefined;
     readonly recordingsDir?: string | undefined;
   }): Effect.fn.Return<ReadonlyArray<Moment>> {
-    // Only attach Tandem speech moments when anchored to an actual originating human prompt.
+    // Instant O(1) SQLite lookup of captured `#5205` message moments before scanning transcripts.
+    const promptMessageIds = input.promptMessageIds ?? [];
+    if (promptMessageIds.length > 0) {
+      const storedRows = yield* store
+        .findMomentsByMessageIds(promptMessageIds)
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<MessageMoment>));
+      if (storedRows.length > 0) {
+        const sentRows = storedRows.filter((row) => row.kind === "sent");
+        const selected = sentRows.length > 0 ? sentRows : storedRows;
+        return deduplicateMoments(selected.map(messageMomentToProvenanceMoment));
+      }
+    }
+
+    // Fallback to `#5090` bounded transcript scan only for older messages without stored `moment` rows.
     if (input.originatingHumanPromptAtMs === null) return [];
     const windowStartMs = input.originatingHumanPromptAtMs;
     const rawWindowEndMs = input.originatingHumanPromptAtMs + PROMPT_TANDEM_AFTER_MS;
@@ -827,7 +872,11 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         cutoffIso: recordedAt,
       });
+      const promptMessageIds = lineage.prompts
+        .map((prompt) => prompt.messageId)
+        .filter((id): id is MessageId => id !== undefined);
       const tandemMoments = yield* findPromptAnchoredTandemMoments({
+        promptMessageIds,
         originatingHumanPromptAtMs: lineage.originatingHumanPromptAtMs,
         maxEndMs: DateTime.toEpochMillis(now),
         recordingsDir: input.recordingsDir,
@@ -987,7 +1036,11 @@ const make = Effect.gen(function* () {
       userMessageId: input.userMessageId,
     });
 
+    const promptMessageIds = lineage.prompts
+      .map((prompt) => prompt.messageId)
+      .filter((id): id is MessageId => id !== undefined);
     const tandemMoments = yield* findPromptAnchoredTandemMoments({
+      promptMessageIds,
       originatingHumanPromptAtMs: lineage.originatingHumanPromptAtMs,
       maxEndMs: DateTime.toEpochMillis(input.completedAt),
       recordingsDir: input.recordingsDir,
@@ -1375,6 +1428,49 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const messageMoments: ProvenanceService["Service"]["messageMoments"] = Effect.fn(
+    "ProvenanceService.messageMoments",
+  )(function* (input) {
+    const moments = yield* store.findMomentsByThread({
+      threadId: input.threadId,
+      messageIds: input.messageIds,
+    });
+    return {
+      schemaVersion: PROVENANCE_SCHEMA_VERSION,
+      moments,
+    };
+  });
+
+  const subscribeMessageMoments: ProvenanceService["Service"]["subscribeMessageMoments"] = (
+    input,
+  ) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribe before reading the snapshot so post-commit writes during the read are never missed.
+        const deltas = yield* store.openThreadMomentsSubscription(input.threadId);
+        const initial = yield* store.findMomentsByThread({ threadId: input.threadId });
+        const snapshotEvent: ProvenanceMessageMomentsStreamEvent = {
+          kind: "snapshot",
+          schemaVersion: PROVENANCE_SCHEMA_VERSION,
+          moments: initial,
+        };
+        const deltaStream = deltas.pipe(
+          Stream.map((moments): ProvenanceMessageMomentsStreamEvent => ({
+            kind: "delta",
+            schemaVersion: PROVENANCE_SCHEMA_VERSION,
+            moments,
+          })),
+        );
+        return Stream.concat(Stream.make(snapshotEvent), deltaStream);
+      }),
+    );
+
+  const momentsForMessage: ProvenanceService["Service"]["momentsForMessage"] = Effect.fn(
+    "ProvenanceService.momentsForMessage",
+  )(function* (messageId) {
+    return yield* store.findMomentsByMessageIds([messageId]);
+  });
+
   const installHook: ProvenanceService["Service"]["installHook"] = Effect.fn(
     "ProvenanceService.installHook",
   )((cwd, options) => provideEnv(installPostCommitHook(cwd, options)));
@@ -1392,6 +1488,9 @@ const make = Effect.gen(function* () {
     bindCommit,
     lookup,
     filesWithProvenance,
+    messageMoments,
+    subscribeMessageMoments,
+    momentsForMessage,
     installHook,
     hookStatus,
     uninstallHook,

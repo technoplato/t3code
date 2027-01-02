@@ -286,13 +286,16 @@ export function deriveUnreadNotificationFromShell(input: {
 
   if (
     (shell.status === "completed" || shell.status === "failed") &&
-    shell.latestRunStopRequested !== true &&
-    shell.latestRunQuiet !== true
+    shell.latestRunStopRequested !== true
   ) {
+    const quiet = shell.latestRunQuiet === true;
     if (
       shell.status === "completed" &&
       shell.latestRunPermissionDenied !== true &&
-      isAutomatedQuietCompletion(shell)
+      // These describe the quiet run, not the result before it.
+      isAutomatedQuietCompletion(
+        quiet ? { ...shell, latestRunQuiet: false, latestRunBackgroundWake: false } : shell,
+      )
     ) {
       return null;
     }
@@ -303,7 +306,7 @@ export function deriveUnreadNotificationFromShell(input: {
     ) {
       return null;
     }
-    const completedAtMs = toEpochMs(shell.latestRunCompletedAt);
+    const completedAtMs = toEpochMs(quiet ? shell.lastResultAt : shell.latestRunCompletedAt);
     if (completedAtMs === null) return null;
     if (input.nowMs !== undefined && isSnoozedTerminalRun(shell, completedAtMs, input.nowMs)) {
       return null;

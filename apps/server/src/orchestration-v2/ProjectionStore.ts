@@ -126,10 +126,14 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
 
+import { CAPTAIN_SHOWN_ITEM_TYPES, isShownByCaptain } from "@t3tools/shared/captainConversation";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 import {
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
+  MESSAGE_USER_TOOL_NAME,
+  OPENCODE_CODE_MODE_TOOL_NAME,
+  SEND_TO_USER_TOOL_NAME,
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
@@ -181,16 +185,20 @@ import {
   encodeThreadHistoryCursor,
   olderHistoryPagePolicy,
   projectedRowEncodedBytes,
+  selectCaptainConversationPage,
   selectHistoryPageFromCursor,
   selectRecentTimelineWindow,
+  THREAD_HISTORY_JUMP_PAGE_POLICY,
   THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_INLINE_WORK_ITEM_LIMIT,
   THREAD_HISTORY_MAX_FOLDED_RUN_ITEMS,
   THREAD_HISTORY_DETACHED_PROMPT_MAX_BYTES,
   THREAD_HISTORY_TURN_SNAPSHOT_ROW_LIMIT,
+  type CaptainWindow,
   type DeferredWorkMode,
   type DetachedPrompt,
   type SelectTimelinePageResult,
+  type ThreadHistoryCursorPayload,
   type ThreadHistoryPagePolicy,
   type ThreadHistoryPrefix,
   type TurnFoldCandidateRun,
@@ -1450,6 +1458,8 @@ export interface ProjectionStoreV2Shape {
       readonly requiredRunId?: RunId | undefined;
       /** Look up the prompt of a turn too long for the window; see `detachedPrompt`. */
       readonly detachPrompt?: boolean | undefined;
+      /** Bound a captain's window by the rows its conversation shows; see `CaptainWindow`. */
+      readonly captainConversation?: boolean | undefined;
     },
   ) => Effect.Effect<
     {
@@ -1461,10 +1471,22 @@ export interface ProjectionStoreV2Shape {
        * with `detachPrompt`, on a thread of its own rows.
        */
       readonly detachedPrompt?: DetachedPrompt | undefined;
+      /** Set only with `captainConversation`, on a captain. */
+      readonly captainWindow?: CaptainWindow | undefined;
     },
     ProjectionStoreV2Error
   >;
 }
+
+/** Rows read at a time at least, so a few near misses do not mean a query for each row. */
+const CAPTAIN_CONVERSATION_MIN_BATCH = 50;
+/** A captain's status line names its last step, which its conversation hides. */
+const CAPTAIN_NEWEST_ROWS = 8;
+const CAPTAIN_UNFINISHED_ROWS = 40;
+/** A captain with less work than this since its promotion opens on the ordinary, folded window. */
+const CAPTAIN_BUSY_ROWS = 40;
+/** The ordinary window keeps at least half its budget, and counts a local item up to three times. */
+const CAPTAIN_BUSY_BYTES = THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes / 8;
 
 type ProjectionWindow = Omit<
   Parameters<ProjectionStoreV2Shape["getThreadSnapshotWindow"]>[1],
@@ -1473,6 +1495,8 @@ type ProjectionWindow = Omit<
   readonly suppressLocal?: boolean | undefined;
   readonly forkRunIdsJson?: string | undefined;
   readonly historyAnchor?: { readonly threadId: ThreadId; readonly itemId: TurnItemId } | undefined;
+  /** Items from outside the window, held with everything that belongs to them. */
+  readonly withItems?: ReadonlyArray<OrchestrationV2TurnItem> | undefined;
 };
 
 export class ProjectionStoreV2 extends Context.Service<ProjectionStoreV2, ProjectionStoreV2Shape>()(
@@ -2989,6 +3013,23 @@ export function isQuietRunForShell(
 /** A tool call that showed the user a message or page, which counts as the run's reply. */
 function isToolReply(item: { readonly toolName: string | null; readonly output?: unknown }) {
   return sentMessageFromToolItem(item) !== undefined || htmlRenderFromToolItem(item) !== undefined;
+}
+
+/** When a captain's run last showed the user a message or page, or null when it never did. */
+export function lastCaptainReplyAt(
+  run: OrchestrationV2ThreadProjection["runs"][number],
+  turnItems: OrchestrationV2ThreadProjection["turnItems"],
+): DateTime.Utc | null {
+  let latest: DateTime.Utc | null = null;
+  for (const item of turnItems) {
+    if (item.runId !== run.id || item.type !== "dynamic_tool" || item.status !== "completed") {
+      continue;
+    }
+    if (!isToolReply(item)) continue;
+    const shownAt = item.completedAt ?? item.updatedAt;
+    if (latest === null || DateTime.isGreaterThan(shownAt, latest)) latest = shownAt;
+  }
+  return latest;
 }
 
 const decodeQuietRunTools = Schema.decodeEffect(
@@ -6122,7 +6163,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           decodeTurnItemPayload,
           threadId,
         )(boundedTurnItemRows);
-        const storedTurnItems: ReadonlyArray<OrchestrationV2TurnItem> = decodedTurnItems.map(
+        const windowTurnItems: ReadonlyArray<OrchestrationV2TurnItem> = decodedTurnItems.map(
           (item, index) => {
             const turnDeferredWork = windowPlan?.turnDeferredWorkByAnchorId.get(String(item.id));
             if (turnDeferredWork !== undefined) {
@@ -6149,6 +6190,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 };
           },
         );
+        const storedTurnItems =
+          window?.withItems === undefined
+            ? windowTurnItems
+            : [
+                ...new Map(
+                  [...window.withItems, ...windowTurnItems].map((item) => [item.id, item]),
+                ).values(),
+              ].toSorted(
+                (left, right) => left.ordinal - right.ordinal || left.id.localeCompare(right.id),
+              );
         const cohortJson = (field: string) => {
           if (window === undefined) return "[]";
           const ids = new Set<string>();
@@ -12738,18 +12789,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? pageItems.filter((row) => isConversationHistoryItem(row.item))
               : pageItems;
             // A bounded snapshot keeps only recent or active subagents.
-            const subagentIds = rows.flatMap(({ sourceThreadId, item }) =>
-              item.type === "subagent" && sourceThreadId === threadId ? [item.subagentId] : [],
+            const subagents = yield* readSubagentsOf(
+              threadId,
+              rows.flatMap((row) => (row.sourceThreadId === threadId ? [row.item] : [])),
             );
-            const subagents =
-              subagentIds.length === 0
-                ? []
-                : yield* sql<PayloadRow>`
-            SELECT payload_json FROM orchestration_v2_projection_subagents
-            WHERE thread_id = ${threadId}
-              AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(subagentIds)}))
-            ORDER BY COALESCE(started_at, ''), subagent_id ASC
-          `.pipe(Effect.flatMap(decodeRows(decodeSubagentPayload, threadId)));
             const hasMoreHistory = bounded.hasMoreHistory || page.hasMoreHistory;
             const hasEarlierUserMessage =
               workMode === "work" || !hasMoreHistory
@@ -12789,6 +12832,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
+    /** Where a message or item the thread itself holds sits in its timeline. */
+    const readEntryOrdinal = Effect.fn("ProjectionStore.readEntryOrdinal")(function* (
+      threadId: ThreadId,
+      entryId: string,
+    ) {
+      const [message] = yield* sql<{ ordinal: number }>`
+        SELECT ordinal FROM orchestration_v2_projection_turn_items
+          INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
+        WHERE thread_id = ${threadId}
+          AND json_extract(payload_json, '$.messageId') = ${entryId}
+          AND type IN ('user_message', 'assistant_message') AND json_valid(payload_json)
+        ORDER BY ordinal LIMIT 1`;
+      if (message !== undefined) return message.ordinal;
+      const [item] = yield* sql<{ ordinal: number }>`
+        SELECT ordinal FROM orchestration_v2_projection_turn_items
+        WHERE turn_item_id = ${entryId} AND thread_id = ${threadId}`;
+      return item?.ordinal;
+    });
+
     /**
      * The page around an entry far before `cursor`, for a client that can hold a gap. It is
      * a page that ends some way past the entry, so it reads only the rows near it. Null
@@ -12816,21 +12878,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             SELECT ordinal FROM orchestration_v2_projection_turn_items
             WHERE turn_item_id = ${decoded.success.si} AND thread_id = ${threadId}`,
           ) ?? decoded.success.o;
-        const target =
-          ordinalOf(
-            yield* sql<{ ordinal: number }>`
-              SELECT ordinal FROM orchestration_v2_projection_turn_items
-                INDEXED BY orchestration_v2_projection_turn_items_message_ordinal_idx
-              WHERE thread_id = ${threadId}
-                AND json_extract(payload_json, '$.messageId') = ${throughEntryId}
-                AND type IN ('user_message', 'assistant_message') AND json_valid(payload_json)
-              ORDER BY ordinal LIMIT 1`,
-          ) ??
-          ordinalOf(
-            yield* sql<{ ordinal: number }>`
-              SELECT ordinal FROM orchestration_v2_projection_turn_items
-              WHERE turn_item_id = ${throughEntryId} AND thread_id = ${threadId}`,
-          );
+        const target = yield* readEntryOrdinal(threadId, throughEntryId);
         if (from === undefined || target === undefined || target >= from) return null;
         const [between] = yield* sql<{ rows: number }>`
           SELECT COUNT(*) AS rows FROM (
@@ -12906,7 +12954,282 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       (effect, threadId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
     );
 
-    const getThreadHistoryPage: ProjectionStoreV2Shape["getThreadHistoryPage"] = (
+    // History hides rolled-back runs and queued input that never ran (see eligibleItems).
+    const visibleHistoryRow = (row: Statement.Fragment, run: Statement.Fragment) => sql`
+      (${run}.status IS NULL OR ${run}.status <> 'rolled_back')
+      AND NOT (
+        ${row}.type = 'user_message'
+        AND COALESCE(${run}.status IN ('queued', 'cancelled'), 0)
+        AND json_extract(${row}.payload_json, '$.inputIntent') = 'queued_turn'
+        AND (${run}.status = 'queued' OR json_extract(${run}.payload_json, '$.startedAt') IS NULL)
+      )`;
+
+    /**
+     * The newest rows of a captain's conversation, oldest first. SQL narrows a busy thread to the
+     * few rows that can show; `isShownByCaptain` decides on each.
+     */
+    const readCaptainConversation = Effect.fn("ProjectionStore.readCaptainConversation")(function* (
+      thread: OrchestrationV2AppThread,
+      promotedAtMs: number,
+      maxRows: number,
+      before?: { readonly ordinal: number; readonly turn_item_id: string },
+      /** Reads on to the row at this ordinal, past `maxRows` when it lies further back. */
+      throughOrdinal?: number,
+    ) {
+      const promotedAt = DateTime.formatIso(DateTime.makeUnsafe(promotedAtMs));
+      const payload = (path: string) => sql`json_extract(item.payload_json, ${path})`;
+      const shown: OrchestrationV2TurnItem[] = [];
+      const maxJumpRows = THREAD_HISTORY_JUMP_PAGE_POLICY.maxItems;
+      const stopsShortOfTarget = () =>
+        throughOrdinal !== undefined &&
+        !shown.some((item) => item.ordinal < throughOrdinal) &&
+        shown.length <= maxJumpRows;
+      let boundary = before;
+      let exhausted = false;
+      while (!exhausted && (shown.length <= maxRows || stopsShortOfTarget())) {
+        const limit = Math.max(
+          maxRows + 1 - shown.length,
+          throughOrdinal === undefined ? CAPTAIN_CONVERSATION_MIN_BATCH : maxRows,
+        );
+        const rows = yield* sql<typeof TimelineKey.Type & PayloadRow>`
+            SELECT item.ordinal, item.turn_item_id, item.payload_json
+            FROM orchestration_v2_projection_turn_items AS item
+            LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+            WHERE item.thread_id = ${thread.id}
+              ${
+                boundary === undefined
+                  ? sql``
+                  : sql`AND (item.ordinal, item.turn_item_id) < (${boundary.ordinal}, ${boundary.turn_item_id})`
+              }
+              AND ${visibleHistoryRow(sql`item`, sql`run`)}
+              AND (
+                item.type IN ${sql.in(["handoff", "system_notice", ...CAPTAIN_SHOWN_ITEM_TYPES])}
+                OR (item.type = 'user_message' AND ${payload("$.createdBy")} = 'user')
+                OR (item.type = 'dynamic_tool' AND item.status = 'completed' AND (
+                  ${payload("$.toolName")} LIKE ${`%${MESSAGE_USER_TOOL_NAME}%`}
+                  OR ${payload("$.toolName")} LIKE ${`%${SEND_TO_USER_TOOL_NAME}%`}
+                  OR (${payload("$.toolName")} = ${OPENCODE_CODE_MODE_TOOL_NAME}
+                    AND instr(item.payload_json, 'sentMessage') > 0)
+                ))
+                -- isFromBeforeCaptain
+                OR COALESCE(${payload("$.startedAt")}, item.updated_at) < ${promotedAt}
+              )
+            ORDER BY item.ordinal DESC, item.turn_item_id DESC
+            LIMIT ${limit}`;
+        const items = yield* decodeRows(decodeTurnItemPayload, thread.id)(rows);
+        shown.push(...items.filter((item) => isShownByCaptain(item, promotedAtMs)));
+        boundary = rows.at(-1);
+        exhausted = rows.length < limit;
+      }
+      const pastTarget =
+        throughOrdinal === undefined ? 0 : shown.findIndex((item) => item.ordinal < throughOrdinal);
+      const kept = Math.min(
+        Math.max(maxRows, pastTarget === -1 ? shown.length : pastTarget),
+        maxJumpRows,
+      );
+      const captainWindow: CaptainWindow = {
+        promotedAtMs,
+        rows: "conversation",
+        earlier:
+          shown.length > kept
+            ? "conversation"
+            : inheritedRunFork(thread) === null
+              ? undefined
+              : "inherited",
+      };
+      return { items: shown.slice(0, kept).reverse(), captainWindow };
+    });
+
+    const captainConversationRows = (
+      threadId: ThreadId,
+      items: ReadonlyArray<OrchestrationV2TurnItem>,
+    ) =>
+      items.map((item, position) => ({
+        position,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      }));
+
+    const readSubagentsOf = (threadId: ThreadId, items: ReadonlyArray<OrchestrationV2TurnItem>) => {
+      const ids = items.flatMap((item) => (item.type === "subagent" ? [item.subagentId] : []));
+      return ids.length === 0
+        ? Effect.succeed([])
+        : sql<PayloadRow>`
+            SELECT payload_json FROM orchestration_v2_projection_subagents
+            WHERE thread_id = ${threadId}
+              AND subagent_id IN (SELECT value FROM json_each(${encodeIdList(ids)}))
+            ORDER BY COALESCE(started_at, ''), subagent_id ASC
+          `.pipe(Effect.flatMap(decodeRows(decodeSubagentPayload, threadId)));
+    };
+
+    /** The newest rows a run fork shows of its source, which end at its own first row. */
+    const readInheritedPage = (
+      threadId: ThreadId,
+      throughEntryId: string | undefined,
+      conversationOnly: boolean | undefined,
+      mode: Parameters<typeof readThreadHistoryPage>[4],
+      policy?: ThreadHistoryPagePolicy,
+    ) =>
+      readThreadHistoryPage(
+        threadId,
+        // No row has this id, and every row of the thread itself sorts after it.
+        encodeThreadHistoryCursor({
+          snapshotSequence: 0,
+          sourceThreadId: threadId,
+          sourceItemId: " ",
+          position: 0,
+          ordinal: 0,
+        }),
+        throughEntryId,
+        conversationOnly,
+        mode,
+        policy,
+      );
+
+    /**
+     * A bounded snapshot of a captain: its conversation, then the newest rows and the unfinished ones
+     * whatever they are, which its status line and live updates read. Null when so little happened
+     * since the promotion that the ordinary window is sure to hold all of it.
+     */
+    const readCaptainSnapshot = Effect.fn("ProjectionStore.readCaptainSnapshot")(function* (
+      thread: OrchestrationV2AppThread,
+      promotedAtMs: number,
+      options: Pick<ProjectionWindow, "deferWork" | "pruneOffWindowMessages">,
+    ) {
+      const threadId = thread.id;
+      const [recent] = yield* sql<{ rows: number; bytes: number }>`
+        SELECT COUNT(*) AS rows, COALESCE(SUM(octet_length(payload_json)), 0) AS bytes
+        FROM (
+          SELECT updated_at, payload_json FROM orchestration_v2_projection_turn_items
+          WHERE thread_id = ${threadId}
+          ORDER BY ordinal DESC, turn_item_id DESC LIMIT ${CAPTAIN_BUSY_ROWS}
+        )
+        WHERE updated_at >= ${DateTime.formatIso(DateTime.makeUnsafe(promotedAtMs))}`;
+      if (
+        recent === undefined ||
+        (recent.rows < CAPTAIN_BUSY_ROWS && recent.bytes <= CAPTAIN_BUSY_BYTES)
+      )
+        return null;
+      const { items: conversation, captainWindow } = yield* readCaptainConversation(
+        thread,
+        promotedAtMs,
+        THREAD_HISTORY_PAGE_POLICY.maxItems,
+      );
+      const unfinished = yield* sql<PayloadRow>`
+        SELECT item.payload_json
+        FROM orchestration_v2_projection_turn_items AS item
+        LEFT JOIN orchestration_v2_projection_runs AS run ON run.run_id = item.run_id
+        WHERE item.thread_id = ${threadId} AND item.status IN ('pending', 'running', 'waiting')
+          AND ${visibleHistoryRow(sql`item`, sql`run`)}
+        ORDER BY item.ordinal DESC, item.turn_item_id DESC
+        LIMIT ${CAPTAIN_UNFINISHED_ROWS}`.pipe(
+        Effect.flatMap(decodeRows(decodeTurnItemPayload, threadId)),
+      );
+      // Older rows belong to an earlier page, which the cursor at the oldest row loads.
+      const oldest = captainWindow.earlier === "conversation" ? conversation[0] : undefined;
+      const inWindow = (item: OrchestrationV2TurnItem) =>
+        oldest === undefined || item.ordinal >= oldest.ordinal;
+      const local = withLocalVisibleTurnItems(
+        yield* readCanonicalProjection(threadId, {
+          rowLimit: CAPTAIN_NEWEST_ROWS,
+          pruneOffWindowMessages: options.pruneOffWindowMessages,
+          withItems: [...unfinished.filter(inWindow), ...conversation],
+        }),
+      );
+      const localRows = local.visibleTurnItems.filter((row) => inWindow(row.item));
+      if (captainWindow.earlier !== "inherited")
+        return { projection: { ...local, visibleTurnItems: localRows }, captainWindow };
+      const deferWork = normalizeDeferredWorkMode(options.deferWork);
+      const inherited = yield* readInheritedPage(
+        threadId,
+        undefined,
+        false,
+        deferWork === undefined ? undefined : deferWork === "turn" ? "deferred-turns" : "deferred",
+        THREAD_HISTORY_PAGE_POLICY,
+      );
+      return {
+        projection: {
+          ...local,
+          visibleTurnItems: renumberVisibleTurnItems([...inherited.items, ...localRows]),
+        },
+        captainWindow: { ...captainWindow, inheritedCursor: inherited.nextCursor },
+      };
+    });
+
+    /** Null when the thread is no captain any more; its cursor then pages like any other. */
+    const readCaptainHistoryPage = Effect.fn("ProjectionStore.readCaptainHistoryPage")(
+      function* (
+        threadId: ThreadId,
+        cursor: ThreadHistoryCursorPayload,
+        throughEntryId: string | undefined,
+        conversationOnly: boolean | undefined,
+        mode: Parameters<typeof readThreadHistoryPage>[4],
+      ) {
+        const thread = yield* getThread(threadId);
+        if (thread.deletedAt !== null)
+          return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+        if (thread.captain == null || cursor.o === undefined) return null;
+        const target =
+          throughEntryId === undefined
+            ? undefined
+            : yield* readEntryOrdinal(threadId, throughEntryId);
+        const throughOrdinal = target !== undefined && target < cursor.o ? target : undefined;
+        const { items, captainWindow } = yield* readCaptainConversation(
+          thread,
+          Date.parse(thread.captain.promotedAt),
+          OLDER_THREAD_HISTORY_PAGE_POLICY.maxItems,
+          { ordinal: cursor.o, turn_item_id: cursor.si },
+          throughOrdinal,
+        );
+        if (items.length === 0 && captainWindow.earlier === "inherited")
+          return yield* readInheritedPage(threadId, throughEntryId, conversationOnly, mode);
+        const [revision] = yield* sql<{ sequence: number }>`
+          SELECT COALESCE(MAX(sequence), 0) AS sequence
+          FROM orchestration_events WHERE application_event_version = 2
+            AND aggregate_kind = 'thread' AND stream_id = ${threadId}`;
+        const snapshotSequence = revision?.sequence ?? 0;
+        const page = selectCaptainConversationPage({
+          items: captainConversationRows(
+            threadId,
+            items.map((item) => projectTurnItemForWire(item)),
+          ),
+          snapshotSequence,
+          maxEncodedBytes: (throughOrdinal === undefined
+            ? OLDER_THREAD_HISTORY_PAGE_POLICY
+            : THREAD_HISTORY_JUMP_PAGE_POLICY
+          ).maxEncodedBytes,
+          captainWindow,
+        });
+        const subagents = yield* readSubagentsOf(
+          threadId,
+          page.items.map((row) => row.item),
+        );
+        return { snapshotSequence, ...page, ...(subagents.length === 0 ? {} : { subagents }) };
+      },
+      (effect, threadId) =>
+        sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
+    );
+
+    const getThreadHistoryPage: ProjectionStoreV2Shape["getThreadHistoryPage"] = Effect.fn(
+      "ProjectionStore.getThreadHistoryPage",
+    )(function* (threadId, cursor, throughEntryId, conversationOnly, mode) {
+      const decoded = Result.try(() => decodeThreadHistoryCursor(cursor));
+      if (Result.isSuccess(decoded) && decoded.success.cc === true && mode !== "work") {
+        const page = yield* readCaptainHistoryPage(
+          threadId,
+          decoded.success,
+          throughEntryId,
+          conversationOnly,
+          mode,
+        );
+        if (page !== null) return page;
+      }
+      return yield* readRawHistoryPage(threadId, cursor, throughEntryId, conversationOnly, mode);
+    });
+
+    const readRawHistoryPage: ProjectionStoreV2Shape["getThreadHistoryPage"] = (
       threadId,
       cursor,
       throughEntryId,
@@ -13212,15 +13535,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       ) {
         return undefined;
       }
-      // History hides rolled-back runs and queued input that never ran (see eligibleItems).
-      const visibleRow = (row: Statement.Fragment, run: Statement.Fragment) => sql`
-        (${run}.status IS NULL OR ${run}.status <> 'rolled_back')
-        AND NOT (
-          ${row}.type = 'user_message'
-          AND COALESCE(${run}.status IN ('queued', 'cancelled'), 0)
-          AND json_extract(${row}.payload_json, '$.inputIntent') = 'queued_turn'
-          AND (${run}.status = 'queued' OR json_extract(${run}.payload_json, '$.startedAt') IS NULL)
-        )`;
       // The prompt must start the turn the window is inside. A later turn start, such as a
       // wake's notification or another user turn, means the window belongs to a different turn,
       // including one that starts at the window's first row.
@@ -13240,7 +13554,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           LEFT JOIN orchestration_v2_projection_runs AS earlier_run
             ON earlier_run.run_id = earlier.run_id
           WHERE earlier.thread_id = ${threadId} AND earlier.ordinal < item.ordinal
-            AND ${visibleRow(sql`earlier`, sql`earlier_run`)}
+            AND ${visibleHistoryRow(sql`earlier`, sql`earlier_run`)}
         ) AS has_earlier, CASE
           -- The nearest turn start decides. One an agent sent is a later turn than any user
           -- prompt below it; seeking a user's own would read every message agents sent since.
@@ -13270,7 +13584,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND boundary.ordinal > item.ordinal AND boundary.ordinal <= ${first.item.ordinal}
               AND json_extract(boundary.payload_json, '$.inputIntent')
                 IN ('turn_start', 'queued_turn')
-              AND ${visibleRow(sql`boundary`, sql`boundary_run`)}
+              AND ${visibleHistoryRow(sql`boundary`, sql`boundary_run`)}
           )
         END AS crosses_turn
         FROM orchestration_v2_projection_turn_items AS item
@@ -13279,7 +13593,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         WHERE item.thread_id = ${threadId} AND item.type = 'user_message'
           AND item.ordinal < ${first.item.ordinal}
           AND json_extract(item.payload_json, '$.inputIntent') IN ('turn_start', 'queued_turn')
-          AND ${visibleRow(sql`item`, sql`run`)}
+          AND ${visibleHistoryRow(sql`item`, sql`run`)}
         ORDER BY item.ordinal DESC
         LIMIT 1
       `;
@@ -13322,19 +13636,37 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       `).map((row) => ThreadId.make(row.thread_id))[0] ??
                       threadId,
                   };
-            const projection = yield* readProjection(threadId, new Set(), {
-              rowLimit: options.rowLimit,
-              userTurnLimit: options.userTurnLimit,
-              deferWork: options.deferWork,
-              pruneOffWindowMessages: options.pruneOffWindowMessages,
-              ...(historyAnchor?.threadId === threadId
-                ? { anchorItemId: historyAnchor.itemId }
-                : {}),
-              ...(historyAnchor === undefined ? {} : { historyAnchor }),
-            });
+            const captainThread =
+              options.captainConversation === true && historyAnchor === undefined
+                ? yield* getThread(threadId)
+                : undefined;
+            const promotedAt = captainThread?.captain?.promotedAt;
+            const promotedAtMs = promotedAt === undefined ? undefined : Date.parse(promotedAt);
+            const captainSnapshot =
+              captainThread === undefined || promotedAtMs === undefined
+                ? null
+                : yield* readCaptainSnapshot(captainThread, promotedAtMs, options);
+            const captainWindow: CaptainWindow | undefined =
+              captainSnapshot?.captainWindow ??
+              (promotedAtMs === undefined ? undefined : { promotedAtMs, rows: "raw" });
+            const projection =
+              captainSnapshot?.projection ??
+              (yield* readProjection(threadId, new Set(), {
+                rowLimit: options.rowLimit,
+                userTurnLimit: options.userTurnLimit,
+                deferWork: options.deferWork,
+                pruneOffWindowMessages: options.pruneOffWindowMessages,
+                ...(historyAnchor?.threadId === threadId
+                  ? { anchorItemId: historyAnchor.itemId }
+                  : {}),
+                ...(historyAnchor === undefined ? {} : { historyAnchor }),
+              }));
             if (projection.thread.deletedAt !== null)
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
-            const detachedPrompt = yield* readDetachedPrompt(threadId, projection, options);
+            const detachedPrompt =
+              captainSnapshot === null
+                ? yield* readDetachedPrompt(threadId, projection, options)
+                : undefined;
             // Pending requests outlive their turn's window; clients read their prompt from the card.
             const retainedIds = new Set(projection.turnItems.map((item) => item.id));
             const pendingCards = (yield* decodeRows(
@@ -13374,6 +13706,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
               projection: windowProjection,
               ...(detachedPrompt === undefined ? {} : { detachedPrompt }),
+              ...(captainWindow === undefined ? {} : { captainWindow }),
             };
           }),
         )

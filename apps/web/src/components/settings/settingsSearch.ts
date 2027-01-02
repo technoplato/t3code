@@ -803,6 +803,18 @@ const SETTINGS_ROWS = [
     searchTerms: [msg("speech voice keyboard hotkey hold toggle auto")],
   },
   {
+    id: "tandem-listen",
+    title: msg("Tandem Listen"),
+    to: "/settings/voice",
+    searchTerms: [msg("tandem listen voice speech live recording hands free stop captain")],
+  },
+  {
+    id: "tandem-listen-auto-send",
+    title: msg("Auto-send on Stop"),
+    to: "/settings/voice",
+    searchTerms: [msg("tandem listen auto send stop draft hands free voice")],
+  },
+  {
     id: "speech-language",
     title: msg("Transcription language"),
     to: "/settings/voice",

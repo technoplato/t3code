@@ -1,6 +1,7 @@
 import { PositiveInt, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   COMMIT_SHA_PATTERN,
+  type MessageMoment,
   type Provenance,
   type ProvenanceLookupResult,
   type Span,
@@ -22,6 +23,7 @@ import * as Flag from "effect/cli/Flag";
 import * as ServerConfig from "../config.ts";
 import { resolveBaseDir } from "../os-jank.ts";
 import Migration194Provenance from "../persistence/Migrations/194_Provenance.ts";
+import Migration195Moment from "../persistence/Migrations/195_Moment.ts";
 import { resolveCommitShaRef } from "../provenance/gitNotes.ts";
 import * as ProvenanceService from "../provenance/ProvenanceService.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
@@ -244,9 +246,9 @@ const makeProvenanceCliLayer = Effect.fn("cli.provenance.layer")(function* (opti
 
   const preparedSqliteLayer =
     !options.readonly || !dbExists
-      ? Layer.effectDiscard(Migration194Provenance.pipe(Effect.ignore)).pipe(
-          Layer.provideMerge(sqliteLayer),
-        )
+      ? Layer.effectDiscard(
+          Migration194Provenance.pipe(Effect.andThen(Migration195Moment), Effect.ignore),
+        ).pipe(Layer.provideMerge(sqliteLayer))
       : sqliteLayer;
 
   return {
@@ -500,6 +502,78 @@ const installHookCommand = Command.make("install-hook", {
   ),
 );
 
+function formatMessageMomentsNarrow(moments: ReadonlyArray<MessageMoment>, header: string): string {
+  const lines: string[] = [];
+  const heading = header.length <= NARROW_WIDTH ? header : `${header.slice(0, NARROW_WIDTH - 1)}…`;
+  lines.push(heading);
+  lines.push("-".repeat(Math.min(NARROW_WIDTH, Math.max(24, heading.length))));
+
+  if (moments.length === 0) {
+    lines.push("No Tandem moments recorded.");
+    return lines.join("\n");
+  }
+
+  for (const moment of moments) {
+    const recPart = moment.recordingNumber !== null ? `R${moment.recordingNumber}` : null;
+    const segPart = moment.segmentNumber !== null ? `#${moment.segmentNumber}` : null;
+    const primary = [recPart, segPart].filter(Boolean).join(" ");
+    const devicePart = moment.device?.trim() || null;
+    const label = [primary || null, devicePart].filter(Boolean).join(" · ") || moment.recordingId;
+    const timePart =
+      moment.offsetSeconds !== null ? ` @ ${formatMomentTime(moment.offsetSeconds)}` : "";
+    lines.push(
+      ...wrapNarrow(`[${moment.kind}] ${label}${timePart} (${moment.status})`, NARROW_WIDTH, ""),
+    );
+    lines.push(`  ${moment.url}`);
+  }
+  return lines.join("\n");
+}
+
+const messageMomentsCommand = Command.make("message", {
+  messageId: Argument.String("message-id").pipe(
+    Argument.withDescription("Message or turn-item ID to inspect captured Tandem moments for."),
+  ),
+  threadId: Flag.String("thread-id").pipe(
+    Flag.withSchema(ThreadId),
+    Flag.withDescription("Optional thread ID to narrow the lookup."),
+    Flag.optional,
+  ),
+  baseDir: baseDirFlag,
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Show ongoing Tandem recording deep links recorded for a message."),
+  Command.withHandler(
+    Effect.fn("cli.provenance.message")(function* (flags) {
+      const { layer: serviceLayer } = yield* makeProvenanceCliLayer({
+        baseDir: flags.baseDir,
+        readonly: true,
+      });
+      const moments = yield* ProvenanceService.ProvenanceService.pipe(
+        Effect.flatMap((service) =>
+          Option.isSome(flags.threadId)
+            ? service
+                .messageMoments({
+                  threadId: flags.threadId.value,
+                  messageIds: [flags.messageId],
+                })
+                .pipe(Effect.map((result) => result.moments))
+            : service.momentsForMessage(flags.messageId),
+        ),
+        Effect.provide(serviceLayer),
+      );
+      if (flags.json) {
+        yield* Console.log(encodeJson({ schemaVersion: 1, moments }));
+        return;
+      }
+      const formatted = formatMessageMomentsNarrow(
+        moments,
+        `Tandem moments for ${flags.messageId}`,
+      );
+      yield* Console.log(formatted);
+    }),
+  ),
+);
+
 export const provenanceCommand = Command.make("provenance", {
   target: Argument.String("target").pipe(
     Argument.withDescription("File path (optional :line) or commit SHA/ref to inspect."),
@@ -513,7 +587,7 @@ export const provenanceCommand = Command.make("provenance", {
 }).pipe(
   Command.withDescription("Inspect code-to-T3-to-Tandem provenance for a file, line, or commit."),
   Command.withHandler((flags) => runLookup(flags)),
-  Command.withSubcommands([bindCommitCommand, installHookCommand]),
+  Command.withSubcommands([bindCommitCommand, installHookCommand, messageMomentsCommand]),
 );
 
 export const blameCommand = Command.make("blame", {

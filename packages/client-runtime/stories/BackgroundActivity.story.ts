@@ -27,7 +27,7 @@ describe("Spec: Background Activity Reporting, Cadence, and Reconnect Races", ()
   );
 
   it.effect(
-    "resolves clientId lazily, reports per-environment VCS edits, and renews on a 75s cadence",
+    "resolves clientId once at start, reports per-environment VCS edits, and renews on a 75s cadence",
     () => {
       const hostA = Rpc.box("activity-env-a");
       const hostB = Rpc.box("activity-env-b");
@@ -35,12 +35,12 @@ describe("Spec: Background Activity Reporting, Cadence, and Reconnect Races", ()
       return Story.make({ name: "background-activity-cadence", hosts: [hostA, hostB] })(
         Activity.mount({ clientKind: "mobile", clientId: "counting" }),
         Story.advance("1 second"),
-        Activity.expectClientIdCalls(0),
+        Activity.expectClientIdCalls(1),
 
         Story.Client.registerBearer(hostB, { bearerToken: "tok-b" }),
         Story.Client.setEnabled(hostB, false),
         Story.advance("1 second"),
-        Activity.expectClientIdCalls(0),
+        Activity.expectClientIdCalls(1),
         Activity.expectReports(hostB, "disabled host receives no reports", (reports) => {
           expect(reports).toHaveLength(0);
         }),
@@ -102,7 +102,7 @@ describe("Spec: Background Activity Reporting, Cadence, and Reconnect Races", ()
   );
 
   it.effect(
-    "reports inactive on cadence, backgrounds immediately without a timer, stays silent in unknown, and re-reports on reconnect",
+    "reports inactive as unfocused, backgrounds immediately without a timer, reports unknown once as hidden, and re-reports on reconnect",
     () => {
       const hostA = Rpc.box("activity-state-a");
 
@@ -114,19 +114,20 @@ describe("Spec: Background Activity Reporting, Cadence, and Reconnect Races", ()
 
         Activity.setAppState("inactive"),
         Story.advance("75 seconds"),
-        Activity.expectReports(hostA, "inactive reported on 75s cadence", (reports) => {
+        Activity.expectReports(hostA, "inactive reported as visible but unfocused", (reports) => {
           expect(reports.at(-1)).toMatchObject({
             appState: "inactive",
             visible: true,
-            focused: true,
+            focused: false,
             recentlyInteracted: true,
           });
         }),
         Activity.markReports(hostA),
         Activity.setAppState("active"),
         Story.advance("1 second"),
-        Activity.expectReports(hostA, "inactive -> active is a no-op", (reports, { mark }) => {
-          expect(reports).toHaveLength(mark);
+        Activity.expectReports(hostA, "inactive -> active reports focus", (reports, { mark }) => {
+          expect(reports).toHaveLength(mark + 1);
+          expect(reports.at(-1)).toMatchObject({ appState: "active", focused: true });
         }),
 
         Activity.markReports(hostA),
@@ -147,8 +148,9 @@ describe("Spec: Background Activity Reporting, Cadence, and Reconnect Races", ()
         }),
         Activity.setAppState("unknown"),
         Story.advance("90 seconds"),
-        Activity.expectReports(hostA, "silent while appState is unknown", (reports, { mark }) => {
-          expect(reports).toHaveLength(mark);
+        Activity.expectReports(hostA, "unknown reported once as hidden", (reports, { mark }) => {
+          expect(reports).toHaveLength(mark + 1);
+          expect(reports.at(-1)).toMatchObject({ appState: "unknown", visible: false });
         }),
 
         Activity.setAppState("active"),

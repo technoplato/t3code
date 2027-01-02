@@ -188,7 +188,11 @@ import {
 } from "./timelineRowContext";
 import { threadLinkOrigins } from "./MarkdownThreadLink";
 import { McpServerIconsProvider } from "./McpServerIconsContext";
-import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
+import {
+  CaptainTimelineContext,
+  TimelineRowTimestamp,
+  ActivityShimmerOverlay,
+} from "./TimelineRowParts";
 import {
   WorkGroupSection,
   WorkingTimelineRow,
@@ -200,6 +204,7 @@ import {
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { resetReasoningDisclosures, resetToolCallDisclosures } from "./TimelineWorkEntryRow.logic";
 import { UserMessageRow } from "./TimelineUserMessageRow";
+import { MessageMomentsContext, useThreadMessageMoments } from "../provenance/MessageMomentsChips";
 import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
@@ -224,7 +229,12 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
-import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
+import {
+  useStableCaptainMessageSeparators,
+  useStableHandoffRuns,
+  useIncrementalTimelineRows,
+  useStableRows,
+} from "./useTimelineRows";
 import {
   resolveGlobalThinkingVisibility,
   resolveThreadInlineAssetsExpansion,
@@ -2070,11 +2080,57 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const historyHasMore = historyControls?.hasMoreHistory ?? false;
   const historyLoading = historyControls?.loading ?? false;
   const historyError = historyControls?.error ?? null;
+  const isCaptainTimeline = use(CaptainTimelineContext);
+  const [captainUnreadWatermark, setCaptainUnreadWatermark] = useState<{
+    readonly identity: string;
+    readonly captured: boolean;
+    readonly watermarkMs: number | null;
+  }>(() => {
+    const initial = createInitialThreadTraversalState({
+      preVisitLastVisitedAt: openingLastVisitedAt,
+      savedScrollPosition: openingSavedScrollPosition,
+    });
+    return {
+      identity: listIdentityKey,
+      captured: initial.unreadWatermarkMs !== null || initial.initialSavedAnchor !== null,
+      watermarkMs: initial.unreadWatermarkMs,
+    };
+  });
+  let activeCaptainUnreadWatermarkMs = captainUnreadWatermark.watermarkMs;
+  if (captainUnreadWatermark.identity !== listIdentityKey) {
+    const initial = createInitialThreadTraversalState({
+      preVisitLastVisitedAt: openingLastVisitedAt,
+      savedScrollPosition: openingSavedScrollPosition,
+    });
+    activeCaptainUnreadWatermarkMs = initial.unreadWatermarkMs;
+    setCaptainUnreadWatermark({
+      identity: listIdentityKey,
+      captured: initial.unreadWatermarkMs !== null || initial.initialSavedAnchor !== null,
+      watermarkMs: initial.unreadWatermarkMs,
+    });
+  } else if (
+    !captainUnreadWatermark.captured &&
+    (openingLastVisitedAt != null || openingSavedScrollPosition !== null)
+  ) {
+    const initial = createInitialThreadTraversalState({
+      preVisitLastVisitedAt: openingLastVisitedAt,
+      savedScrollPosition: openingSavedScrollPosition,
+    });
+    if (initial.unreadWatermarkMs !== null || initial.initialSavedAnchor !== null) {
+      activeCaptainUnreadWatermarkMs = initial.unreadWatermarkMs;
+      setCaptainUnreadWatermark({
+        identity: listIdentityKey,
+        captured: true,
+        watermarkMs: initial.unreadWatermarkMs,
+      });
+    }
+  }
 
   const traversalWindowViewingRef = useRef(true);
   const traversalRuntimeRef = useRef<{
     identity: string;
     state: ThreadTraversalState;
+    preVisitCaptured: boolean;
     controls: ThreadTraversalControls;
     userGestureActive: boolean;
     suppressUserScrollUntilMs: number;
@@ -2084,13 +2140,16 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const ensureTraversalRuntime = () => {
     let runtime = traversalRuntimeRef.current;
     if (runtime === null || runtime.identity !== listIdentityKey) {
+      const initialState = createInitialThreadTraversalState({
+        preVisitLastVisitedAt: openingLastVisitedAt,
+        savedScrollPosition: openingSavedScrollPosition,
+        viewing: traversalWindowViewingRef.current,
+      });
       runtime = {
         identity: listIdentityKey,
-        state: createInitialThreadTraversalState({
-          preVisitLastVisitedAt: openingLastVisitedAt,
-          savedScrollPosition: openingSavedScrollPosition,
-          viewing: traversalWindowViewingRef.current,
-        }),
+        state: initialState,
+        preVisitCaptured:
+          initialState.unreadWatermarkMs !== null || initialState.initialSavedAnchor !== null,
         controls: EMPTY_THREAD_TRAVERSAL_CONTROLS,
         userGestureActive: false,
         suppressUserScrollUntilMs: 0,
@@ -2099,6 +2158,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       };
       traversalRuntimeRef.current = runtime;
     } else if (
+      !runtime.preVisitCaptured &&
       runtime.state.unreadWatermarkMs === null &&
       runtime.state.initialSavedAnchor === null &&
       (openingLastVisitedAt != null || openingSavedScrollPosition !== null)
@@ -2108,6 +2168,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
         preVisitLastVisitedAt: openingLastVisitedAt,
         savedScrollPosition: openingSavedScrollPosition,
       });
+      if (runtime.state.unreadWatermarkMs !== null || runtime.state.initialSavedAnchor !== null) {
+        runtime.preVisitCaptured = true;
+      }
     }
     return runtime;
   };
@@ -2266,6 +2329,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
           })
         : EMPTY_THREAD_TRAVERSAL_CONTROLS;
 
+      const nextWatermarkMs = runtime.state.unreadWatermarkMs;
+      setCaptainUnreadWatermark((current) => {
+        const nextCaptured =
+          current.identity === listIdentityKey
+            ? current.captured || nextWatermarkMs !== null
+            : nextWatermarkMs !== null;
+        return current.identity === listIdentityKey &&
+          current.captured === nextCaptured &&
+          current.watermarkMs === nextWatermarkMs
+          ? current
+          : { identity: listIdentityKey, captured: nextCaptured, watermarkMs: nextWatermarkMs };
+      });
+
       if (!areThreadTraversalControlsEqual(runtime.controls, nextControls)) {
         runtime.controls = nextControls;
         onTraversalControlsChange?.(nextControls);
@@ -2370,9 +2446,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
   });
   const recordUserSentMessageStable = useStableCallback((): void => {
     const runtime = ensureTraversalRuntime();
+    runtime.preVisitCaptured = true;
     runtime.userGestureActive = false;
     runtime.state = transitionThreadTraversalState(runtime.state, {
       type: "userSentMessage",
+    });
+    setCaptainUnreadWatermark({
+      identity: listIdentityKey,
+      captured: true,
+      watermarkMs: null,
     });
     syncTraversalControls();
   });
@@ -2674,6 +2756,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     },
   );
 
+  const captainMessageSeparators = useStableCaptainMessageSeparators({
+    isCaptain: isCaptainTimeline,
+    rows,
+    unreadWatermarkMs: activeCaptainUnreadWatermarkMs,
+  });
+
   // Built from props after the last hook so the compiler can memoize the row context; a map
   // made before a hook would rebuild it, and re-render every row, on each streamed update.
   const pendingApprovalsByRequestId = new Map(
@@ -2773,6 +2861,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
         }
       : undefined,
     workLogScrollHeight,
+    captainMessageSeparators,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -3080,30 +3169,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
             />
           ))
       : null;
+  const momentsByMessageId = useThreadMessageMoments(citationThreadRef);
+
   const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
-    <TimelineRowCtx value={sharedState}>
-      {gapControls(item.id)}
-      <div
-        className="messages-timeline-row-frame"
-        onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
-      >
+    <MessageMomentsContext value={momentsByMessageId}>
+      <TimelineRowCtx value={sharedState}>
+        {gapControls(item.id)}
         <div
-          // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
-          data-timeline-root="true"
+          className="messages-timeline-row-frame"
+          onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
+          onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
         >
-          <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
-          </AudioPreviewUnmountContext>
+          <div
+            // An HTML preview can run wider than this lane, which stays the chat column's width.
+            className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+            data-timeline-root="true"
+          >
+            <AudioPreviewUnmountContext value={onAudioUnmount}>
+              <TimelineRowContent row={item} />
+            </AudioPreviewUnmountContext>
+          </div>
         </div>
-      </div>
-    </TimelineRowCtx>
+      </TimelineRowCtx>
+    </MessageMomentsContext>
   );
   const listExtraData = {
     identity: listIdentityKey,
     sharedState,
+    momentsByMessageId,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,
   };

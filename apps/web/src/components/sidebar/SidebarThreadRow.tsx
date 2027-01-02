@@ -77,6 +77,8 @@ import { msg, T, useGT, useMessages, Var, plural, part, n } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
 import { useRightPanelStore } from "../../rightPanelStore";
+import { CaptainThreadLines, CaptainThreadsControl } from "./SidebarCaptainThreads";
+import { toggledSidebarGroupsAtom, toggleSidebarCaptain } from "./collapsedGroups";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
@@ -91,9 +93,14 @@ import {
 import {
   captainCounts,
   captainCountsText,
+  captainFolded,
+  captainHasThreads,
+  captainPreviewText,
   captainRowLine,
+  captainRowPreview,
   captainRowStatus,
   captainWork,
+  type CaptainThread,
   type CaptainWorker,
   withCaptainRequests,
 } from "@t3tools/client-runtime/state/captain";
@@ -621,18 +628,31 @@ export function sidebarCardHeightRem(input: {
   bottomFolds: boolean;
   titleLine: Exclude<SidebarRowLine, "hidden">;
   reservesWrappedTitle: boolean;
-  /** What a captain says, on a line under its title. */
-  captainLine?: boolean;
+  /** Lines of a captain's status under its title. */
+  captainLines?: number;
+  /** Lines for a captain's threads, each a row of its own. */
+  captainThreadLines?: number;
 }): number {
   return (
     (16 +
       20 +
       (input.middleFolds ? 0 : 24) +
       (input.bottomFolds ? 0 : input.titleLine === "bottom" ? 22 : 18) +
-      (input.captainLine ? 18 : 0) +
+      (input.captainLines ? 2 + 16 * input.captainLines : 0) +
+      (input.captainThreadLines ? 2 + 20 * input.captainThreadLines : 0) +
       (input.reservesWrappedTitle ? 20 : 0)) /
     16
   );
+}
+
+// About what one line holds at the default sidebar width; a wide glyph takes the room of two.
+const CAPTAIN_STATUS_LINE_CHARACTERS = 36;
+
+/** How many lines a captain's status likely takes, for a card that has not painted yet. */
+export function estimateCaptainStatusLines(text: string): 1 | 2 {
+  let width = 0;
+  for (const character of text) width += character >= "\u1100" ? 2 : 1;
+  return width > CAPTAIN_STATUS_LINE_CHARACTERS ? 2 : 1;
 }
 
 // useSortable memoizes on its `disabled` object, so a fresh one per render
@@ -1042,7 +1062,10 @@ function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
   );
 }
 
-const NO_REQUEST_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]);
+const NO_REQUEST_THREADS: ReadonlyArray<EnvironmentThreadShell> = [];
+const NO_REQUEST_THREADS_ATOM = Atom.make(NO_REQUEST_THREADS);
+const NO_CAPTAIN_THREADS_ATOM = Atom.make<ReadonlyArray<CaptainThread>>([]);
+const NO_TOGGLED_GROUPS_ATOM = Atom.make<ReadonlySet<string>>(new Set<string>());
 const NO_CAPTAIN_WORKERS_ATOM = Atom.make<ReadonlyArray<CaptainWorker>>([]);
 const NO_INTENT_PREFETCH = {
   onPointerEnter: undefined,
@@ -1226,6 +1249,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       ? captainRowLine(thread, captainNeeds, messages)
       : null;
   const captainThreads = isCaptain ? captainCounts(thread, captainNeeds) : null;
+  const captainPreview = captainRowPreview(
+    useAtomValue(
+      isCaptainCard
+        ? environmentThreadShells.captainThreadsAtom(threadRef)
+        : NO_CAPTAIN_THREADS_ATOM,
+    ),
+    // Other rows draw no lines, so they must not speak any either.
+    isCaptainCard ? captainNeeds : NO_REQUEST_THREADS,
+  );
+  const captainIsFolded = captainFolded(
+    threadRef,
+    captainPreview,
+    useAtomValue(isCaptainCard ? toggledSidebarGroupsAtom : NO_TOGGLED_GROUPS_ATOM),
+  );
   const captainCountsLabel = captainThreads ? captainCountsText(captainThreads, messages) : null;
   // The line under the title counts them in words while the captain has said nothing.
   const captainBadgeCount = (captainLine ?? captainThreads)?.working ?? 0;
@@ -1314,6 +1351,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     onThreadDoubleClick(threadRef, thread.title);
   };
   const [isFileDragOver, setIsFileDragOver] = useState(false);
+  const handleShowCaptainThreads = () => {
+    if (!useThreadSelectionStore.getState().selectionMode) {
+      useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", true);
+    }
+    onThreadActivate(threadRef);
+  };
+  // While threads are being picked, a click anywhere on the card picks the captain.
+  const handleOpenCaptainThread = (ref: ScopedThreadRef) =>
+    onThreadActivate(useThreadSelectionStore.getState().selectionMode ? threadRef : ref);
   const fileDropHandlers = onFileDropThreads
     ? makeWorkspaceFileDropHandlers({
         setDragActive: (active) => setFileDragActive(setIsFileDragOver, active),
@@ -1471,7 +1517,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const accessibility = resolveSidebarRowAccessibility({
     title: thread.title,
     statusLabel:
-      [pendingSync ? gt`Pending` : topStatus?.label, captainLine?.text]
+      [
+        pendingSync ? gt`Pending` : topStatus?.label,
+        captainLine?.text,
+        captainPreviewText(captainPreview, captainIsFolded, messages),
+      ]
         .filter(Boolean)
         .join(", ") || null,
     projectDisplayName: props.projectDisplayName,
@@ -1746,7 +1796,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     },
   )}`;
   const subagentsBadge = isCaptain ? (
-    captainCountsLabel !== null && captainBadgeCount > 0 ? (
+    // The card's own thread lines say it better.
+    captainCountsLabel !== null && captainBadgeCount > 0 && captainIsFolded ? (
       <SharedTooltipTrigger
         render={
           <span
@@ -1840,7 +1891,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "terminals":
         return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
       case "subagents":
-        return subagentsBadge;
+        return isCaptainCard && captainHasThreads(captainPreview) ? (
+          <>
+            {subagentsBadge}
+            <CaptainThreadsControl
+              preview={captainPreview}
+              folded={captainIsFolded}
+              onShowAll={handleShowCaptainThreads}
+              onToggle={() => toggleSidebarCaptain(threadRef, captainPreview)}
+            />
+          </>
+        ) : (
+          subagentsBadge
+        );
       case "pullRequest":
         return prBadge;
       case "issues":
@@ -2008,7 +2071,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   const captainLineNode =
     captainLine === null ? null : (
       <div
-        className="mt-0.5 h-4 truncate text-sidebar-foreground/75 text-xs leading-4"
+        className={cn(
+          "mt-0.5 text-sidebar-foreground/75 text-xs leading-4",
+          isCaptainCard ? "line-clamp-2 wrap-anywhere" : "h-4 truncate",
+        )}
         dir={textDirection(captainLine.text)}
       >
         {captainLine.text}
@@ -2019,13 +2085,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // A growing title is hinted at one line: a card that has not painted yet can be one line short.
   // Summed in px at the 16px default, then set in rem so the card grows with the interface font
   // size like its contents do.
-  const cardHeight = `${sidebarCardHeightRem({
-    middleFolds,
-    bottomFolds,
-    titleLine,
-    reservesWrappedTitle: titleWraps && !titleGrows,
-    captainLine: captainLine !== null,
-  })}rem`;
+  const heightWith = (captainLines: number) =>
+    `${sidebarCardHeightRem({
+      middleFolds,
+      bottomFolds,
+      titleLine,
+      reservesWrappedTitle: titleWraps && !titleGrows,
+      captainLines,
+      captainThreadLines: captainIsFolded
+        ? 0
+        : captainPreview.lines.length + (captainPreview.more > 0 ? 1 : 0),
+    })}rem`;
+  const cardHeight = heightWith(
+    captainLine === null ? 0 : isCaptainCard ? estimateCaptainStatusLines(captainLine.text) : 1,
+  );
+  // The card's width decides whether the status wraps, so a captain's card grows from one line.
+  const cardBodyHeight = isCaptainCard ? heightWith(captainLine === null ? 0 : 1) : cardHeight;
   const shows = (id: SidebarRowItemId) => !layout.hidden.some((token) => token.id === id);
 
   if (variant !== "card") {
@@ -2339,13 +2414,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       // that have not rendered yet, so a hint off by a pixel lands it a pixel short per row above.
       className={cn(
         "list-none py-0.5 [content-visibility:auto]",
-        isCaptainCard && "relative isolate pb-3",
+        isCaptainCard && captainIsFolded && "relative isolate pb-3",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >
-      {isCaptainCard ? (
+      {isCaptainCard && captainIsFolded ? (
         // The threads it runs, tucked under its card: more is in here, and it opens from here.
         <>
           <span
@@ -2389,9 +2464,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         <div
           className={cn(
             "relative z-10 px-(--sidebar-row-content-inset) py-(--sidebar-content-inset)",
-            titleGrows ? "min-h-(--sidebar-card-height)" : "h-(--sidebar-card-height)",
+            titleGrows || isCaptainCard
+              ? "min-h-(--sidebar-card-height)"
+              : "h-(--sidebar-card-height)",
           )}
-          style={{ "--sidebar-card-height": cardHeight } as CSSProperties}
+          style={{ "--sidebar-card-height": cardBodyHeight } as CSSProperties}
         >
           <div
             className={cn(
@@ -2514,6 +2591,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {props.sweepAction !== null ? dragDestination : null}
           </div>
           {captainLineNode}
+          {captainIsFolded ? null : (
+            <CaptainThreadLines
+              preview={captainPreview}
+              onOpen={handleOpenCaptainThread}
+              onShowAll={handleShowCaptainThreads}
+            />
+          )}
           {middleFolds ? null : (
             <div
               className={cn(

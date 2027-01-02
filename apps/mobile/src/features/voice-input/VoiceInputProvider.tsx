@@ -218,13 +218,16 @@ export const voiceInputAtom = Atom.make((get) => {
           mixWithOthers: Platform.OS === "ios",
         });
       } catch (error) {
+        if (audioToken === token) audioToken = null;
         await releaseAudioSession(token).catch(() => {});
         throw error;
       }
     },
     releaseRecording: async () => {
-      if (audioToken) await releaseAudioSession(audioToken);
-      audioToken = null;
+      const token = audioToken;
+      if (!token) return;
+      await releaseAudioSession(token);
+      if (audioToken === token) audioToken = null;
     },
     deleteRecording: (uri) => {
       try {

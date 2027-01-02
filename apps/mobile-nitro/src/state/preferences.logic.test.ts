@@ -155,6 +155,8 @@ describe("decodePreferences", () => {
       microphones: [{ kind: "bluetooth", uid: "bt-1", name: "AirPods Pro" }, { kind: "builtIn" }],
       dictationEnabled: false,
       rawAudioEnabled: true,
+      tandemListenEnabled: false,
+      tandemListenAutoSend: false,
       liveActivitiesEnabled: false,
       notificationsOnlyWhenNeeded: true,
       streamingHapticsEnabled: true,

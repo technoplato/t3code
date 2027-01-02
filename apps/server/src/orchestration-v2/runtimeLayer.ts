@@ -1,6 +1,8 @@
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GoldStandardNodeEvalReactor from "./GoldStandardNodeEvalReactor.ts";
+import * as MessageMomentReactor from "../provenance/MessageMomentReactor.ts";
 import * as ProvenanceCommitReactor from "../provenance/ProvenanceCommitReactor.ts";
+import * as TandemLive from "../provenance/TandemLive.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as ThreadShareService from "../share/ThreadShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -476,6 +478,18 @@ export const layerProvenanceCommitReactor = Layer.effectDiscard(
     yield* reactor.start();
   }),
 ).pipe(Layer.provide(ProvenanceCommitReactor.layer));
+
+/**
+ * Starts the non-blocking MessageMomentReactor over committed domain events so every sent
+ * human message, finished assistant reply, and captain `message_user` reply records all ongoing
+ * Tandem recordings from `TandemLive`'s O(1) in-memory cache with zero added latency (`#5205`).
+ */
+export const layerMessageMomentReactor = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const reactor = yield* MessageMomentReactor.MessageMomentReactor;
+    yield* reactor.start();
+  }),
+).pipe(Layer.provide(MessageMomentReactor.layer), Layer.provide(TandemLive.layer));
 
 export const layerProduction = Layer.mergeAll(
   layerCommandReceiptStoreProvided,

@@ -136,6 +136,16 @@ public final class T3HardwareKeyboardManager {
       "x",
       [.command, .alternate],
       "Toggle Full-Screen Composer")
+    add(
+      "toggleCaptainThreads",
+      "f",
+      [.command, .alternate],
+      "Toggle Live Threads on Captain Card")
+    add(
+      "toggleTandemListen",
+      "l",
+      [.command, .alternate],
+      "Toggle Tandem Listen")
     if !enabledCommands.contains("paletteDismiss") {
       add("exitFullscreenComposer", UIKeyCommand.inputEscape, [], "Exit Full-Screen Composer")
     }
@@ -226,8 +236,9 @@ public final class T3HardwareKeyboardManager {
     }
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
       || id == "paletteSubmit" || id == "paletteDismiss" || id == "toggleFullscreenComposer"
-      || id == "exitFullscreenComposer" || id == "jumpToLastRead"
-      || id == "returnToOrigin" || id == "scrollToEnd" || id.hasPrefix("captain.open."),
+      || id == "exitFullscreenComposer" || id == "toggleTandemListen" || id == "jumpToLastRead"
+      || id == "returnToOrigin" || id == "scrollToEnd" || id == "toggleCaptainThreads"
+      || id.hasPrefix("captain.open."),
       let input = activeFirstResponder() as? UITextInput,
       input.markedTextRange != nil {
       return false

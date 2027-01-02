@@ -28,6 +28,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
   >;
   readonly deferTurns?: boolean;
   readonly historyGap?: boolean;
+  readonly captainConversation?: boolean;
   readonly timeoutMs?: number;
 }) {
   const endpoint = {
@@ -41,6 +42,7 @@ export const fetchEnvironmentBoundedThreadSnapshot = Effect.fn(
       deferWork: "1",
       ...(input.deferTurns === false ? {} : { deferTurns: "1" }),
       ...(input.historyGap === true ? { historyGap: "1" } : {}),
+      ...(input.captainConversation === false ? {} : { captainConversation: "1" }),
     },
   };
   return yield* executeAuthenticatedEnvironmentHttpRequest({
@@ -91,6 +93,9 @@ export const layer: Layer.Layer<
           remoteAuthorization,
           ...(options?.deferTurns === undefined ? {} : { deferTurns: options.deferTurns }),
           ...(options?.historyGap === undefined ? {} : { historyGap: options.historyGap }),
+          ...(options?.captainConversation === undefined
+            ? {}
+            : { captainConversation: options.captainConversation }),
         }).pipe(
           Effect.map((bounded): ThreadSnapshotLoader.ThreadSnapshotLoadResult => ({
             _tag: "present",
@@ -107,6 +112,9 @@ export const layer: Layer.Layer<
               ...(bounded.historyGapCursor === undefined
                 ? {}
                 : { historyGapCursor: bounded.historyGapCursor }),
+              ...(bounded.captainConversation === true
+                ? { captainConversation: true as const }
+                : {}),
             },
           })),
           Effect.provideService(HttpClient.HttpClient, httpClient),

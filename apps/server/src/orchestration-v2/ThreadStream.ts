@@ -20,6 +20,7 @@ import { estimateSerializedBytes } from "./LiveStreamBudget.ts";
 import {
   buildBoundedThreadProjection,
   type BoundedProjectionResult,
+  type CaptainWindow,
   type DetachedPrompt,
 } from "./threadHistoryPaging.ts";
 import {
@@ -83,6 +84,7 @@ export function boundedSnapshotResponseFields(input: {
     ...(bounded.historyGapCursor === undefined
       ? {}
       : { historyGapCursor: bounded.historyGapCursor }),
+    ...(bounded.captainConversation === true ? { captainConversation: true as const } : {}),
     ...(compactProjection === null ? {} : { turnItemsOmitLocalVisible: true as const }),
     ...(input.compactIds ? { idTable: true as const } : {}),
   };
@@ -97,12 +99,14 @@ export function buildBoundedThreadStreamSnapshot(input: {
   readonly compactItemBodies?: boolean;
   readonly pruneOffWindowMessages?: boolean;
   readonly detachedPrompt?: DetachedPrompt | undefined;
+  readonly captainWindow?: CaptainWindow | undefined;
 }): ThreadSnapshotStreamItem {
   const bounded = buildBoundedThreadProjection({
     snapshotSequence: input.snapshotSequence,
     projection: projectThreadProjectionForWire(input.projection),
     pruneOffWindowMessages: input.pruneOffWindowMessages === true,
     detachedPrompt: input.detachedPrompt,
+    captainWindow: input.captainWindow,
   });
   return {
     kind: "snapshot",

@@ -125,6 +125,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
   // Opening a thread on another paired device triggers navigation or launch on that device.
   [WS_METHODS.remoteOpenThread]: AuthOrchestrationOperateScope,
+  // Starting, stopping, or cancelling Tandem Listen controls live speech dispatch to a thread.
+  [WS_METHODS.tandemListenStart]: AuthOrchestrationOperateScope,
+  [WS_METHODS.tandemListenStop]: AuthOrchestrationOperateScope,
+  [WS_METHODS.tandemListenCancel]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

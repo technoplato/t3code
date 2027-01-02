@@ -15,7 +15,16 @@ import {
   providerSkillInstructions,
   resolveProviderSkillsForCwd,
 } from "@t3tools/client-runtime/providerSkills";
-import { atomCommandFailureMessage, executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
+import {
+  atomCommandFailureMessage,
+  executeAtomQuery,
+  runAtomCommand,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  extractStoppedTandemDraftForThread,
+  markTandemStopDraftConsumed,
+  mergeTandemTranscriptIntoDraft,
+} from "@t3tools/client-runtime/tandem-listen";
 import {
   type ActiveTurnComposerAction,
   composerRunsDraftLocally,
@@ -118,6 +127,11 @@ import {
 } from "../../state/composerAttachments.ts";
 import { discardAttachmentFiles } from "../../state/attachmentCache.ts";
 import {
+  currentNitroClientId,
+  recordNitroClientViewGesture,
+} from "../../connection/backgroundActivity.ts";
+import { tandemListenEnvironment, useTandemListenState } from "../../state/tandemListen.ts";
+import {
   clearComposerDraft,
   composerDraftContext,
   flushComposerDrafts,
@@ -204,6 +218,7 @@ import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
 import { SpringMorphView } from "../../ui/SpringMorphView.tsx";
 import { DictationMorphDock, DictationOrbTrigger } from "./DictationMorphDock.tsx";
+import { TandemListenButton, TandemListenPreviewBar } from "./TandemListenControls.tsx";
 import { resolveVoiceComposerPresentation } from "../voice/voiceInputPresentation.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
 import { draftLoaders, type DraftSelection as Selection } from "./draftLoaders.ts";
@@ -1157,6 +1172,7 @@ export const Composer = memo(function Composer(props: {
   });
   const showingAudioHint = useRef(false);
   const startVoiceInput = async () => {
+    recordNitroClientViewGesture();
     if (showingAudioHint.current) return;
     if (!acceptsAudio || rawAudioEnabled !== null) return dictation.start();
     showingAudioHint.current = true;
@@ -1524,6 +1540,7 @@ export const Composer = memo(function Composer(props: {
     settle(failure, failure !== null ? reviewComments.restore : undefined);
   };
   const send = async (followUp?: ActiveTurnComposerAction) => {
+    recordNitroClientViewGesture();
     if (!canSend || sendInFlightRef.current || !attachmentsCurrent()) return;
     const sending = attachments;
     let typed = draftRef.current;
@@ -1579,6 +1596,7 @@ export const Composer = memo(function Composer(props: {
     readonly followUp: ActiveTurnComposerAction | undefined;
   } | null>(null);
   const sendDictation = (followUp?: ActiveTurnComposerAction) => {
+    recordNitroClientViewGesture();
     if (canSendDictation && attachmentsCurrent() && dictation.queueSend()) {
       queuedFollowUp.current = { draftKey, followUp };
     }
@@ -1611,6 +1629,7 @@ export const Composer = memo(function Composer(props: {
   }, [dictation.sendReady, sendOpen, importsPending, attachments, draftKey]);
 
   const resume = async () => {
+    recordNitroClientViewGesture();
     if (resuming || props.run === undefined) return;
     setResuming(true);
     await props.run.onResume();
@@ -1709,12 +1728,105 @@ export const Composer = memo(function Composer(props: {
       pendingOrbActionRef.current = "focus";
     }
   };
+  const {
+    state: tandemListenState,
+    latestEvent: tandemListenEvent,
+    autoSend: tandemListenAutoSend,
+  } = useTandemListenState(environmentId, props.threadRef.threadId);
+  const [tandemListenBusy, setTandemListenBusy] = useState(false);
+
+  const handleStartTandemListen = async () => {
+    if (!canOperate || tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const clientId = currentNitroClientId();
+    const result = await runAtomCommand(appAtomRegistry, tandemListenEnvironment.start, {
+      environmentId,
+      input: {
+        threadId: props.threadRef.threadId,
+        ...(clientId ? { clientId } : {}),
+        autoSend: tandemListenAutoSend,
+      },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure") {
+      void showAlert(
+        m(msg("Failed to start Tandem Listen")),
+        atomCommandFailureMessage(result, m) ?? m(msg("Please try again.")),
+      );
+    }
+  };
+
+  const handleStopTandemListen = async (send: boolean) => {
+    if (tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const clientId = currentNitroClientId();
+    const result = await runAtomCommand(appAtomRegistry, tandemListenEnvironment.stop, {
+      environmentId,
+      input: {
+        threadId: props.threadRef.threadId,
+        ...(clientId ? { clientId } : {}),
+        send,
+      },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure") {
+      void showAlert(
+        m(msg("Failed to stop Tandem Listen")),
+        atomCommandFailureMessage(result, m) ?? m(msg("Please try again.")),
+      );
+    }
+  };
+
+  const handleCancelTandemListen = async () => {
+    if (tandemListenBusy) return;
+    setTandemListenBusy(true);
+    const result = await runAtomCommand(appAtomRegistry, tandemListenEnvironment.cancel, {
+      environmentId,
+      input: { threadId: props.threadRef.threadId },
+    });
+    setTandemListenBusy(false);
+    if (result._tag === "Failure") {
+      void showAlert(
+        m(msg("Failed to cancel Tandem Listen")),
+        atomCommandFailureMessage(result, m) ?? m(msg("Please try again.")),
+      );
+    }
+  };
+
+  const toggleTandemListen = () => {
+    if (!tandemListenState.visible || !canOperate) return;
+    recordNitroClientViewGesture();
+    if (tandemListenState.listeningHere) {
+      void handleStopTandemListen(tandemListenState.autoSend);
+    } else {
+      void handleStartTandemListen();
+    }
+  };
+
+  const stoppedTandemDraft = extractStoppedTandemDraftForThread(
+    tandemListenEvent,
+    props.threadRef.threadId,
+    currentNitroClientId(),
+  );
+  useEffect(() => {
+    if (stoppedTandemDraft === null) return;
+    markTandemStopDraftConsumed(stoppedTandemDraft.eventKey);
+    const nextText = mergeTandemTranscriptIntoDraft(draftRef.current, stoppedTandemDraft.text);
+    replaceDraft(nextText, nextText.length);
+    setSummonedKey(composerKey);
+  }, [stoppedTandemDraft, composerKey]);
+
   const fullscreenKeyboardCommands = useMemo((): ReadonlyArray<HardwareKeyboardCommand> => {
-    if (!editable) return [];
-    return isFullscreen
-      ? ["toggleFullscreenComposer", "exitFullscreenComposer"]
-      : ["toggleFullscreenComposer"];
-  }, [editable, isFullscreen]);
+    const commands: Array<HardwareKeyboardCommand> = [];
+    if (editable) {
+      commands.push("toggleFullscreenComposer");
+      if (isFullscreen) commands.push("exitFullscreenComposer");
+    }
+    if (tandemListenState.visible && canOperate) {
+      commands.push("toggleTandemListen");
+    }
+    return commands;
+  }, [canOperate, editable, isFullscreen, tandemListenState.visible]);
   useHardwareKeyboardCommand(fullscreenKeyboardCommands, (command) => {
     if (command === "exitFullscreenComposer") {
       if (!isFullscreen) return false;
@@ -1728,6 +1840,11 @@ export const Composer = memo(function Composer(props: {
     if (command === "toggleFullscreenComposer") {
       if (!editable) return false;
       toggleFullscreen();
+      return true;
+    }
+    if (command === "toggleTandemListen") {
+      if (!tandemListenState.visible || !canOperate) return false;
+      toggleTandemListen();
       return true;
     }
     return false;
@@ -1844,6 +1961,7 @@ export const Composer = memo(function Composer(props: {
 
   // A citation chip opens AssistantCitationSheet; file/thread chips open their target.
   const openChip = (source: string, start: number, end: number) => {
+    recordNitroClientViewGesture();
     const [secret] = pastedSecretReferenceFiles(source);
     if (secret !== undefined) {
       void showAlert(secret.name, secretRequestPrivacyNote({ delivery: "file" }, m));
@@ -1958,6 +2076,13 @@ export const Composer = memo(function Composer(props: {
           <Icon name="arrow.up.left.and.arrow.down.right" size={15} color={theme.secondary} />
         </Pressable>
       ) : null}
+      <TandemListenButton
+        state={tandemListenState}
+        large={usesLargeControls}
+        disabled={!canOperate}
+        busy={tandemListenBusy}
+        onToggle={toggleTandemListen}
+      />
       {dictating ? (
         <SendButton
           presentation={presentation}
@@ -2093,6 +2218,13 @@ export const Composer = memo(function Composer(props: {
         layout={outerLayout}
       >
         {props.accessory}
+        <TandemListenPreviewBar
+          state={tandemListenState}
+          busy={tandemListenBusy}
+          onStopAndSend={() => void handleStopTandemListen(true)}
+          onStopToDraft={() => void handleStopTandemListen(false)}
+          onCancel={() => void handleCancelTandemListen()}
+        />
         <View
           layout={{
             alignSelf: "flex-end",
@@ -2113,6 +2245,13 @@ export const Composer = memo(function Composer(props: {
                 paddingBottom: 4,
               }}
             >
+              <TandemListenButton
+                state={tandemListenState}
+                large={usesLargeControls}
+                disabled={!canOperate}
+                busy={tandemListenBusy}
+                onToggle={toggleTandemListen}
+              />
               {showStop ? (
                 <RoundButton
                   icon="stop.fill"
@@ -2136,6 +2275,7 @@ export const Composer = memo(function Composer(props: {
                 icon="square.and.pencil"
                 title={m(msg("Ask anything"))}
                 onPress={() => {
+                  recordNitroClientViewGesture();
                   pendingOrbActionRef.current = "focus";
                   setSummonedKey(composerKey);
                 }}
@@ -2295,6 +2435,13 @@ export const Composer = memo(function Composer(props: {
         />
       )}
       <ComposerFeedback composerKey={composerKey} />
+      <TandemListenPreviewBar
+        state={tandemListenState}
+        busy={tandemListenBusy}
+        onStopAndSend={() => void handleStopTandemListen(true)}
+        onStopToDraft={() => void handleStopTandemListen(false)}
+        onCancel={() => void handleCancelTandemListen()}
+      />
       {dictation.state.error !== null ? (
         dictation.state.errorCode === "no-speech" ? (
           <ComposerNotice icon="mic" text={dictation.state.error} />
@@ -2406,6 +2553,7 @@ export const Composer = memo(function Composer(props: {
                     textPasteThresholdBytes={PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES}
                     maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
                     onFocusChange={(nextFocused) => {
+                      if (nextFocused) recordNitroClientViewGesture();
                       setFocused(nextFocused);
                       props.onFocusChange?.(nextFocused);
                       if (
@@ -2442,6 +2590,7 @@ export const Composer = memo(function Composer(props: {
                       };
                     }}
                     onChange={(state) => {
+                      recordNitroClientViewGesture();
                       // Mobile has no Tab key; a leading space has no other use in an empty draft.
                       if (
                         offeredPromptSuggestion !== null &&
@@ -2473,6 +2622,7 @@ export const Composer = memo(function Composer(props: {
                       )
                     }
                     onPasteImages={(fileURLs, loading, providerFailed) => {
+                      recordNitroClientViewGesture();
                       if (
                         (editable || dictation.sendQueued) &&
                         (fileURLs.length > 0 || providerFailed)
@@ -2489,7 +2639,10 @@ export const Composer = memo(function Composer(props: {
                       loadingPasteRef.current = loading;
                       setLoadingPaste(loading);
                     }}
-                    onPasteText={(text, state) => void pasteText(text, state)}
+                    onPasteText={(text, state) => {
+                      recordNitroClientViewGesture();
+                      void pasteText(text, state);
+                    }}
                     onChipPress={openChip}
                     onContentSizeChange={(width, height, viewWidth) => {
                       setTextSize((size) =>

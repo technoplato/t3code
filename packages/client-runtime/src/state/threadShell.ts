@@ -7,6 +7,7 @@ import {
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
   isListedThreadLineage,
+  isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
 } from "@t3tools/contracts/orchestrationV2";
 import { requestOutlivesRun } from "@t3tools/shared/agentAwareness";
@@ -27,9 +28,11 @@ import {
   threadFollowsConnection,
   threadRuntimeIsActive,
 } from "./models.ts";
-import type { CaptainWorker, ListedCaptain } from "./captain.ts";
+import type { CaptainThread, CaptainWorker, ListedCaptain } from "./captain.ts";
 import { createListedThreadGroupsCache } from "./threadGroups.ts";
 import { hasUnseenPermissionDenial } from "./threadSettled.ts";
+import { shellSubagentStatus } from "./threadSubagents.ts";
+import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
@@ -176,6 +179,19 @@ const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest |
 // A wait only the user can end has no card and outlives the child's run; its end wakes the child.
 const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
   backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
+
+function captainThreadState(
+  thread: OrchestrationV2ThreadShell,
+  connected: boolean,
+): CaptainThread["state"] {
+  const status = shellSubagentStatus(thread);
+  // Work on a machine out of reach can be over by now.
+  if (connected && delegatedChildIsWorking(thread)) {
+    return status === "waiting" ? "waiting" : "working";
+  }
+  if (connected && isOrchestrationV2WorkActive(status)) return "waiting";
+  return status === "failed" && thread.settledOverride !== "settled" ? "failed" : "idle";
+}
 
 /** Provider-native
     subagents ask on their parent, so they are skipped. */
@@ -1145,6 +1161,44 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`captain-workers:${key}`));
   });
 
+  const captainThreadsAtomFamily = Atom.family((key: string) => {
+    let previous: ReadonlyArray<CaptainThread> = [];
+    return Atom.make((get) => {
+      const children = get(childrenByParentKeyAtom);
+      const hidden = get(hiddenThreadKeysAtom);
+      const places = new Map<string, CaptainThread["place"]>([[key, "own"]]);
+      const next: CaptainThread[] = [];
+      // A Map's iterator also visits what the loop adds, so this walks the whole tree.
+      for (const [parent, parentPlace] of places) {
+        for (const { environmentId, thread } of children.get(parent) ?? []) {
+          const childKey = threadKey({ environmentId, threadId: thread.id });
+          if (places.has(childKey)) continue;
+          const place =
+            parentPlace === "side" || thread.lineage.sideChat === true
+              ? "side"
+              : parent === key
+                ? "own"
+                : "nested";
+          places.set(childKey, place);
+          if (thread.archivedAt !== null || hidden.has(childKey)) continue;
+          next.push({
+            environmentId,
+            threadId: thread.id,
+            title: formatSubagentDisplayTitle(thread.title),
+            state: captainThreadState(
+              thread,
+              get(input.connectionPhaseAtom(environmentId)) === "connected",
+            ),
+            place,
+          });
+        }
+      }
+      if (sameData(previous, next)) return previous;
+      previous = next;
+      return next;
+    }).pipe(Atom.withLabel(`captain-threads:${key}`));
+  });
+
   // A parent's side chats. Rows read only ids, titles and whether one needs the user, so
   // streaming updates keep the old array.
   const sideChatsAtomFamily = Atom.family((key: string) => {
@@ -1554,6 +1608,8 @@ export function createEnvironmentThreadShellAtoms(input: {
     captainThreadInputsAtom: (ref: ScopedThreadRef) =>
       captainThreadInputsAtomFamily(threadKey(ref)),
     captainWorkersAtom: (ref: ScopedThreadRef) => captainWorkersAtomFamily(threadKey(ref)),
+    /** Every thread under a captain, for the preview on its card. */
+    captainThreadsAtom: (ref: ScopedThreadRef) => captainThreadsAtomFamily(threadKey(ref)),
     descendantSubagentsAtom: (ref: ScopedThreadRef) =>
       descendantSubagentsAtomFamily(threadKey(ref)),
     sideChatsAtom: (ref: ScopedThreadRef) => sideChatsAtomFamily(threadKey(ref)),

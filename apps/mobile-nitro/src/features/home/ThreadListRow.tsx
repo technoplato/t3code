@@ -58,7 +58,7 @@ import {
   type SidebarRowLayout,
 } from "@t3tools/client-runtime/thread-row-layout";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { EnvironmentMachineKind } from "@t3tools/contracts/environment";
+import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
@@ -71,11 +71,13 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Platform } from "nitro-ui-core";
 import { Text, View } from "nitro-ui-renderer";
 
+import { recordNitroClientViewGesture } from "../../connection/backgroundActivity.ts";
 import { ThreadJumpHintBadge } from "../keyboard/ThreadJumpHintBadge.tsx";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type MessageResolver, useMessages } from "../../i18n/messages.ts";
 import { selectSplitDetail, useSplitRole } from "../../navigation/splitView.ts";
 import type { DetailRoutes } from "../../routes.ts";
+import { toggleCaptainFold, toggledGroupsAtom } from "../../state/captainFold.ts";
 import { beginNewChat, updateNewChat } from "../../state/newChat.ts";
 import { threadHandoffEnvironment } from "../../state/peerLinks.ts";
 import { projectEnvironment } from "../../state/projects.ts";
@@ -109,12 +111,23 @@ import {
 } from "./threadGroupActions.ts";
 import {
   captainMenuState,
+  captainFolded,
+  captainFoldText,
+  captainHasThreads,
+  captainMoreText,
   captainMoveMenu,
   captainOfMenu,
+  captainPreviewLineLabel,
+  captainPreviewText,
   captainRowLine,
+  captainRowPreview,
   captainRowStatus,
   captainsFor,
+  captainThreadsText,
   captainWork,
+  type CaptainPreview,
+  type CaptainPreviewLine,
+  type CaptainThread,
   type CaptainWorker,
   withCaptainRequests,
 } from "@t3tools/client-runtime/state/captain";
@@ -292,8 +305,50 @@ const SUB_ROW_FLUSH_LAYOUT = {
 };
 const SEARCH_INSET_LAYOUT = { marginTop: 4, paddingLeft: TITLE_INSET } as const;
 const SEARCH_FLUSH_LAYOUT = { marginTop: 4, paddingLeft: 0 } as const;
-const CAPTAIN_INSET_LAYOUT = { ...SEARCH_INSET_LAYOUT, flexDirection: "row", gap: 8 } as const;
-const CAPTAIN_FLUSH_LAYOUT = { ...SEARCH_FLUSH_LAYOUT, flexDirection: "row", gap: 8 } as const;
+const CAPTAIN_STATUS_LAYOUT = {
+  flexDirection: "row",
+  alignItems: "flex-start",
+  gap: 8,
+  minHeight: METADATA_LINE_HEIGHT,
+} as const;
+const CAPTAIN_CONTROL_LAYOUT = {
+  minWidth: GROUP_ROW_MIN_HEIGHT,
+  minHeight: GROUP_ROW_MIN_HEIGHT,
+  alignItems: "flex-end",
+} as const;
+const CAPTAIN_COUNT_START_LAYOUT = { ...CAPTAIN_CONTROL_LAYOUT, alignItems: "flex-start" } as const;
+// A touch outside a view's parent is lost, so the whole block reaches up over the title, which
+// is two lines high, and the buttons fill that room. None of it covers the lines below.
+const CAPTAIN_REACH = GROUP_ROW_MIN_HEIGHT - METADATA_LINE_HEIGHT;
+const CAPTAIN_REACH_LAYOUT = { marginTop: 4 - CAPTAIN_REACH } as const;
+const CAPTAIN_REACH_INSET_LAYOUT = { ...CAPTAIN_REACH_LAYOUT, paddingLeft: TITLE_INSET } as const;
+const CAPTAIN_REACH_STATUS_LAYOUT = { flex: 1, paddingTop: CAPTAIN_REACH } as const;
+const CAPTAIN_REACH_BADGE_LAYOUT = { ...ROW_CENTER_LAYOUT, marginTop: CAPTAIN_REACH } as const;
+const CAPTAIN_REACH_CONTROL_LAYOUT = {
+  ...CAPTAIN_CONTROL_LAYOUT,
+  paddingTop: CAPTAIN_REACH,
+} as const;
+const CAPTAIN_REACH_COUNT_START_LAYOUT = {
+  ...CAPTAIN_COUNT_START_LAYOUT,
+  paddingTop: CAPTAIN_REACH,
+} as const;
+const CAPTAIN_THREAD_LINE_LAYOUT = {
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 8,
+  minHeight: METADATA_LINE_HEIGHT,
+} as const;
+const CAPTAIN_ASKING_LAYOUT = {
+  ...CAPTAIN_THREAD_LINE_LAYOUT,
+  minHeight: GROUP_ROW_MIN_HEIGHT,
+} as const;
+const CAPTAIN_PREVIEW_LAYOUT = {
+  minHeight: GROUP_ROW_MIN_HEIGHT,
+  justifyContent: "center",
+  gap: 4,
+} as const;
+const CAPTAIN_DOT_LAYOUT = { width: 6, height: 6 } as const;
+const CAPTAIN_MORE_LAYOUT = { marginLeft: 14 } as const;
 const HISTORY_ICON_LAYOUT = { marginRight: -4 } as const;
 const PROVIDER_NAME_LAYOUT = { marginLeft: 6, maxWidth: 140 } as const;
 const DIVIDER_LAYOUT = { height: 1, marginLeft: 20 } as const;
@@ -343,6 +398,8 @@ export interface ThreadRowTone {
   readonly status: string | null;
 }
 
+const captainDot = (background: string) => ({ background, cornerRadius: 3 });
+
 function buildThemeRowStyles(theme: Theme) {
   const screenTone: ThreadRowTone = {
     foreground: theme.foreground,
@@ -380,6 +437,13 @@ function buildThemeRowStyles(theme: Theme) {
     screenTone,
     sidebarTone,
     sidebarSelectedTone,
+    captainDots: {
+      "needs-you": captainDot(theme.warningForeground),
+      working: captainDot(theme.working),
+      waiting: captainDot(theme.muted),
+      failed: captainDot(theme.danger),
+      selected: captainDot(theme.threadSelectedForeground),
+    },
   };
 }
 
@@ -590,6 +654,8 @@ function preloadRowIcons(theme: Theme, tone: ThreadRowTone) {
 const NO_THREADS: ReadonlyArray<EnvironmentThreadShell> = [];
 const NO_REQUEST_THREADS_ATOM = Atom.make(NO_THREADS);
 const NO_CAPTAIN_WORKERS: ReadonlyArray<CaptainWorker> = [];
+const NO_CAPTAIN_THREADS_ATOM = Atom.make<ReadonlyArray<CaptainThread>>([]);
+const NO_TOGGLED_GROUPS_ATOM = Atom.make<ReadonlySet<string>>(new Set<string>());
 const NO_CAPTAIN_WORKERS_ATOM = Atom.make(NO_CAPTAIN_WORKERS);
 
 type StatusThread = Parameters<typeof resolveThreadListRowStatus>[0] &
@@ -773,6 +839,8 @@ type CardContext = Pick<
   readonly captainNeeds?: ReadonlyArray<EnvironmentThreadShell>;
   /** The threads a captain has at work. */
   readonly captainWorkers?: ReadonlyArray<CaptainWorker>;
+  /** The threads a captain's card can list. */
+  readonly captain?: { readonly preview: CaptainPreview; readonly folded: boolean };
 };
 
 type ThreadPrBadge = NonNullable<ReturnType<typeof threadPrBadge>>;
@@ -783,6 +851,12 @@ interface ThreadCardLive {
   readonly onOpenPullRequest: (pr: ThreadPrBadge) => void;
   readonly onOpenIssues: (() => void) | undefined;
   readonly onAcknowledgeWoke: () => void;
+  /** Omitted while threads are being picked. */
+  readonly captain?: {
+    readonly onToggle: () => void;
+    readonly onShowAll: () => void;
+    readonly onOpen: (thread: ScopedThreadRef) => void;
+  };
 }
 
 interface ThreadCardProps {
@@ -825,16 +899,16 @@ function threadCardProvider(thread: EnvironmentThreadShell, context: CardContext
 
 const SLIM_ISSUES_TOKEN = { id: "issues", form: null, key: "issues" } as const;
 
-function renderCaptainLine(
-  { thread, context }: Pick<ThreadCardProps, "thread" | "context">,
-  layout: typeof CAPTAIN_FLUSH_LAYOUT | typeof CAPTAIN_INSET_LAYOUT,
+function renderCaptainThread(
+  line: CaptainPreviewLine,
   tone: ThreadRowTone,
+  theme: Theme,
   m: MessageResolver,
 ) {
-  const line = captainRowLine(thread, context.captainNeeds ?? NO_THREADS, m);
-  if (line === null) return null;
+  const dot = themeRowStyles(theme).captainDots[tone.status === null ? line.state : "selected"];
   return (
-    <View layout={layout}>
+    <>
+      <View layout={CAPTAIN_DOT_LAYOUT} style={dot} />
       <Text
         fontSize={13}
         color={tone.time}
@@ -842,16 +916,134 @@ function renderCaptainLine(
         iosRenderer="core-text"
         layout={FLEX_ONE_LAYOUT}
       >
-        {line.text}
+        {line.title}
       </Text>
-      {line.working > 0 ? (
-        <View layout={ROW_CENTER_LAYOUT}>
-          <Icon name="robot" size={12} color={tone.tertiary} />
-          <Text fontSize={13} color={tone.tertiary} layout={MARGIN_LEFT_4_LAYOUT}>
-            {String(line.working)}
-          </Text>
-        </View>
-      ) : null}
+      <Text fontSize={13} color={dot.background} numberOfLines={1} iosRenderer="core-text">
+        {captainPreviewLineLabel(line, m)}
+      </Text>
+    </>
+  );
+}
+
+/**
+ * What stands under a captain's title: its status, its thread count, and its live threads.
+ * `reachesUp` lets its buttons use the title's room; else they take a line of full height.
+ */
+function renderCaptain(
+  { thread, context, live }: Pick<ThreadCardProps, "thread" | "context" | "live">,
+  inset: boolean,
+  reachesUp: boolean,
+  tone: ThreadRowTone,
+  theme: Theme,
+  m: MessageResolver,
+) {
+  const line = captainRowLine(thread, context.captainNeeds ?? NO_THREADS, m);
+  const { captain } = context;
+  const preview =
+    captain !== undefined && captainHasThreads(captain.preview) ? captain.preview : null;
+  if (line === null && preview === null) return null;
+  const actions = live?.captain;
+  const folded = captain?.folded ?? true;
+  const shown = folded ? [] : (preview?.lines ?? []);
+  const asking = shown.filter((thread) => thread.state === "needs-you");
+  const others = shown.filter((thread) => thread.state !== "needs-you");
+  const more = folded ? 0 : (preview?.more ?? 0);
+  const reach = reachesUp && preview !== null;
+  const controlLayout = reach ? CAPTAIN_REACH_CONTROL_LAYOUT : CAPTAIN_CONTROL_LAYOUT;
+  const badgeLayout = reach ? CAPTAIN_REACH_BADGE_LAYOUT : ROW_CENTER_LAYOUT;
+  const count = (layout: typeof controlLayout | typeof CAPTAIN_COUNT_START_LAYOUT) =>
+    preview === null || preview.total === 0 ? null : (
+      <Pressable onPress={() => actions?.onShowAll()} layout={layout}>
+        <Text fontSize={13} color={tone.tertiary} numberOfLines={1}>
+          {captainThreadsText(preview.total, m)}
+        </Text>
+      </Pressable>
+    );
+  const layout = reach
+    ? inset
+      ? CAPTAIN_REACH_INSET_LAYOUT
+      : CAPTAIN_REACH_LAYOUT
+    : inset
+      ? SEARCH_INSET_LAYOUT
+      : SEARCH_FLUSH_LAYOUT;
+  return (
+    // While threads are being picked there are no actions, and a tap falls through to the row.
+    <View layout={layout} isUserInteractionEnabled={actions !== undefined}>
+      <View layout={CAPTAIN_STATUS_LAYOUT}>
+        {line === null ? (
+          <>
+            {count(reach ? CAPTAIN_REACH_COUNT_START_LAYOUT : CAPTAIN_COUNT_START_LAYOUT)}
+            <View layout={FLEX_ONE_LAYOUT} />
+          </>
+        ) : (
+          <View layout={reach ? CAPTAIN_REACH_STATUS_LAYOUT : FLEX_ONE_LAYOUT}>
+            <Text fontSize={13} color={tone.time} numberOfLines={2}>
+              {line.text}
+            </Text>
+          </View>
+        )}
+        {line !== null && folded && line.working > 0 ? (
+          <View layout={badgeLayout}>
+            <Icon name="robot" size={12} color={tone.tertiary} />
+            <Text fontSize={13} color={tone.tertiary} layout={MARGIN_LEFT_4_LAYOUT}>
+              {String(line.working)}
+            </Text>
+          </View>
+        ) : null}
+        {folded && preview !== null && preview.failed > 0 ? (
+          <View layout={badgeLayout}>
+            <Icon name="exclamationmark.triangle" size={12} color={tone.status ?? theme.danger} />
+            <Text fontSize={13} color={tone.status ?? theme.danger} layout={MARGIN_LEFT_4_LAYOUT}>
+              {String(preview.failed)}
+            </Text>
+          </View>
+        ) : null}
+        {line === null ? null : count(controlLayout)}
+        {preview === null || preview.lines.length === 0 ? null : (
+          <Pressable
+            accessibilityTitle={captainFoldText(preview, folded, m)}
+            onPress={() => actions?.onToggle()}
+            layout={controlLayout}
+          >
+            <Icon
+              name={folded ? "chevron.right" : "chevron.down"}
+              size={12}
+              color={tone.tertiary}
+            />
+          </Pressable>
+        )}
+      </View>
+      {asking.map((thread) => (
+        <Pressable
+          key={`${thread.environmentId}:${thread.threadId}`}
+          onPress={() => actions?.onOpen(thread)}
+          layout={CAPTAIN_ASKING_LAYOUT}
+        >
+          {renderCaptainThread(thread, tone, theme, m)}
+        </Pressable>
+      ))}
+      {preview === null || (others.length === 0 && more === 0) ? null : (
+        <Pressable
+          // Names the whole list, which is what a tap opens.
+          accessibilityTitle={captainPreviewText({ ...preview, lines: others }, false, m)}
+          onPress={() => actions?.onShowAll()}
+          layout={CAPTAIN_PREVIEW_LAYOUT}
+        >
+          {others.map((thread) => (
+            <View
+              key={`${thread.environmentId}:${thread.threadId}`}
+              layout={CAPTAIN_THREAD_LINE_LAYOUT}
+            >
+              {renderCaptainThread(thread, tone, theme, m)}
+            </View>
+          ))}
+          {more === 0 ? null : (
+            <Text fontSize={13} color={tone.tertiary} layout={CAPTAIN_MORE_LAYOUT}>
+              {captainMoreText(more, m)}
+            </Text>
+          )}
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -1026,7 +1218,8 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
       error={threadCardError(thread, card.status, theme, tone)}
       belowTitle={
         context.searchMatch === undefined ? (
-          renderCaptainLine(props, CAPTAIN_FLUSH_LAYOUT, tone, m)
+          // Any item can stand beside the title in this layout, buttons included.
+          renderCaptain(props, false, false, tone, theme, m)
         ) : (
           <View layout={SEARCH_FLUSH_LAYOUT}>
             <SearchMatchExcerpt
@@ -1192,10 +1385,12 @@ function defaultThreadCard(
         </View>
       </View>
       {context.searchMatch === undefined ? (
-        renderCaptainLine(
+        renderCaptain(
           props,
-          project === null ? CAPTAIN_FLUSH_LAYOUT : CAPTAIN_INSET_LAYOUT,
+          project !== null,
+          !card.showsWoke && live.hostPressure === null,
           tone,
+          theme,
           m,
         )
       ) : (
@@ -1376,8 +1571,27 @@ function ThreadListRowView(props: ThreadRowData) {
         })
       : NO_CAPTAIN_WORKERS_ATOM,
   );
+  const threadRef = { environmentId: thread.environmentId, threadId: thread.id };
+  const captainCard =
+    Boolean(thread.captain) && variant === "card" && props.context.searchMatch === undefined;
+  const captainPreview = captainRowPreview(
+    useAtomValue(
+      captainCard ? environmentThreadShells.captainThreadsAtom(threadRef) : NO_CAPTAIN_THREADS_ATOM,
+    ),
+    captainCard ? captainNeeds : NO_THREADS,
+  );
+  const captainIsFolded = captainFolded(
+    threadRef,
+    captainPreview,
+    useAtomValue(captainCard ? toggledGroupsAtom : NO_TOGGLED_GROUPS_ATOM),
+  );
   const context = thread.captain
-    ? { ...props.context, captainNeeds, captainWorkers }
+    ? {
+        ...props.context,
+        captainNeeds,
+        captainWorkers,
+        captain: { preview: captainPreview, folded: captainIsFolded },
+      }
     : props.context;
   const snoozedRow = item.item.snoozed;
   const project = context.project;
@@ -1718,18 +1932,20 @@ function ThreadListRowView(props: ThreadRowData) {
 
   const hostPressure = useThreadHostPressureNote(thread.environmentId, thread.id);
   const projectTitle = project?.title ?? "";
-  const openThread = () => {
+  const openThreadRef = (ref: ScopedThreadRef, title: string, subtitle: string) => {
+    recordNitroClientViewGesture();
     rememberActiveThreadSearch();
-    const release = warmThread({ environmentId: thread.environmentId, threadId: thread.id });
+    const release = warmThread(ref);
     selectSplitDetail<DetailRoutes, "Thread">(navigation, splitRole, "Thread", {
-      environmentId: thread.environmentId,
-      threadId: thread.id,
-      title: thread.title,
-      subtitle: projectTitle,
+      environmentId: ref.environmentId,
+      threadId: ref.threadId,
+      title,
+      subtitle,
     });
     // The thread screen's readers hold the subscription by then.
     setTimeout(release, 1000);
   };
+  const openThread = () => openThreadRef(threadRef, thread.title, projectTitle);
   const firstIssue = thread.issues?.[0];
   const openIssue = (issue: NonNullable<typeof firstIssue>) =>
     navigation.push("Issue", {
@@ -1780,6 +1996,22 @@ function ThreadListRowView(props: ThreadRowData) {
     onAcknowledgeWoke: () => {
       if (!selectionMode) Actions.acknowledgeWoke(thread, item.item.wokeAt ?? "");
     },
+    ...(selectionMode
+      ? {}
+      : {
+          captain: {
+            onToggle: () => toggleCaptainFold(threadRef, captainPreview),
+            onShowAll: () => navigation.push("ThreadAgents", threadRef),
+            onOpen: (ref) => {
+              const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+              if (shell === null) return;
+              const sameProject =
+                shell.environmentId === thread.environmentId &&
+                shell.projectId === thread.projectId;
+              openThreadRef(ref, shell.title, sameProject ? projectTitle : "");
+            },
+          },
+        }),
   };
   const sidebarPane = context.sidebarPane;
   const rowSelected = context.selected || multiSelected;

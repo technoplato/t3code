@@ -9,6 +9,10 @@ import {
   ProvenanceFilesResult,
   ProvenanceLookupInput,
   ProvenanceLookupResult,
+  ProvenanceMessageMomentsInput,
+  ProvenanceMessageMomentsResult,
+  ProvenanceMessageMomentsStreamEvent,
+  ProvenanceSubscribeMessageMomentsInput,
 } from "./provenance.ts";
 import {
   ModelRoutingActionInput,
@@ -127,6 +131,17 @@ import {
   RemoteOpenThreadInput,
   RemoteOpenThreadResult,
 } from "./remoteOpen.ts";
+import {
+  TandemListenCancelInput,
+  TandemListenCancelResult,
+  TandemListenError,
+  TandemListenStartInput,
+  TandemListenStatus,
+  TandemListenStatusInput,
+  TandemListenStopInput,
+  TandemListenStopResult,
+  TandemListenStreamEvent,
+} from "./tandemListen.ts";
 import { ExternalLauncherError, LaunchEditorInput } from "./editor.ts";
 import {
   AuthAccessStreamError,
@@ -772,6 +787,8 @@ export const WS_METHODS = {
   goldStandardSubscribeForThread: "goldStandard.subscribeForThread",
   provenanceLookup: "provenance.lookup",
   provenanceFiles: "provenance.files",
+  provenanceMessageMoments: "provenance.messageMoments",
+  provenanceSubscribeMessageMoments: "provenance.subscribeMessageMoments",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -877,6 +894,11 @@ export const WS_METHODS = {
   remoteOpenListDevices: "remoteOpen.listDevices",
   remoteOpenThread: "remoteOpen.openThread",
   subscribeRemoteOpenEvents: "subscribeRemoteOpenEvents",
+  tandemListenStart: "tandemListen.start",
+  tandemListenStop: "tandemListen.stop",
+  tandemListenCancel: "tandemListen.cancel",
+  tandemListenStatus: "tandemListen.status",
+  subscribeTandemListen: "subscribeTandemListen",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
 } as const;
@@ -1486,6 +1508,37 @@ const WsRemoteOpenThreadRpc = Rpc.make(WS_METHODS.remoteOpenThread, {
 const WsSubscribeRemoteOpenEventsRpc = Rpc.make(WS_METHODS.subscribeRemoteOpenEvents, {
   payload: Schema.Struct({}),
   success: RemoteOpenThreadEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsTandemListenStartRpc = Rpc.make(WS_METHODS.tandemListenStart, {
+  payload: TandemListenStartInput,
+  success: TandemListenStatus,
+  error: Schema.Union([TandemListenError, EnvironmentAuthorizationError]),
+});
+
+const WsTandemListenStopRpc = Rpc.make(WS_METHODS.tandemListenStop, {
+  payload: TandemListenStopInput,
+  success: TandemListenStopResult,
+  error: Schema.Union([TandemListenError, EnvironmentAuthorizationError]),
+});
+
+const WsTandemListenCancelRpc = Rpc.make(WS_METHODS.tandemListenCancel, {
+  payload: TandemListenCancelInput,
+  success: TandemListenCancelResult,
+  error: Schema.Union([TandemListenError, EnvironmentAuthorizationError]),
+});
+
+const WsTandemListenStatusRpc = Rpc.make(WS_METHODS.tandemListenStatus, {
+  payload: TandemListenStatusInput,
+  success: TandemListenStatus,
+  error: EnvironmentAuthorizationError,
+});
+
+const WsSubscribeTandemListenRpc = Rpc.make(WS_METHODS.subscribeTandemListen, {
+  payload: Schema.Struct({}),
+  success: TandemListenStreamEvent,
   error: EnvironmentAuthorizationError,
   stream: true,
 });
@@ -2868,6 +2921,22 @@ const WsProvenanceFilesRpc = Rpc.make(WS_METHODS.provenanceFiles, {
   error: Schema.Union([ProvenanceError, EnvironmentAuthorizationError]),
 });
 
+const WsProvenanceMessageMomentsRpc = Rpc.make(WS_METHODS.provenanceMessageMoments, {
+  payload: ProvenanceMessageMomentsInput,
+  success: ProvenanceMessageMomentsResult,
+  error: Schema.Union([ProvenanceError, EnvironmentAuthorizationError]),
+});
+
+const WsProvenanceSubscribeMessageMomentsRpc = Rpc.make(
+  WS_METHODS.provenanceSubscribeMessageMoments,
+  {
+    payload: ProvenanceSubscribeMessageMomentsInput,
+    success: ProvenanceMessageMomentsStreamEvent,
+    error: Schema.Union([ProvenanceError, EnvironmentAuthorizationError]),
+    stream: true,
+  },
+);
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -3082,6 +3151,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsGoldStandardSubscribeForThreadRpc,
   WsProvenanceLookupRpc,
   WsProvenanceFilesRpc,
+  WsProvenanceMessageMomentsRpc,
+  WsProvenanceSubscribeMessageMomentsRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,
@@ -3238,6 +3309,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsRemoteOpenListDevicesRpc,
   WsRemoteOpenThreadRpc,
   WsSubscribeRemoteOpenEventsRpc,
+  WsTandemListenStartRpc,
+  WsTandemListenStopRpc,
+  WsTandemListenCancelRpc,
+  WsTandemListenStatusRpc,
+  WsSubscribeTandemListenRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
   WsOrchestrationV2DispatchCommandRpc,

@@ -5,6 +5,7 @@ import * as Tool from "effect/ai/Tool";
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import { ProvenanceToolkit } from "./toolkits/provenance/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
 
@@ -126,6 +127,16 @@ it("advertises instanceId as a required string wherever an agent picks a model",
       model: "gpt-6-astra",
     });
   }
+});
+
+it("advertises clean JSON schema for t3_provenance_moments", () => {
+  expect(advertisedJsonSchema(ProvenanceToolkit.tools.t3_provenance_moments)).toEqual({
+    type: "object",
+    properties: {
+      threadId: { type: "string" },
+      messageIds: { type: "array", items: { type: "string" }, maxItems: 500 },
+    },
+  });
 });
 
 it("advertises null for t3_queue beforeRunId, which moves a queued message to the end", () => {

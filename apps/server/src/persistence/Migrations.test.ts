@@ -332,6 +332,59 @@ describe("runMigrations", () => {
       assert.deepStrictEqual(JSON.parse(event!.payload_json), JSON.parse(row!.payload_json));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
+
+  it.effect("migrates 191 -> 195 with normalized moment table and indexed lookups", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 191 });
+      const applied = yield* runMigrations({ toMigrationInclusive: 195 });
+      assert.deepStrictEqual(applied, [
+        [192, "ScheduledTaskHidden"],
+        [193, "HiddenThreadIndexes"],
+        [194, "Provenance"],
+        [195, "Moment"],
+      ]);
+
+      yield* sql`
+        INSERT INTO moment (
+          id, schema_version, kind, thread_id, message_id, recording_id,
+          recording_number, segment_id, segment_number, offset_seconds,
+          device, status, url, captured_at
+        ) VALUES (
+          'moment:sent:m1:r1', 1, 'sent', 't1', 'm1', 'r1',
+          657, 'seg-1', 187, 42.5,
+          'desktop', 'recording', 'https://og.pisspoursoftware.xyz/recording/r1/section/seg-1?t=42.5',
+          '2027-01-02T02:16:00.000Z'
+        )
+      `;
+      // Duplicate (message_id, kind, recording_id) is idempotently ignored.
+      yield* sql`
+        INSERT OR IGNORE INTO moment (
+          id, schema_version, kind, thread_id, message_id, recording_id,
+          recording_number, segment_id, segment_number, offset_seconds,
+          device, status, url, captured_at
+        ) VALUES (
+          'moment:sent:m1:r1:dup', 1, 'sent', 't1', 'm1', 'r1',
+          657, 'seg-2', 188, 99.0,
+          'desktop', 'recording', 'https://og.pisspoursoftware.xyz/recording/r1/section/seg-2?t=99',
+          '2027-01-02T02:17:00.000Z'
+        )
+      `;
+      const rows = yield* sql<{ readonly segment_number: number | null }>`
+        SELECT segment_number FROM moment WHERE thread_id = 't1' AND message_id = 'm1'
+      `;
+      assert.deepStrictEqual(rows, [{ segment_number: 187 }]);
+
+      const plan = yield* sql<{ readonly detail: string }>`
+        EXPLAIN QUERY PLAN
+        SELECT * FROM moment WHERE thread_id = 't1' AND message_id = 'm1'
+      `;
+      assert.isTrue(
+        plan.some((row) => row.detail.includes("moment_thread_message_idx")),
+        plan.map((row) => row.detail).join("\n"),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
 });
 
 // The npm launcher reads the highest migration id from these file names.

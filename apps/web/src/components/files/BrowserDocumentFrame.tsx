@@ -104,6 +104,7 @@ const HTML_RENDER_SHORTCUT_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.returnToOrigin",
   "chat.scrollToEnd",
   "sidebar.toggle",
+  "captain.toggleThreads",
   "rightPanel.toggle",
   "rightPanel.toggleMaximized",
   "threadPanel.toggle",

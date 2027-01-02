@@ -7,6 +7,7 @@ import {
   resolveCaptainShortcutTarget,
   selectPrimaryKeybindingsSource,
 } from "@t3tools/client-runtime/keybinding-rebind";
+import { NO_FOLDABLE_CAPTAIN_ATOM } from "@t3tools/client-runtime/state/captain";
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import { resolveThreadReferenceCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { mergeWithDefaultKeybindings } from "@t3tools/shared/keybindings";
@@ -33,6 +34,9 @@ import {
 } from "../layout/workspace/workspace-selection-store";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
 import { readVisibleThreadShells, useQuietThreadShell } from "../../state/entities";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { useToggleCaptainFold } from "../../state/captainFold";
+import { foldableCaptainAtom } from "../../state/threads";
 import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { openNewWindow, supportsMultipleWindows } from "../../native/multiWindow";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -150,6 +154,11 @@ export function HardwareKeyboardCommandProvider({
       },
     });
   }, [connectedEnvironmentIds, messages, serverConfigs]);
+  const canFoldCaptain = useAtomValue(
+    activeThreadRef ? foldableCaptainAtom(activeThreadRef) : NO_FOLDABLE_CAPTAIN_ATOM,
+    (captain) => captain !== null,
+  );
+  const toggleCaptainFold = useToggleCaptainFold();
   const captainCommands = useMemo(
     () => extractMobileCaptainShortcutCommands(customOverrides),
     [customOverrides],
@@ -180,11 +189,15 @@ export function HardwareKeyboardCommandProvider({
       commands.add("artifacts");
       commands.add("terminal");
       commands.add("review");
-      if (pathname.split("/")[4] !== "terminal") commands.add("copyThreadReference");
+      if (pathname.split("/")[4] !== "terminal") {
+        commands.add("copyThreadReference");
+        if (canFoldCaptain) commands.add("toggleCaptainThreads");
+      }
     }
     return [...commands];
   }, [
     activeThreadRef,
+    canFoldCaptain,
     captainCommands,
     customSnoozeThread,
     paletteOpen,
@@ -237,6 +250,13 @@ export function HardwareKeyboardCommandProvider({
             },
           }),
         );
+        return;
+      }
+
+      if (command === "toggleCaptainThreads") {
+        if (activeThreadRef === null) return;
+        const captain = appAtomRegistry.get(foldableCaptainAtom(activeThreadRef));
+        if (captain !== null) toggleCaptainFold(captain.ref, captain.preview);
         return;
       }
 
@@ -300,7 +320,15 @@ export function HardwareKeyboardCommandProvider({
         navigation.navigate("ThreadReview", thread);
       }
     },
-    [activeThreadRef, messages, copyTarget, navigation, pathname, showCopyFeedback],
+    [
+      activeThreadRef,
+      messages,
+      copyTarget,
+      navigation,
+      pathname,
+      showCopyFeedback,
+      toggleCaptainFold,
+    ],
   );
 
   const palette = useMemo(

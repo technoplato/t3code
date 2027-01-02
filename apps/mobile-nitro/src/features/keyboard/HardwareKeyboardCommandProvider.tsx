@@ -14,6 +14,7 @@ import { msg } from "gt-i18n";
 import { Platform } from "nitro-ui-core";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 
+import { recordNitroClientViewGesture } from "../../connection/backgroundActivity.ts";
 import { useMessages } from "../../i18n/messages.ts";
 import {
   activeNavigationRouteAtom,
@@ -29,6 +30,7 @@ import {
 } from "../../navigation/rootNavigation.ts";
 import { subscribeTabSplitLayout } from "../../navigation/splitView.ts";
 import { environmentPresentations } from "../../state/environments.ts";
+import { toggleOpenCaptain, useCanFoldCaptain } from "../../state/captainFold.ts";
 import { beginNewChat } from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentThreadShells } from "../../state/threads.ts";
@@ -75,6 +77,7 @@ export function HardwareKeyboardCommandProvider() {
     getRegisteredHardwareKeyboardCommands,
     getRegisteredHardwareKeyboardCommands,
   );
+  const canFoldCaptain = useCanFoldCaptain(activeThreadRef);
   const splitControlsKey = useSyncExternalStore(
     subscribeTabSplitLayout,
     () => `${canToggleActiveSidebar() ? 1 : 0}:${canToggleActiveInspector() ? 1 : 0}`,
@@ -156,12 +159,16 @@ export function HardwareKeyboardCommandProvider() {
       commands.add("files");
       commands.add("terminal");
       commands.add("review");
-      if (activeRoute.name !== "ThreadTerminal") commands.add("copyThreadReference");
+      if (activeRoute.name !== "ThreadTerminal") {
+        commands.add("copyThreadReference");
+        if (canFoldCaptain) commands.add("toggleCaptainThreads");
+      }
     }
     return [...commands];
   }, [
     activeRoute.name,
     activeThreadRef,
+    canFoldCaptain,
     captainCommands,
     paletteOpen,
     registeredCommands,
@@ -170,6 +177,9 @@ export function HardwareKeyboardCommandProvider() {
 
   const onCommand = useCallback(
     (command: HardwareKeyboardCommand) => {
+      if (command !== "threadJumpRelease") {
+        recordNitroClientViewGesture();
+      }
       if (command === "threadJumpHold" || command === "threadJumpRelease") {
         threadJumpHints.setModifierHeld(command === "threadJumpHold");
         return;
@@ -243,6 +253,10 @@ export function HardwareKeyboardCommandProvider() {
       }
 
       if (activeThreadRef === null) return;
+      if (command === "toggleCaptainThreads") {
+        toggleOpenCaptain(activeThreadRef);
+        return;
+      }
       if (command === "agents" && activeRoute.name !== "ThreadAgents") {
         openTabDetail("Chats", "ThreadAgents", activeThreadRef);
       } else if (command === "files" && activeRoute.name !== "ThreadFiles") {

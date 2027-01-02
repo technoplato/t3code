@@ -153,7 +153,8 @@ import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesys
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
-import { threadEnvironment } from "../state/threads";
+import { NO_FOLDABLE_CAPTAIN_ATOM } from "@t3tools/client-runtime/state/captain";
+import { foldableCaptainAtom, threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -231,6 +232,7 @@ import {
   useCommandPaletteStore,
 } from "../commandPaletteStore";
 import { getDesktopChatControl, getDesktopSidebarControl } from "../lib/desktopControlBridge";
+import { toggleOpenCaptain } from "./sidebar/collapsedGroups";
 import { setThreadHistoryMenuOpen } from "./sidebar/threadHistoryMenuStore";
 import {
   ISSUES_PANEL_REF,
@@ -686,6 +688,12 @@ function OpenCommandPaletteDialog(props: {
   const serverConfigs = useServerConfigs();
   const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
+  );
+  const canFoldCaptain = useAtomValue(
+    activeThread
+      ? foldableCaptainAtom(scopeThreadRef(activeThread.environmentId, activeThread.id))
+      : NO_FOLDABLE_CAPTAIN_ATOM,
+    (captain) => captain !== null,
   );
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
@@ -2128,6 +2136,19 @@ function OpenCommandPaletteDialog(props: {
   if (activeThread !== null) {
     actionItems.push(...currentThreadPalette.items);
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    if (canFoldCaptain) {
+      actionItems.push({
+        kind: "action",
+        value: "action:toggle-captain-threads",
+        searchTerms: ["captain", "live threads", "fold", "unfold", "expand", "collapse", "sidebar"],
+        title: gt`Toggle live threads on the captain card`,
+        icon: <BotIcon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: "captain.toggleThreads",
+        run: async () => {
+          toggleOpenCaptain(threadRef);
+        },
+      });
+    }
     const hasSubagents =
       activeThread.pendingBackgroundTasks.some((task) => task.kind === "subagent") ||
       (activeThread.runningSubagentCount ?? 0) > 0 ||

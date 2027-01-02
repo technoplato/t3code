@@ -592,6 +592,73 @@ it.layer(NodeServices.layer)("ProviderRoutingService", (it) => {
     }),
   );
 
+  it.effect("keeps a thread off a refused login until the refusal ends, then returns it", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const inHours = (hours: number) => DateTime.formatIso(DateTime.add(now, { hours }));
+      const login = (id: string, weekResetsInHours: number) =>
+        makeAntigravityProvider(id, {
+          usageLimits: {
+            // Newer than the refusal and still showing 11% left, which lifts the cooldown.
+            checkedAt: DateTime.formatIso(DateTime.add(now, { seconds: 1 })),
+            windows: [
+              {
+                id: "gemini-5h",
+                kind: "session",
+                label: "Session",
+                usedPercent: 89,
+                resetsAt: inHours(2),
+              },
+              {
+                id: "gemini-weekly",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent: 39,
+                resetsAt: inHours(weekResetsInHours),
+              },
+            ],
+          },
+        });
+      const layer = makeRoutingLayer({
+        providers: [login("antigravity_late", 101), login("antigravity_soon", 15)],
+        providerInstances: {
+          antigravity_late: { driver: ANTIGRAVITY },
+          antigravity_soon: { driver: ANTIGRAVITY },
+        },
+        stateFilePath: yield* makeTempStateFile,
+        probeCreditLane: () => Effect.succeed({ status: "ok" as const }),
+      });
+
+      yield* Effect.gen(function* () {
+        const routing = yield* ProviderRouting.ProviderRoutingService;
+        const model = "gemini-4-neon";
+        const nextLoginFrom = (current: string, isNewThread = false) => {
+          const instanceId = ProviderInstanceId.make(current);
+          return routing
+            .resolveModelSelection({
+              modelSelection: { instanceId, model },
+              ...(isNewThread ? {} : { preferStickyInstanceId: instanceId }),
+            })
+            .pipe(Effect.map(({ modelSelection }) => String(modelSelection.instanceId)));
+        };
+        assert.strictEqual(yield* nextLoginFrom("antigravity_late"), "antigravity_soon");
+
+        yield* routing.recordLimitHit({
+          instanceId: ProviderInstanceId.make("antigravity_soon"),
+          model,
+          resetAt: inHours(2),
+          reason: "usage_limit",
+        });
+        yield* TestClock.adjust("2 minutes");
+        assert.strictEqual(yield* nextLoginFrom("antigravity_late", true), "antigravity_soon");
+        assert.strictEqual(yield* nextLoginFrom("antigravity_late"), "antigravity_late");
+
+        yield* TestClock.adjust("2 hours");
+        assert.strictEqual(yield* nextLoginFrom("antigravity_late"), "antigravity_soon");
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
   it.effect("keeps a login in use for the models a one-model limit does not cover", () =>
     Effect.gen(function* () {
       const stateFilePath = yield* makeTempStateFile;

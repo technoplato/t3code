@@ -30,6 +30,7 @@ import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
+import { resolveLazyMcpPath, wrapMcpConfigWithLazyMcp } from "./lazyMcp.ts";
 
 export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
   "Open the following link to authenticate the ACP server: ";
@@ -381,34 +382,6 @@ const isSymlink = (fs: FileSystem.FileSystem, filePath: string) =>
   );
 
 const MCP_CONFIG_KEY = "config/mcp_config.json";
-const HTTP_MCP_SERVER_TYPES: ReadonlySet<string> = new Set([
-  "http",
-  "sse",
-  "streamable-http",
-  "streamableHttp",
-]);
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function isLazyMcpCommand(command: string, lazyMcpPath: string): boolean {
-  if (command === lazyMcpPath) return true;
-  const normalized = command.replaceAll("\\", "/");
-  const base = normalized.slice(normalized.lastIndexOf("/") + 1).toLowerCase();
-  return base === "lazy-mcp" || base === "lazy-mcp.exe";
-}
-
-function isSafeLazyMcpServerName(name: string): boolean {
-  return (
-    name.length > 0 &&
-    name !== "--" &&
-    !name.startsWith("-") &&
-    !name.includes("/") &&
-    !name.includes("\\") &&
-    !name.includes("..")
-  );
-}
 
 /**
  * Wraps eligible stdio `mcpServers` entries with `lazy-mcp` so `agy acp` sessions do not eagerly
@@ -419,90 +392,8 @@ export function wrapAntigravityMcpConfigWithLazyMcp(
   rawConfig: string,
   lazyMcpPath: string,
 ): string {
-  const trimmed = rawConfig.trim();
-  if (trimmed.length === 0) return rawConfig;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawConfig);
-  } catch {
-    return rawConfig;
-  }
-  if (!isPlainRecord(parsed) || !isPlainRecord(parsed.mcpServers)) {
-    return rawConfig;
-  }
-  let changed = false;
-  const nextMcpServers: Record<string, unknown> = {};
-  for (const [name, entry] of Object.entries(parsed.mcpServers)) {
-    if (name === "t3-code" || !isSafeLazyMcpServerName(name) || !isPlainRecord(entry)) {
-      nextMcpServers[name] = entry;
-      continue;
-    }
-    const serverType = typeof entry.type === "string" ? entry.type.trim() : undefined;
-    const isHttpOrSse =
-      (serverType !== undefined && HTTP_MCP_SERVER_TYPES.has(serverType)) ||
-      (typeof entry.url === "string" && entry.url.trim().length > 0) ||
-      (typeof entry.serverUrl === "string" && entry.serverUrl.trim().length > 0) ||
-      (typeof entry.httpUrl === "string" && entry.httpUrl.trim().length > 0);
-    const command = typeof entry.command === "string" ? entry.command.trim() : "";
-    const args = entry.args;
-    const hasValidArgs =
-      args === undefined || (Array.isArray(args) && args.every((arg) => typeof arg === "string"));
-    if (
-      entry.disabled === true ||
-      isHttpOrSse ||
-      command.length === 0 ||
-      !hasValidArgs ||
-      isLazyMcpCommand(command, lazyMcpPath)
-    ) {
-      nextMcpServers[name] = entry;
-      continue;
-    }
-    nextMcpServers[name] = {
-      ...entry,
-      command: lazyMcpPath,
-      args: [name, "--", command, ...(args ?? [])],
-    };
-    changed = true;
-  }
-  if (!changed) return rawConfig;
-  return `${JSON.stringify({ ...parsed, mcpServers: nextMcpServers }, null, 2)}\n`;
+  return wrapMcpConfigWithLazyMcp(rawConfig, lazyMcpPath);
 }
-
-const isExecutableLazyMcpFile = (
-  fs: FileSystem.FileSystem,
-  candidate: string,
-  platform: NodeJS.Platform,
-) =>
-  fs.stat(candidate).pipe(
-    Effect.flatMap((info) => {
-      if (info.type !== "File") return Effect.succeed(false);
-      if (platform === "win32") return Effect.succeed(true);
-      if ((info.mode & 0o111) === 0) return Effect.succeed(false);
-      return Effect.promise(() =>
-        NodeFSP.access(candidate, NodeFSP.constants.X_OK).then(
-          () => true,
-          () => false,
-        ),
-      );
-    }),
-    Effect.orElseSucceed(() => false),
-  );
-
-const resolveAntigravityLazyMcpPath = Effect.fn("resolveAntigravityLazyMcpPath")(function* (input: {
-  readonly userHome: string;
-  readonly baseEnv: NodeJS.ProcessEnv;
-  readonly platform: NodeJS.Platform;
-}): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const configured = input.baseEnv.T3_LAZY_MCP_PATH;
-  const candidate =
-    configured !== undefined
-      ? configured.trim()
-      : path.join(input.userHome, "Scribe", "tools", "lazy-mcp");
-  if (candidate.length === 0) return undefined;
-  return (yield* isExecutableLazyMcpFile(fs, candidate, input.platform)) ? candidate : undefined;
-});
 
 /**
  * Materializes a profile-local `config/mcp_config.json` wrapped with `lazy-mcp` when the proxy
@@ -1118,7 +1009,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     profileDirectory: geminiHome,
     userHome,
   });
-  const lazyMcpPath = yield* resolveAntigravityLazyMcpPath({
+  const lazyMcpPath = yield* resolveLazyMcpPath({
     userHome,
     baseEnv: input.baseEnv ?? process.env,
     platform,

@@ -44,7 +44,11 @@ import {
   workingDurationShownMs,
 } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { EnvironmentMachineKind, ScopedProjectRef } from "@t3tools/contracts/environment";
+import type {
+  EnvironmentMachineKind,
+  ScopedProjectRef,
+  ScopedThreadRef,
+} from "@t3tools/contracts/environment";
 import type { ThreadIssueLink } from "@t3tools/contracts/issue";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import { toServerClock } from "@t3tools/client-runtime/clock";
@@ -149,15 +153,26 @@ import type { BulkThreadListHandlers } from "./ThreadListSelectionBar";
 import { threadActiveSubtaskCount } from "../home/useThreadListActions";
 import {
   captainMenuState,
+  captainFolded,
+  captainFoldText,
+  captainHasThreads,
   captainMoveMenu,
   captainOfMenu,
+  captainPreviewLineLabel,
+  captainPreviewText,
   captainRowLine,
+  captainRowPreview,
   captainRowStatus,
   captainsFor,
+  captainThreadsText,
   captainWork,
+  type CaptainThread,
   type CaptainWorker,
   withCaptainRequests,
 } from "@t3tools/client-runtime/state/captain";
+import { toggledGroupsAtom, useToggleCaptainFold } from "../../state/captainFold";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { CaptainRowThreads } from "./CaptainRowThreads";
 import { moveThreadToCaptain, setThreadCaptain } from "./threadCaptainActions";
 import {
   layoutThreadListRowMenuActions,
@@ -288,7 +303,11 @@ const STATUS_LABEL_BY_STATUS: Partial<Record<ThreadListStatus, StatusLabel>> = {
 };
 // Android's Tabler glyphs fill 20 of their 24 units (the filled alarm only 18); SF Symbols and
 // Nitro's Pierre icons fill the whole box, so Android draws a size up to match them.
-const NO_REQUEST_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]);
+const NO_REQUEST_THREADS: ReadonlyArray<EnvironmentThreadShell> = [];
+const NO_REQUEST_THREADS_ATOM = Atom.make(NO_REQUEST_THREADS);
+const NO_CAPTAIN_THREADS_ATOM = Atom.make<ReadonlyArray<CaptainThread>>([]);
+const NO_TOGGLED_GROUPS_ATOM = Atom.make<ReadonlySet<string>>(new Set<string>());
+const CAPTAIN_THREAD_ACTION = "openCaptainThread:";
 const NO_CAPTAIN_WORKERS_ATOM = Atom.make<ReadonlyArray<CaptainWorker>>([]);
 const STATUS_ICON_SIZE = Platform.OS === "android" ? (13 * 24) / 20 : 13;
 const WOKE_ICON_SIZE = Platform.OS === "android" ? (13 * 24) / 18 : 13;
@@ -1716,6 +1735,25 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     ? captainRowStatus(ownStatus, thread, captainWork(captainWorkers, captainNeeds))
     : { status: ownStatus, workingSince: null };
   const captainLine = captainRowLine(thread, captainNeeds, m);
+  // Folder rows and search results have no room for it, and say nothing of it either.
+  const captainCardRef =
+    thread.captain && variant === "card" && !props.preview && !props.searchMatch
+      ? { environmentId: thread.environmentId, threadId: thread.id }
+      : null;
+  const captainPreview = captainRowPreview(
+    useAtomValue(
+      captainCardRef
+        ? environmentThreadShells.captainThreadsAtom(captainCardRef)
+        : NO_CAPTAIN_THREADS_ATOM,
+    ),
+    captainCardRef ? captainNeeds : NO_REQUEST_THREADS,
+  );
+  const captainIsFolded = captainFolded(
+    { environmentId: thread.environmentId, threadId: thread.id },
+    captainPreview,
+    useAtomValue(captainCardRef ? toggledGroupsAtom : NO_TOGGLED_GROUPS_ATOM),
+  );
+  const toggleCaptainFold = useToggleCaptainFold();
   const isUnread = status === "ready" && threadHasUnseenCompletion(thread);
   const showsWoke = status === "ready" && props.wokeAt !== null;
   const liveSyncing = useAtomValue(staleThreadRowEnvironmentIdsAtom, (ids) =>
@@ -1783,7 +1821,12 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     },
     m,
   );
-  const rowAccessibilityLabel = [baseAccessibilityLabel, captainLine?.text, hostPressure?.title]
+  const rowAccessibilityLabel = [
+    baseAccessibilityLabel,
+    captainLine?.text,
+    captainPreviewText(captainPreview, captainIsFolded, m),
+    hostPressure?.title,
+  ]
     .filter(Boolean)
     .join(", ");
 
@@ -1826,6 +1869,18 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     threadCanChangeProject(thread) &&
     thread.archivedAt === null;
   const navigation = useNavigation();
+  const handleToggleCaptain = () => {
+    if (captainCardRef) toggleCaptainFold(captainCardRef, captainPreview);
+  };
+  const handleShowCaptainThreads = () =>
+    navigation.navigate("ThreadAgents", {
+      environmentId: thread.environmentId,
+      threadId: thread.id,
+    });
+  const handleOpenCaptainThread = (ref: ScopedThreadRef) => {
+    const shell = appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref));
+    if (shell) onSelectThread(shell);
+  };
   const handleOpenIssues = useCallback(() => {
     const issues = thread.issues;
     if (!issues || !firstIssue || !issueBadgeLabel) return;
@@ -2743,23 +2798,30 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             query={props.searchQuery ?? ""}
             selected={selected}
           />
-        ) : captainLine ? (
-          <View className="flex-row items-center gap-2">
-            <Text
-              className={cn("min-w-0 flex-1 text-xs", rowItemContent.tone.time)}
-              numberOfLines={1}
-            >
-              {captainLine.text}
-            </Text>
-            {captainLine.working > 0 ? (
-              <View className="flex-row items-center gap-1">
-                <SymbolView name="robot" size={12} tintColorClassName={rowItemContent.tone.icon} />
-                <Text className={cn("text-xs tabular-nums", rowItemContent.tone.text)}>
-                  {captainLine.working}
-                </Text>
-              </View>
-            ) : null}
-          </View>
+        ) : captainLine || captainHasThreads(captainPreview) ? (
+          <CaptainRowThreads
+            status={captainLine?.text ?? null}
+            working={captainLine?.working ?? 0}
+            preview={captainPreview}
+            folded={captainIsFolded}
+            tone={rowItemContent.tone}
+            selected={selected}
+            interactive={!selectionMode}
+            reachesUp={
+              !showsWoke &&
+              !hostPressure &&
+              VISIBLE_ROW_LINES.every(
+                (line) =>
+                  !rowLayout[line].some((token) => token.id === "title") ||
+                  !rowLayout[line].some(
+                    (token) => token.id === "pullRequest" || token.id === "issues",
+                  ),
+              )
+            }
+            onToggle={handleToggleCaptain}
+            onShowAll={handleShowCaptainThreads}
+            onOpen={handleOpenCaptainThread}
+          />
         ) : null
       }
     />
@@ -2857,8 +2919,33 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
     },
   });
   // iOS exposes the menu around the row to VoiceOver, not the row, so both carry the actions.
+  const captainAccessibilityActions =
+    selectionMode || !captainHasThreads(captainPreview)
+      ? []
+      : [
+          ...(captainIsFolded
+            ? []
+            : captainPreview.lines
+                .filter((line) => line.state === "needs-you")
+                .map((line) => ({
+                  name: `${CAPTAIN_THREAD_ACTION}${scopedThreadKey(line.environmentId, line.threadId)}`,
+                  label: `${line.title}: ${captainPreviewLineLabel(line, m)}`,
+                }))),
+          ...(captainPreview.total > 0
+            ? [{ name: "showCaptainThreads", label: captainThreadsText(captainPreview.total, m) }]
+            : []),
+          ...(captainPreview.lines.length > 0
+            ? [
+                {
+                  name: "toggleCaptainThreads",
+                  label: captainFoldText(captainPreview, captainIsFolded, m),
+                },
+              ]
+            : []),
+        ];
   const rowAccessibility = (swipe?: ThreadSwipeAccessibility) => ({
     accessibilityActions: [
+      ...captainAccessibilityActions,
       ...(variant === "card" || props.outline ? rowAccessibilityActions : slimAccessibilityActions),
       ...(swipe?.accessibilityActions ?? []),
     ],
@@ -2866,6 +2953,14 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       if (event.nativeEvent.actionName === "openPullRequests") handleOpenPullRequests();
       if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
       if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
+      if (event.nativeEvent.actionName === "showCaptainThreads") handleShowCaptainThreads();
+      if (event.nativeEvent.actionName === "toggleCaptainThreads") handleToggleCaptain();
+      const asking = captainPreview.lines.find(
+        (line) =>
+          event.nativeEvent.actionName ===
+          `${CAPTAIN_THREAD_ACTION}${scopedThreadKey(line.environmentId, line.threadId)}`,
+      );
+      if (asking) handleOpenCaptainThread(asking);
       if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {
         showThreadHostPressureNote(hostPressure);
       }

@@ -16,6 +16,7 @@ import * as Option from "effect/Option";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { mSource } from "gt-i18n";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { PrimaryConnectionTarget } from "../connection/model.ts";
@@ -28,7 +29,18 @@ import { canSnooze, effectiveSnoozed } from "./threadSettled.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
 import { resolveThreadListRowStatus, resolveThreadListStatus } from "./threadStatus.ts";
-import { captainsFor, createCaptainRequestAtoms, pickCaptainRequest } from "./captain.ts";
+import {
+  captainFolded,
+  captainFoldText,
+  captainHasThreads,
+  captainPreviewText,
+  captainRowPreview,
+  captainsFor,
+  createCaptainRequestAtoms,
+  createFoldableCaptainAtom,
+  pickCaptainRequest,
+  toggleCaptainFold,
+} from "./captain.ts";
 import { threadKey } from "./entities.ts";
 import type { PendingThreadRequests } from "./threadRequests.ts";
 import {
@@ -582,6 +594,197 @@ describe("v2 thread shell lists", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("previews a captain's live threads, those that need the user first", () => {
+    const { registry, threads, snapshotAtom, connectionPhaseAtom } = makeHarness();
+    const captain = { ...v2ThreadShell, captain: { promotedAt: DateTime.formatIso(v2Now) } };
+    const running = { status: "running" as const, activityRunStatus: "running" as const };
+    const child = (
+      id: string,
+      shell: Partial<OrchestrationV2ThreadShell> = {},
+      lineage: Partial<OrchestrationV2ThreadShell["lineage"]> = {},
+    ): OrchestrationV2ThreadShell => ({
+      ...v2ThreadShell,
+      status: "completed",
+      activityRunStatus: null,
+      ...shell,
+      id: ThreadId.make(id),
+      title: id,
+      lineage: {
+        ...v2ThreadShell.lineage,
+        parentThreadId: captain.id,
+        relationshipToParent: "subagent",
+        ...lineage,
+      },
+    });
+    const show = (...shells: ReadonlyArray<OrchestrationV2ThreadShell>) =>
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        threads: [captain, ...shells],
+      });
+    const ref = { environmentId, threadId: captain.id };
+    const threadsAtom = threads.captainThreadsAtom(ref);
+    using _mounted = { [Symbol.dispose]: registry.mount(threadsAtom) };
+
+    const nested = child(
+      "nested",
+      {
+        pendingRuntimeRequest: {
+          id: RuntimeRequestId.make("nested-request"),
+          kind: "user_input",
+          createdAt: v2Now,
+          blocking: false,
+        },
+      },
+      { parentThreadId: ThreadId.make("working") },
+    );
+    const busy = [
+      child("failed", { status: "failed" }),
+      child("idle"),
+      child("working", running),
+      child("working too", running),
+      nested,
+      child("side", running, { relationshipToParent: "fork", sideChat: true }),
+      child("archived", { ...running, archivedAt: v2Now }),
+    ];
+    show(...busy);
+    const listed = registry.get(threadsAtom);
+    expect(
+      Object.fromEntries(listed.map(({ title, state, place }) => [title, `${place} ${state}`])),
+    ).toEqual({
+      failed: "own failed",
+      idle: "own idle",
+      working: "own working",
+      "working too": "own working",
+      nested: "nested idle",
+      side: "side working",
+    });
+
+    // A streaming child changes its shell many times a second; the card must not redraw for it.
+    show(...busy.map((shell) => ({ ...shell, updatedAt: DateTime.add(v2Now, { seconds: 5 }) })));
+    expect(registry.get(threadsAtom)).toBe(listed);
+
+    const needsYou = [presentThreadShell(environmentId, nested)];
+    const preview = captainRowPreview(listed, needsYou);
+    expect(preview.lines.map(({ title, state }) => `${title}: ${state}`)).toEqual([
+      "nested: needs-you",
+      "working: working",
+      "working too: working",
+    ]);
+    expect({ more: preview.more, total: preview.total }).toEqual({ more: 1, total: 5 });
+    expect(captainPreviewText(preview, false, mSource)).toBe(
+      "nested: Has a question, working: Working, working too: Working, +1 more, 5 threads",
+    );
+    expect(captainPreviewText(preview, true, mSource)).toBe("1 failed, 5 threads");
+
+    const foldable = createFoldableCaptainAtom({
+      threadShellAtom: threads.threadShellAtom,
+      runningCaptainAtom: () => Atom.make(presentThreadShell(environmentId, captain)),
+      captainThreadsAtom: threads.captainThreadsAtom,
+      captainRequestThreadsAtom: () => Atom.make(needsYou),
+    });
+    expect(registry.get(foldable(ref))).toEqual({ ref, preview });
+    expect(registry.get(foldable({ environmentId, threadId: ThreadId.make("working") }))).toEqual({
+      ref,
+      preview,
+    });
+
+    // A settled or archived captain has no card to fold.
+    for (const gone of [{ settledOverride: "settled" as const }, { archivedAt: v2Now }]) {
+      const quiet = createFoldableCaptainAtom({
+        threadShellAtom: () =>
+          Atom.make(presentThreadShell(environmentId, { ...captain, ...gone })),
+        runningCaptainAtom: () => Atom.make(null),
+        captainThreadsAtom: threads.captainThreadsAtom,
+        captainRequestThreadsAtom: () => Atom.make(needsYou),
+      });
+      expect(registry.get(quiet(ref))).toBeNull();
+    }
+
+    // Work on a machine out of reach can be over by now.
+    registry.set(connectionPhaseAtom(environmentId), "reconnecting");
+    expect(
+      captainRowPreview(registry.get(threadsAtom), []).lines.map(({ title }) => title),
+    ).toEqual(["failed"]);
+  });
+
+  it("starts a busy captain open and a quiet one folded, each with its own saved toggle", () => {
+    const captain = { environmentId, threadId: ThreadId.make("captain") };
+    const thread = (state: "working" | "failed" | "idle") => ({
+      environmentId,
+      threadId: ThreadId.make(state),
+      title: state,
+      state,
+      place: "own" as const,
+    });
+    const busy = captainRowPreview([thread("idle"), thread("working"), thread("failed")], []);
+    const failed = captainRowPreview([thread("failed")], []);
+    const idle = captainRowPreview([thread("idle")], []);
+    const folded = (toggled: readonly string[]) =>
+      [busy, failed, idle].map((preview) => captainFolded(captain, preview, new Set(toggled)));
+
+    expect(folded([])).toEqual([false, true, true]);
+    const closed = toggleCaptainFold([], captain, busy);
+    expect(folded(closed)).toEqual([true, true, true]);
+    expect(folded(toggleCaptainFold(closed, captain, failed))).toEqual([true, false, true]);
+    expect(toggleCaptainFold(closed, captain, busy)).toEqual([]);
+
+    // A folded card still says that something failed, and its button names what it shows.
+    expect(captainPreviewText(failed, true, mSource)).toBe("1 failed, 1 thread");
+    expect(captainFoldText(failed, true, mSource)).toBe("Show failed threads");
+    expect(captainFoldText(busy, true, mSource)).toBe("Show live threads");
+  });
+
+  it("names every thread a captain's card counts as needing the user, oldest request first", () => {
+    const asks = (
+      id: string,
+      request: Partial<NonNullable<OrchestrationV2ThreadShell["pendingRuntimeRequest"]>> | null,
+    ) =>
+      presentThreadShell(environmentId, {
+        ...v2ThreadShell,
+        id: ThreadId.make(id),
+        title: id,
+        pendingRuntimeRequest: request && {
+          id: RuntimeRequestId.make(id),
+          kind: "user_input",
+          createdAt: v2Now,
+          blocking: false,
+          ...request,
+        },
+      });
+    const side = {
+      environmentId,
+      threadId: ThreadId.make("side chat"),
+      title: "side chat",
+      state: "working" as const,
+      place: "side" as const,
+    };
+
+    // Its only thread is a side chat, which its thread count leaves out.
+    const lone = captainRowPreview([side], [asks("side chat", {})]);
+    expect({ total: lone.total, lines: lone.lines.length }).toEqual({ total: 0, lines: 1 });
+    expect(captainHasThreads(lone)).toBe(true);
+    expect(
+      captainFolded({ environmentId, threadId: ThreadId.make("captain") }, lone, undefined),
+    ).toBe(false);
+    expect(captainPreviewText(lone, false, mSource)).toBe("side chat: Has a question");
+    expect(captainHasThreads(captainRowPreview([], []))).toBe(false);
+
+    // A thread the tag filter hides is not listed, yet the card counts its request.
+    const all = captainRowPreview(
+      [side],
+      [
+        asks("hidden", { kind: "command" }),
+        asks("secret", { userOnly: true }),
+        asks("sign-in", null),
+        asks("side chat", {}),
+      ],
+      4,
+    );
+    expect(captainPreviewText(all, false, mSource)).toBe(
+      "hidden: Needs approval, secret: Needs you, sign-in: Needs you, side chat: Has a question",
+    );
   });
 
   it("rolls a side chat's questions and approvals up to its parent row", () => {

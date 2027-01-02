@@ -7,14 +7,17 @@ import {
   type ProvenanceLookupResult,
 } from "@t3tools/contracts/provenance";
 import * as NetService from "@t3tools/shared/Net";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestConsole from "effect/testing/TestConsole";
 
 import { runCliWith } from "../binCli.ts";
+import * as ServerConfig from "../config.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { formatProvenanceNarrow, parseTargetSpec } from "./provenance.ts";
 
@@ -186,6 +189,44 @@ describe("CLI provenance & blame", () => {
         const headPayload = JSON.parse(lines[2]!) as ProvenanceLookupResult;
         assert.strictEqual(headPayload.entries.length, 1);
         assert.strictEqual(headPayload.entries[0]!.commitSha, sha);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(Layer.merge(CliTestLayer, Layer.fresh(TestConsole.layer))),
+      ),
+  );
+
+  it.live(
+    "returns empty moments cleanly when reading a pre-195 readonly DB without moment table",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-prov-pre195-" }),
+        );
+        const derived = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+        yield* fs.makeDirectory(derived.stateDir, { recursive: true });
+
+        // Create an existing pre-195 SQLite file lacking the `moment` table.
+        yield* SqlClient.SqlClient.pipe(
+          Effect.flatMap((sql) => sql`CREATE TABLE dummy_pre195 (id TEXT PRIMARY KEY)`),
+          Effect.provide(NodeSqliteClient.layer({ filename: derived.dbPath })),
+        );
+
+        yield* runCliWith(
+          ["provenance", "message", "msg-missing", "--base-dir", baseDir, "--json"],
+          {
+            version: "0.0.0",
+          },
+        );
+
+        const lines = (yield* TestConsole.logLines).map(String);
+        assert.strictEqual(lines.length, 1);
+        const payload = JSON.parse(lines[0]!) as {
+          readonly schemaVersion: number;
+          readonly moments: ReadonlyArray<unknown>;
+        };
+        assert.strictEqual(payload.schemaVersion, PROVENANCE_SCHEMA_VERSION);
+        assert.deepStrictEqual(payload.moments, []);
       }).pipe(
         Effect.scoped,
         Effect.provide(Layer.merge(CliTestLayer, Layer.fresh(TestConsole.layer))),

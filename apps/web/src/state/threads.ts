@@ -1,5 +1,6 @@
 import {
   createCaptainRequestAtoms,
+  createFoldableCaptainAtom,
   createRunningCaptainAtom,
 } from "@t3tools/client-runtime/state/captain";
 import { createChildThreadApprovalsAtom } from "@t3tools/client-runtime/state/thread-requests";
@@ -114,6 +115,12 @@ export const { captainRequestThreadsAtom, captainRequestsAtom, shownCaptainReque
   });
 export const runningCaptainAtom = createRunningCaptainAtom({
   threadShellAtom: environmentThreadShells.quietThreadShellAtom,
+});
+export const foldableCaptainAtom = createFoldableCaptainAtom({
+  threadShellAtom: environmentThreadShells.quietThreadShellAtom,
+  runningCaptainAtom,
+  captainThreadsAtom: environmentThreadShells.captainThreadsAtom,
+  captainRequestThreadsAtom,
 });
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(

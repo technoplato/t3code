@@ -2718,6 +2718,8 @@ function ThreadDetailBody(
     contentPresentation: props.contentPresentation,
     syncing: props.syncing,
     threadTitle: props.selectedThread.title,
+    isCaptain,
+    unreadWatermarkMs: traversalState.unreadWatermarkMs,
     latestRun: props.activityRun,
     activeWorkStartedAt: props.activeWorkStartedAt,
     runlessWorkActive: props.runlessWorkActive ?? false,

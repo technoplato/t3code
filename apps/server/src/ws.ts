@@ -338,6 +338,7 @@ import * as UpdateDelayLog from "./observability/UpdateDelayLog.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ClientViewExport from "./background/ClientViewExport.ts";
 import * as RemoteOpenService from "./remoteOpen/RemoteOpenService.ts";
+import * as TandemListenService from "./tandem/TandemListenService.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
@@ -1320,6 +1321,11 @@ const SERVER_LIFECYCLE_TELEMETRY_WS_RPC_TAGS = [
   WS_METHODS.remoteOpenListDevices,
   WS_METHODS.remoteOpenThread,
   WS_METHODS.subscribeRemoteOpenEvents,
+  WS_METHODS.tandemListenStart,
+  WS_METHODS.tandemListenStop,
+  WS_METHODS.tandemListenCancel,
+  WS_METHODS.tandemListenStatus,
+  WS_METHODS.subscribeTandemListen,
   WS_METHODS.serverGetResourceTelemetryHistory,
   WS_METHODS.serverRetryResourceTelemetry,
   WS_METHODS.subscribeResourceTelemetry,
@@ -1602,6 +1608,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       readonly acceptCompactItemBodies?: boolean;
       readonly acceptPrunedOffWindowMessages?: boolean;
       readonly acceptHistoryGap?: boolean;
+      readonly acceptCaptainView?: boolean;
     },
     preloadAdapter?: ProviderRegistry.ProviderRegistry["Service"]["preloadAdapter"],
   ) {
@@ -1706,6 +1713,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
                   : false,
               pruneOffWindowMessages,
               detachPrompt: input.acceptHistoryGap === true,
+              captainConversation: input.acceptCaptainView === true,
               userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
             })
           : threadManagement.getThreadSnapshot(input.threadId)
@@ -2542,6 +2550,7 @@ export const layerServerConfigWsRpc = (options: {
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
           threadSnapshotPagination: true,
+          captainConversationHistory: true,
           threadFind: true,
           threadFindProgressive: true,
           threadFindServerSkills: true,
@@ -3047,6 +3056,7 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
       const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
       const clientViewExport = yield* ClientViewExport.ClientViewExport;
       const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
+      const tandemListen = yield* TandemListenService.TandemListenService;
       const remoteOpenConnectionId = RpcClientId.make(nextRemoteOpenConnectionId++);
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
       const rpcClientIds = yield* Ref.make(new Set<RpcClientId>());
@@ -3055,14 +3065,12 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
           Effect.flatMap((clientIds) =>
             Effect.forEach(
               clientIds,
-              (clientId) =>
-                backgroundPolicy
-                  .removeRpcClient(currentSessionId, clientId)
-                  .pipe(
-                    Effect.andThen(clientViewExport.removeRpcClient(currentSessionId, clientId)),
-                  ),
+              (clientId) => backgroundPolicy.removeRpcClient(currentSessionId, clientId),
               { discard: true },
             ),
+          ),
+          Effect.andThen(
+            clientViewExport.removeRpcClient(currentSessionId, remoteOpenConnectionId),
           ),
           Effect.andThen(remoteOpen.removeRpcClient(currentSessionId, remoteOpenConnectionId)),
           Effect.ignore,
@@ -3089,10 +3097,11 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
               ),
             ),
             // Apart from the lease: the background policy never reads the view.
+            // Per-connection id keeps closing one tab/window from dropping another's live view.
             Effect.andThen(
               clientViewExport.reportClientActivity(
                 currentSessionId,
-                RpcClientId.make(metadata.client.id),
+                remoteOpenConnectionId,
                 input,
               ),
             ),
@@ -3104,6 +3113,11 @@ export const layerServerLifecycleAndTelemetryWsRpc = (currentSessionId: AuthSess
           Effect.map(remoteOpen.listDevices, (devices) => ({ devices: [...devices] })),
         [WS_METHODS.remoteOpenThread]: (input) => remoteOpen.openThread(input),
         [WS_METHODS.subscribeRemoteOpenEvents]: (_input) => remoteOpen.streamEvents,
+        [WS_METHODS.tandemListenStart]: (input) => tandemListen.start(input),
+        [WS_METHODS.tandemListenStop]: (input) => tandemListen.stop(input),
+        [WS_METHODS.tandemListenCancel]: (input) => tandemListen.cancel(input),
+        [WS_METHODS.tandemListenStatus]: (_input) => tandemListen.status,
+        [WS_METHODS.subscribeTandemListen]: (_input) => tandemListen.streamEvents,
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
@@ -4280,6 +4294,25 @@ const layerWsRpc = (
                   paths: [],
                 }),
               onSome: (service) => service.filesWithProvenance(input),
+            }),
+          [WS_METHODS.provenanceMessageMoments]: (input) =>
+            Option.match(provenance, {
+              onNone: () =>
+                Effect.succeed({
+                  schemaVersion: PROVENANCE_SCHEMA_VERSION,
+                  moments: [],
+                }),
+              onSome: (service) => service.messageMoments(input),
+            }),
+          [WS_METHODS.provenanceSubscribeMessageMoments]: (input) =>
+            Option.match(provenance, {
+              onNone: () =>
+                Stream.make({
+                  schemaVersion: PROVENANCE_SCHEMA_VERSION,
+                  kind: "snapshot" as const,
+                  moments: [],
+                }),
+              onSome: (service) => service.subscribeMessageMoments(input),
             }),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
@@ -5557,8 +5590,9 @@ export const layer = Layer.unwrap(
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const sql = yield* SqlClient.SqlClient;
-    // A Context.Reference: read per connection, it would resolve to its no-op default.
+    // Context.Reference services: read per connection, they would resolve to their no-op defaults.
     const remoteOpen = yield* RemoteOpenService.RemoteOpenService;
+    const tandemListen = yield* TandemListenService.TandemListenService;
     return makeWsRoute((connection) =>
       RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
         Effect.provide(
@@ -5580,9 +5614,10 @@ export const layer = Layer.unwrap(
               Layer.provide(DefectReporter.layer),
               Layer.provide(AcpRegistrySessions.layer),
               Layer.provide(
-                Layer.merge(
+                Layer.mergeAll(
                   Layer.succeed(SqlClient.SqlClient, sql),
                   Layer.succeed(RemoteOpenService.RemoteOpenService, remoteOpen),
+                  Layer.succeed(TandemListenService.TandemListenService, tandemListen),
                 ),
               ),
               // Installs outlive the connection that started them and lock across clients.

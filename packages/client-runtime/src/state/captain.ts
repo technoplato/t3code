@@ -10,8 +10,9 @@ import {
   type ThreadCaptain,
 } from "@t3tools/contracts/orchestrationV2";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { isShownByCaptain } from "@t3tools/shared/captainConversation";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
-import { CAPTAIN_ROLE_ITEM_PREFIX, sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
+import { sentMessageFromToolItem } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -32,7 +33,8 @@ import type {
   ThreadPendingApproval,
   ThreadPendingUserInput,
 } from "./threadRequests.ts";
-import { resolveSubagentMetadata } from "./subagentDisplay.ts";
+import { formatSubagentDisplayTitle, resolveSubagentMetadata } from "./subagentDisplay.ts";
+import { threadGroupCollapsed, toggleThreadGroupCollapse } from "./threadGroups.ts";
 import { isAnsweringChildQuestion } from "./threadShell.ts";
 import type { ThreadListStatus } from "./threadStatus.ts";
 import type { ThreadSubagentOverviewRow } from "./threadSubagents.ts";
@@ -128,39 +130,6 @@ export const canRemoveFromCaptain = (
 
 type Row = OrchestrationV2ProjectedTurnItem;
 
-/** Cards only the user can answer, failures, and the user's own Stop: T3 shows these, not the captain. */
-const SHOWN_TYPES: ReadonlySet<Row["item"]["type"]> = new Set([
-  "error",
-  "feedback_request",
-  "handoff_request",
-  "link_request",
-  "run_interrupt_request",
-  "secret_request",
-]);
-
-function isShownByCaptain({ item }: ThreadStructureVisibleTurnItem, promotedAtMs: number): boolean {
-  // The quiet thread leaves `updatedAt` off replies; one without any time stays hidden.
-  const at = item.startedAt ?? ("updatedAt" in item ? item.updatedAt : null);
-  if (at !== null && DateTime.toEpochMillis(at) < promotedAtMs) return true;
-  switch (item.type) {
-    case "user_message":
-      return item.createdBy === "user";
-    case "dynamic_tool":
-      return item.status === "completed" && sentMessageFromToolItem(item) !== undefined;
-    case "system_notice":
-      // A move that was undone before the captain heard of it leaves a cancelled marker.
-      return item.id.startsWith(CAPTAIN_ROLE_ITEM_PREFIX) && item.status !== "cancelled";
-    // A lost session is handed to the same model again, which changes nothing for the user.
-    case "handoff":
-      return (
-        item.fromProviderInstanceIds.some((id) => id !== item.toProviderInstanceId) ||
-        item.fromModelSelections?.some(({ model }) => model !== item.toModel) === true
-      );
-    default:
-      return SHOWN_TYPES.has(item.type);
-  }
-}
-
 // Feeds reuse their last build while they get the same array, so the same rows give the same one.
 const selected = new WeakMap<
   ReadonlyArray<ThreadStructureVisibleTurnItem>,
@@ -180,7 +149,7 @@ export function selectCaptainConversation<R extends ThreadStructureVisibleTurnIt
   // Filled below from these same rows, so what it holds are `R`s.
   if (previous?.promotedAt === captain.promotedAt) return previous.shown as ReadonlyArray<R>;
   const promotedAtMs = Date.parse(captain.promotedAt);
-  const shown = rows.filter((row) => isShownByCaptain(row, promotedAtMs));
+  const shown = rows.filter(({ item }) => isShownByCaptain(item, promotedAtMs));
   selected.set(rows, { promotedAt: captain.promotedAt, shown });
   return shown;
 }
@@ -876,4 +845,279 @@ export function withCaptainRequests<
   if (requestThreads.length === 0 || captain.pendingSubagentRequest != null) return captain;
   const approval = requestThreads.some((thread) => thread.hasPendingApprovals);
   return { ...captain, pendingSubagentRequest: approval ? "approval" : "user_input" };
+}
+
+/**
+ * Label rendered on the horizontal read/unread boundary above the first unread captain message.
+ * Marked in client-runtime so Web, Desktop, apps/mobile, and apps/mobile-nitro share one key.
+ */
+export const CAPTAIN_UNREAD_DIVIDER_LABEL = msg({ context: "unread messages divider" })`New`;
+
+export type CaptainMessageSeparatorKind = "consecutive" | "unread";
+
+export type CaptainSeparatorRowInput =
+  | {
+      readonly id: string;
+      readonly type: string;
+      readonly createdAt?: string | null | undefined;
+    }
+  | {
+      readonly id: string;
+      readonly kind: string;
+      readonly createdAt?: string | null | undefined;
+    };
+
+export interface DeriveCaptainMessageSeparatorsInput {
+  readonly isCaptain: boolean;
+  readonly rows: ReadonlyArray<CaptainSeparatorRowInput>;
+  /** Pre-visit or mid-session read watermark (epoch ms) from `ThreadTraversalState`. */
+  readonly unreadWatermarkMs: number | null | undefined;
+}
+
+const EMPTY_CAPTAIN_MESSAGE_SEPARATORS: ReadonlyMap<string, CaptainMessageSeparatorKind> =
+  new Map();
+
+function parseSeparatorTimestampMs(value: string | null | undefined): number | null {
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Hairline & "New" dividers above captain messages (R655 #3380-#3384: "maybe a thin gray divider
+ * between messages... hard to see which one have I read and which not", https://og.pisspoursoftware.xyz/recording/d92e9aac-701b-430f-9545-051d0a7d10aa/section/01a2d539-7875-790b-a855-4459cf531f32?t=28771.646).
+ */
+export function deriveCaptainMessageSeparators(
+  input: DeriveCaptainMessageSeparatorsInput,
+): ReadonlyMap<string, CaptainMessageSeparatorKind> {
+  if (!input.isCaptain || input.rows.length === 0) {
+    return EMPTY_CAPTAIN_MESSAGE_SEPARATORS;
+  }
+
+  const watermarkMs =
+    typeof input.unreadWatermarkMs === "number" && Number.isFinite(input.unreadWatermarkMs)
+      ? input.unreadWatermarkMs
+      : null;
+
+  let separators: Map<string, CaptainMessageSeparatorKind> | null = null;
+  let previousWasCaptainMessage = false;
+  let unreadBoundaryPlaced = false;
+
+  for (const row of input.rows) {
+    const discriminator = "kind" in row ? row.kind : row.type;
+    if (discriminator !== "sent-message") {
+      previousWasCaptainMessage = false;
+      continue;
+    }
+
+    const createdAtMs = parseSeparatorTimestampMs(row.createdAt);
+    const isUnread = watermarkMs !== null && createdAtMs !== null && createdAtMs > watermarkMs;
+
+    if (isUnread && !unreadBoundaryPlaced) {
+      separators ??= new Map();
+      separators.set(row.id, "unread");
+      unreadBoundaryPlaced = true;
+    } else if (previousWasCaptainMessage) {
+      separators ??= new Map();
+      separators.set(row.id, "consecutive");
+    }
+
+    previousWasCaptainMessage = true;
+  }
+
+  return separators ?? EMPTY_CAPTAIN_MESSAGE_SEPARATORS;
+}
+
+/** A thread under a captain, as little of it as the captain's card draws. */
+export interface CaptainThread extends ScopedThreadRef {
+  readonly title: string;
+  readonly state: "working" | "waiting" | "failed" | "idle";
+  /** Its own, one of a thread it runs, or a side chat, which its thread count leaves out. */
+  readonly place: "own" | "nested" | "side";
+}
+
+export interface CaptainPreviewLine extends Omit<CaptainThread, "state" | "place"> {
+  readonly state: "needs-you" | "working" | "waiting" | "failed";
+  /** What a thread that needs the user asks for. */
+  readonly requestKind?: "approval" | "question" | "action";
+}
+
+export interface CaptainPreview {
+  readonly lines: ReadonlyArray<CaptainPreviewLine>;
+  /** Threads that would have a line too, were there room. */
+  readonly more: number;
+  /** All its threads, idle ones included. Side chats are left out, so a line can stand at zero. */
+  readonly total: number;
+  readonly failed: number;
+}
+
+/** Whether a captain's card has anything to fold or to open a list of. */
+export const captainHasThreads = (preview: CaptainPreview): boolean =>
+  preview.total > 0 || preview.lines.length > 0;
+
+function captainRequestKind(
+  thread: EnvironmentThreadShell,
+): NonNullable<CaptainPreviewLine["requestKind"]> {
+  const request = thread.source.pendingRuntimeRequest;
+  // A secret, a sign-in or a wait the user has to end is no question to answer.
+  if (!request || request.kind === "auth_refresh" || request.userOnly === true) return "action";
+  return request.kind === "user_input" ? "question" : "approval";
+}
+
+/**
+ * The threads a captain's card names: those that need the user first, from anywhere below it, then
+ * its own by how much they matter now, to agree with the number it says are working.
+ */
+export function captainRowPreview(
+  threads: ReadonlyArray<CaptainThread>,
+  needsYou: ReadonlyArray<EnvironmentThreadShell>,
+  limit = 3,
+): CaptainPreview {
+  // The card's count of threads that need the user reads the same list, hidden ones included.
+  const waiting = threadKeys(needsYou);
+  const asking = needsYou.map((thread): CaptainPreviewLine => ({
+    environmentId: thread.environmentId,
+    threadId: thread.id,
+    title: formatSubagentDisplayTitle(thread.title),
+    state: "needs-you",
+    requestKind: captainRequestKind(thread),
+  }));
+  const ranked: Record<"working" | "waiting" | "failed", CaptainPreviewLine[]> = {
+    working: [],
+    waiting: [],
+    failed: [],
+  };
+  let total = 0;
+  for (const { place, state, ...thread } of threads) {
+    if (place !== "side") total += 1;
+    if (place === "own" && state !== "idle" && !waiting.has(threadKey(thread))) {
+      ranked[state].push({ ...thread, state });
+    }
+  }
+  const live = [...asking, ...ranked.working, ...ranked.waiting, ...ranked.failed];
+  return {
+    lines: live.slice(0, limit),
+    more: Math.max(0, live.length - limit),
+    total,
+    failed: ranked.failed.length,
+  };
+}
+
+export function captainPreviewLineLabel(line: CaptainPreviewLine, resolve: M): string {
+  switch (line.state) {
+    case "needs-you":
+      return line.requestKind === "approval"
+        ? resolve(msg("Needs approval"))
+        : line.requestKind === "question"
+          ? resolve(msg("Has a question"))
+          : resolve(msg("Needs you"));
+    case "working":
+      return resolve(msg("Working"));
+    case "waiting":
+      return resolve(msg("Waiting"));
+    case "failed":
+      return resolve(msg("Failed"));
+  }
+}
+
+export const captainMoreText = (more: number, resolve: M): string =>
+  resolve(msg`+${{ count: more }} more`);
+
+export const captainThreadsText = (total: number, resolve: M): string =>
+  resolve(
+    msg`${plural(
+      { count: total },
+      {
+        one: part`${{ count: total }} thread`,
+        other: part`${{ count: total }} threads`,
+      },
+    )}`,
+  );
+
+export const captainFailedText = (failed: number, resolve: M): string =>
+  resolve(msg`${{ count: failed }} failed`);
+
+/** What a screen reader says of a captain's threads, after the captain's status. */
+export function captainPreviewText(preview: CaptainPreview, folded: boolean, resolve: M): string {
+  const parts = folded
+    ? []
+    : preview.lines.map((line) => `${line.title}: ${captainPreviewLineLabel(line, resolve)}`);
+  if (!folded && preview.more > 0) parts.push(captainMoreText(preview.more, resolve));
+  if (folded && preview.failed > 0) parts.push(captainFailedText(preview.failed, resolve));
+  if (preview.total > 0) parts.push(captainThreadsText(preview.total, resolve));
+  return parts.join(", ");
+}
+
+// A card starts open while threads are live and closed once only failures are left. Each of the two
+// has its own saved toggle, or a card folded while busy would spring open when the work ends.
+const captainFoldSection = (preview: CaptainPreview) =>
+  preview.lines[0] === undefined || preview.lines[0].state === "failed" ? "settled" : "active";
+
+const captainFoldId = (captain: ScopedThreadRef) => `captain:${threadKey(captain)}`;
+
+export const captainFolded = (
+  captain: ScopedThreadRef,
+  preview: CaptainPreview,
+  toggled: ReadonlySet<string> | undefined,
+): boolean =>
+  preview.lines.length === 0 ||
+  threadGroupCollapsed(captainFoldSection(preview), captainFoldId(captain), toggled);
+
+export const toggleCaptainFold = (
+  toggled: readonly string[],
+  captain: ScopedThreadRef,
+  preview: CaptainPreview,
+): string[] =>
+  toggleThreadGroupCollapse(toggled, captainFoldSection(preview), captainFoldId(captain));
+
+export function captainFoldText(preview: CaptainPreview, folded: boolean, resolve: M): string {
+  if (captainFoldSection(preview) === "settled") {
+    return folded ? resolve(msg("Show failed threads")) : resolve(msg("Hide failed threads"));
+  }
+  return folded ? resolve(msg("Show live threads")) : resolve(msg("Hide live threads"));
+}
+
+/** A captain whose card has threads to fold. */
+export interface FoldableCaptain {
+  readonly ref: ScopedThreadRef;
+  readonly preview: CaptainPreview;
+}
+
+/** For a screen with no thread open. */
+export const NO_FOLDABLE_CAPTAIN_ATOM = Atom.make<FoldableCaptain | null>(null);
+
+/**
+ * The captain a thread belongs to, itself or the one that runs it, with what its card can fold.
+ * Null with nothing to fold, so a shortcut for it stays free.
+ */
+export function createFoldableCaptainAtom(input: {
+  readonly threadShellAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>;
+  readonly runningCaptainAtom: (ref: ScopedThreadRef) => Atom.Atom<EnvironmentThreadShell | null>;
+  readonly captainThreadsAtom: (ref: ScopedThreadRef) => Atom.Atom<ReadonlyArray<CaptainThread>>;
+  readonly captainRequestThreadsAtom: (
+    ref: ScopedThreadRef,
+  ) => Atom.Atom<ReadonlyArray<EnvironmentThreadShell>>;
+}) {
+  const family = Atom.family((key: string) =>
+    Atom.make((get): FoldableCaptain | null => {
+      const ref = parseThreadKey(key);
+      const open = get(input.threadShellAtom(ref));
+      const captain = open?.captain ? open : get(input.runningCaptainAtom(ref));
+      // Only a card lists threads, and a settled or archived captain has none.
+      if (
+        captain === null ||
+        captain.archivedAt !== null ||
+        captain.settledOverride === "settled"
+      ) {
+        return null;
+      }
+      const captainRef = { environmentId: captain.environmentId, threadId: captain.id };
+      const preview = captainRowPreview(
+        get(input.captainThreadsAtom(captainRef)),
+        get(input.captainRequestThreadsAtom(captainRef)),
+      );
+      return preview.lines.length === 0 ? null : { ref: captainRef, preview };
+    }).pipe(Atom.withLabel(`foldable-captain:${key}`)),
+  );
+  return (ref: ScopedThreadRef) => family(threadKey(ref));
 }

@@ -54,6 +54,7 @@ const account = (key: string, windows: readonly ServerProviderUsageWindow[]): Li
 });
 
 // Pool order is the soonest session reset: fresh, busy, spent, blocked, stale, weekOnly.
+// The stale session has reset since it was read, so it is full and has no next reset yet.
 const pools = collectLimitPools(
   [
     account("fresh", [session(0, 1), week(10, 50)]),
@@ -79,9 +80,9 @@ describe("arrangeLimitPools", () => {
   it("hides empty sessions, counting a session its spent week blocks and not a stale read", () => {
     const [pool] = arrangeLimitPools(pools, view({ hideEmptySessions: true }), NOW);
     expect(pool!.accounts.map((entry) => entry.key)).toEqual([
-      "stale",
       "fresh",
       "busy",
+      "stale",
       "weekOnly",
     ]);
     expect(pool!.hidden.map((entry) => entry.key)).toEqual(["spent", "blocked"]);
@@ -92,12 +93,12 @@ describe("arrangeLimitPools", () => {
   });
 
   it("hides empty weeks, counts an account once under both filters, and reveals on request", () => {
-    expect(shown({ hideEmptyWeeks: true })).toEqual(["stale", "fresh", "busy", "spent"]);
+    expect(shown({ hideEmptyWeeks: true })).toEqual(["fresh", "busy", "spent", "stale"]);
     const both = view({ hideEmptySessions: true, hideEmptyWeeks: true });
     const [pool] = arrangeLimitPools(pools, both, NOW);
     expect(pool!.hidden.map((entry) => entry.key)).toEqual(["spent", "blocked", "weekOnly"]);
     expect([pool!.hiddenEmptySessions, pool!.hiddenEmptyWeeks]).toEqual([2, 2]);
-    expect(shown(both, true)).toEqual(["stale", "fresh", "busy", "spent", "blocked", "weekOnly"]);
+    expect(shown(both, true)).toEqual(["fresh", "busy", "stale", "spent", "blocked", "weekOnly"]);
   });
 
   it("drops a window none of the shown accounts report", () => {
@@ -110,8 +111,8 @@ describe("arrangeLimitPools", () => {
   });
 
   it.each([
-    ["sessionMostLeft", ["fresh", "busy", "stale", "spent", "blocked", "weekOnly"]],
-    ["sessionMostUsed", ["stale", "spent", "blocked", "busy", "fresh", "weekOnly"]],
+    ["sessionMostLeft", ["fresh", "stale", "busy", "spent", "blocked", "weekOnly"]],
+    ["sessionMostUsed", ["spent", "blocked", "busy", "fresh", "stale", "weekOnly"]],
     ["weekMostLeft", ["stale", "fresh", "spent", "busy", "weekOnly", "blocked"]],
     ["weekMostUsed", ["weekOnly", "blocked", "busy", "spent", "fresh", "stale"]],
     ["weekSoonest", ["weekOnly", "busy", "blocked", "fresh", "stale", "spent"]],
@@ -123,10 +124,10 @@ describe("arrangeLimitPools", () => {
     expect(shown({ sort: "manual", order: ["weekOnly", "gone", "busy"] })).toEqual([
       "weekOnly",
       "busy",
-      "stale",
       "fresh",
       "spent",
       "blocked",
+      "stale",
     ]);
   });
 });
@@ -151,10 +152,10 @@ describe("moveLimitAccount", () => {
 
   it("lands a downward drag after its target and ignores an unknown account", () => {
     expect(moveLimitAccount(pools, view({}), "fresh", "spent").order.slice(0, 4)).toEqual([
-      "stale",
       "busy",
       "spent",
       "fresh",
+      "blocked",
     ]);
     expect(moveLimitAccount(pools, view({}), "fresh", "gone")).toEqual(view({}));
   });

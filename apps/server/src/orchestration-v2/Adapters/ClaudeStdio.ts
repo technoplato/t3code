@@ -136,10 +136,21 @@ join_agent_scope "$2" 2>/dev/null < "/proc/$1/cgroup" >/dev/null || echo unscope
 shift 2
 exec "$@" 2>/dev/null`;
 
+const isAllowedLazyWrappedCommand = (
+  serverCommand: ReadonlyArray<string>,
+  allowed: ReadonlyArray<ReadonlyArray<string>> | undefined,
+) =>
+  allowed?.some(
+    (candidate) =>
+      candidate.length === serverCommand.length &&
+      candidate.every((part, index) => part === serverCommand[index]),
+  ) === true;
+
 export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
   function* (input: {
     session: McpProviderSessionConfig;
     options: ClaudeAgentSdkQueryOptions;
+    lazyWrappedServerCommands?: ReadonlyArray<ReadonlyArray<string>> | undefined;
     routes: StdioRoutes;
     directory: string;
     unit: string | undefined;
@@ -160,8 +171,12 @@ export const prepareClaudeStdio = Effect.fn("ClaudeAdapter.prepareStdio")(
       settings.deniedMcpServers?.some(
         (deny) =>
           !(
-            "serverName" in deny &&
-            session.tools?.disabledAgentMcpServers?.includes(deny.serverName)
+            ("serverName" in deny &&
+              deny.serverName !== undefined &&
+              session.tools?.disabledAgentMcpServers?.includes(deny.serverName)) ||
+            ("serverCommand" in deny &&
+              deny.serverCommand !== undefined &&
+              isAllowedLazyWrappedCommand(deny.serverCommand, input.lazyWrappedServerCommands))
           ),
       ) ||
       (options.managedSettings && hasPolicy(options.managedSettings)) ||

@@ -499,6 +499,11 @@ const T3_MCP_TOOL_DEFINITIONS = {
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
   t3_gold_standard: tool(["Verify", "Verifying", "Verified", "Gold Standard"], "status-update"),
   t3_scribe_tail: tool(["Tail", "Tailing", "Tailed", "Tandem recording"], "background-wait"),
+  t3_tandem_listen: tool(
+    ["Listen", "Listening", "Listened", "to Tandem speech"],
+    "background-wait",
+  ),
+  t3_provenance_moments: tool(["Check", "Checking", "Checked", "Tandem moments"], "thread-read"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
 

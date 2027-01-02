@@ -259,13 +259,13 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
  */
 export function canMarkLatestRunUnread(
   run: { readonly status: string; readonly completedAt?: string | null } | null | undefined,
-  source?: { readonly latestRunQuiet?: boolean | undefined } | undefined,
+  source: { readonly latestRunQuiet?: boolean | undefined },
 ): boolean {
   return (
     run?.completedAt != null &&
     run.status !== "interrupted" &&
     run.status !== "cancelled" &&
-    source?.latestRunQuiet !== true
+    source.latestRunQuiet !== true
   );
 }
 

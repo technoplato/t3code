@@ -4,7 +4,7 @@ import {
   type SupervisorConnectionState,
 } from "@t3tools/client-runtime/connection";
 import type { ClientActivityReportInput } from "@t3tools/contracts/background";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
@@ -37,6 +37,7 @@ import {
   retainedBackgroundScopes,
   setWebVoiceInputActivity,
 } from "./backgroundActivityReporter.ts";
+import { viewThread } from "./clientViewReporter.ts";
 
 describe("wasRecentlyInteracted", () => {
   it.effect("retains an observed subscription until its returned finalizer runs", () =>
@@ -849,6 +850,71 @@ describe("layer", () => {
         yield* TestClock.adjust("10 seconds");
         expect(reports).toHaveLength(2);
         expect(reports[1]?.voiceInput).toMatchObject({ active: true, phase: "recording" });
+      }),
+  );
+
+  it.effect(
+    "flushes viewed-thread blur (split-screen visible) and hidden transitions immediately without waiting 250ms",
+    () =>
+      Effect.gen(function* () {
+        const pendingTimers: Array<() => void> = [];
+        Object.assign(window, {
+          setTimeout: (run: () => void) => {
+            pendingTimers.push(run);
+            return pendingTimers.length;
+          },
+          clearTimeout: () => undefined,
+        });
+        const environmentId = EnvironmentId.make("environment-view-immediate");
+        const threadId = ThreadId.make("thread-view-1");
+        const entries = yield* SubscriptionRef.make(new Map([[environmentId, { enabled: true }]]));
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of({
+          entries,
+          run: () => Effect.void,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        yield* Layer.build(
+          layer.pipe(
+            Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry)),
+          ),
+        );
+        yield* TestClock.adjust("300 millis");
+        expect(reports).toHaveLength(1);
+
+        const stopViewing = viewThread({ environmentId, threadId }, () => null);
+        for (const run of pendingTimers.splice(0)) run();
+        yield* TestClock.adjust("10 millis");
+        expect(reports.at(-1)?.view).toMatchObject({
+          threadId,
+          focused: true,
+          visible: true,
+        });
+
+        // Blur while still visible (Mac split-screen beside Tandem) flushes immediately (<50ms).
+        const beforeBlur = reports.length;
+        focused = false;
+        windowTarget.dispatchEvent(new Event("blur"));
+        yield* TestClock.adjust("10 millis");
+        expect(reports).toHaveLength(beforeBlur + 1);
+        expect(reports.at(-1)).toMatchObject({
+          focused: false,
+          visible: true,
+          view: { threadId, focused: false, visible: true },
+        });
+
+        // Hiding the window/tab flushes visible=false immediately (<50ms).
+        const beforeHide = reports.length;
+        visibilityState = "hidden";
+        documentTarget.dispatchEvent(new Event("visibilitychange"));
+        yield* TestClock.adjust("10 millis");
+        expect(reports).toHaveLength(beforeHide + 1);
+        expect(reports.at(-1)).toMatchObject({
+          focused: false,
+          visible: false,
+          view: { threadId, focused: false, visible: false },
+        });
+
+        stopViewing();
       }),
   );
 });

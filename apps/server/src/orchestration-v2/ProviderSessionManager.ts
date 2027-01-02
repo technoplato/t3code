@@ -114,6 +114,7 @@ const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
+const DEFAULT_MAX_SETTLED_IDLE_PIN_MS = 15 * 60 * 1000;
 const DEFAULT_MAX_IDLE_RESIDENT_SESSIONS = 6;
 const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = 30 * 1000;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
@@ -441,6 +442,7 @@ interface LiveSessionEntry {
   readonly superseded: Deferred.Deferred<void> | undefined;
   readonly busyTurns: ReadonlySet<string>;
   readonly idleFiber: Fiber.Fiber<unknown, unknown> | null;
+  readonly idleSinceMs: number | null;
   readonly pinnedSinceMs: number | null;
   readonly lastActivitySeq: number;
   /** Keyed by native thread: a fresh session leaves the replaced one to unload on its own timer. */
@@ -480,6 +482,7 @@ type ProviderSessionEventSignal =
 export interface ProviderSessionManagerV2LayerOptions {
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
+  readonly maxSettledIdlePinMs?: number;
   readonly maxIdleResidentSessions?: number;
 }
 
@@ -940,6 +943,10 @@ export const layerWithOptions = (
         },
       );
       const maxIdlePinMs = Math.max(0, options.maxIdlePinMs ?? DEFAULT_MAX_IDLE_PIN_MS);
+      const maxSettledIdlePinMs =
+        options.maxSettledIdlePinMs === undefined
+          ? Math.min(DEFAULT_MAX_SETTLED_IDLE_PIN_MS, maxIdlePinMs)
+          : Math.max(0, options.maxSettledIdlePinMs);
       const maxIdleResidentSessions =
         options.maxIdleResidentSessions === undefined
           ? DEFAULT_MAX_IDLE_RESIDENT_SESSIONS
@@ -2355,19 +2362,11 @@ export const layerWithOptions = (
       });
 
       // Cheap in-memory checks only (no OS listener or process-table probes).
-      const hasCheapInMemoryIdlePin = Effect.fnUntraced(function* (entry: LiveSessionEntry) {
+      const hasHardInMemoryIdlePin = Effect.fnUntraced(function* (entry: LiveSessionEntry) {
         // Releasing the session drops its background copies, while preparing and once ready.
         if ((yield* Ref.get(entry.preparingCompactions)) > 0) return true;
         if ((yield* Ref.get(entry.readyCompactions)).size > 0) return true;
         const probedRuntime = entry.runtime;
-        if (
-          probedRuntime.holdsSkillHooks !== undefined &&
-          (yield* probedRuntime.holdsSkillHooks.pipe(
-            Effect.catchCause(() => Effect.succeed(false)),
-          ))
-        ) {
-          return true;
-        }
         if (
           probedRuntime.hasPendingBackgroundWork !== undefined &&
           (yield* probedRuntime.hasPendingBackgroundWork.pipe(
@@ -2377,6 +2376,20 @@ export const layerWithOptions = (
           return true;
         }
         return false;
+      });
+
+      const holdsSkillHooksInMemory = Effect.fnUntraced(function* (entry: LiveSessionEntry) {
+        const probedRuntime = entry.runtime;
+        return (
+          probedRuntime.holdsSkillHooks !== undefined &&
+          (yield* probedRuntime.holdsSkillHooks.pipe(
+            Effect.catchCause(() => Effect.succeed(false)),
+          ))
+        );
+      });
+
+      const hasCheapInMemoryIdlePin = Effect.fnUntraced(function* (entry: LiveSessionEntry) {
+        return (yield* hasHardInMemoryIdlePin(entry)) || (yield* holdsSkillHooksInMemory(entry));
       });
 
       const readIdlePinState = Effect.fn("ProviderSessionManager.readIdlePinState")(function* (
@@ -2408,16 +2421,18 @@ export const layerWithOptions = (
               );
         const holdsSkillHooks =
           probedRuntime.holdsSkillHooks !== undefined && (yield* probedRuntime.holdsSkillHooks);
-        const hasPendingWork =
-          hasPendingRuntimeWork ||
-          hasListeningAgentServer ||
-          hasJobEndingWithProcess ||
-          holdsSkillHooks ||
+        const hasCompactionOrArchivePin =
           // Releasing the session drops its background copies, while preparing and once ready.
           (yield* Ref.get(entry.preparingCompactions)) > 0 ||
           (yield* Ref.get(entry.readyCompactions)).size > 0 ||
           // Closing now would skip the archive of a child whose parent has not taken its result.
           (yield* hasAwaitingDelegatedChildArchive(entry));
+        const hasPendingWork =
+          hasPendingRuntimeWork ||
+          hasListeningAgentServer ||
+          hasJobEndingWithProcess ||
+          holdsSkillHooks ||
+          hasCompactionOrArchivePin;
         const processBound =
           runtimeProcessBound ||
           hasListeningAgentServer ||
@@ -2425,12 +2440,107 @@ export const layerWithOptions = (
           holdsSkillHooks;
         return {
           probedRuntime,
+          hasPendingRuntimeWork,
+          hasCompactionOrArchivePin,
           hasPendingWork,
           processBound,
           hasListeningAgentServer,
           hasJobEndingWithProcess,
           holdsSkillHooks,
         };
+      });
+
+      // True only when every attached thread is settled (or archived/deleted) with zero active
+      // runs, zero live runtime requests for this session, and zero persisted pendingBackgroundTasks.
+      const readSettledIdlePinState = Effect.fn("ProviderSessionManager.readSettledIdlePinState")(
+        function* (entry: LiveSessionEntry) {
+          if (entry.attachedThreadIds.size === 0) {
+            return { settled: false, latestSettledAtMs: null as number | null };
+          }
+          let latestSettledAtMs: number | null = null;
+          for (const threadId of entry.attachedThreadIds) {
+            const state = yield* projectionStore
+              .getThreadRecords(threadId, ["runs", "runtimeRequests", "providerThreads"], {
+                runStatuses: ["queued", ...WORKING_RUN_STATUSES],
+                runtimeRequestStatuses: ["pending"],
+              })
+              .pipe(
+                Effect.map(({ thread, runs, runtimeRequests, providerThreads }) => {
+                  const isSettled =
+                    thread.settledOverride === "settled" ||
+                    thread.settledAt !== null ||
+                    thread.archivedAt !== null ||
+                    thread.deletedAt !== null;
+                  if (!isSettled) {
+                    return { settled: false, settledAtMs: null as number | null };
+                  }
+                  const hasLiveRequest = runtimeRequests.some(
+                    (request) =>
+                      request.status === "pending" &&
+                      request.responseCapability.type === "live" &&
+                      request.responseCapability.providerSessionId ===
+                        entry.runtime.providerSessionId,
+                  );
+                  const hasPendingTasks = providerThreads.some(
+                    (providerThread) => (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
+                  );
+                  if (runs.length > 0 || hasLiveRequest || hasPendingTasks) {
+                    return { settled: false, settledAtMs: null as number | null };
+                  }
+                  const terminalAt = thread.settledAt ?? thread.archivedAt ?? thread.deletedAt;
+                  return {
+                    settled: true,
+                    settledAtMs: terminalAt === null ? null : DateTime.toEpochMillis(terminalAt),
+                  };
+                }),
+                Effect.catchTags({
+                  ProjectionStoreThreadNotFoundError: () =>
+                    Effect.succeed({ settled: true, settledAtMs: null as number | null }),
+                }),
+                // Fail safe: if thread records cannot be read, treat as unsettled so active work stays pinned.
+                Effect.orElseSucceed(() => ({
+                  settled: false,
+                  settledAtMs: null as number | null,
+                })),
+              );
+            if (!state.settled) {
+              return { settled: false, latestSettledAtMs: null as number | null };
+            }
+            if (
+              state.settledAtMs !== null &&
+              (latestSettledAtMs === null || state.settledAtMs > latestSettledAtMs)
+            ) {
+              latestSettledAtMs = state.settledAtMs;
+            }
+          }
+          return { settled: true, latestSettledAtMs };
+        },
+      );
+
+      const settledProcessBoundPinStartMs = (
+        entry: Pick<LiveSessionEntry, "idleSinceMs" | "pinnedSinceMs">,
+        latestSettledAtMs: number | null,
+        fallbackNowMs?: number,
+      ): number | null => {
+        const idleBaseMs = entry.idleSinceMs ?? entry.pinnedSinceMs ?? fallbackNowMs ?? null;
+        if (latestSettledAtMs === null) return idleBaseMs;
+        return idleBaseMs === null ? latestSettledAtMs : Math.max(idleBaseMs, latestSettledAtMs);
+      };
+
+      // Untraced helper sharing the enclosing eviction or release span.
+      const isSettledProcessBoundPinExpired = Effect.fnUntraced(function* (
+        entry: LiveSessionEntry,
+        now: number,
+        fallbackNowMs?: number,
+      ) {
+        const settledState = yield* readSettledIdlePinState(entry);
+        if (!settledState.settled) return false;
+        const pinStartMs = settledProcessBoundPinStartMs(
+          entry,
+          settledState.latestSettledAtMs,
+          fallbackNowMs,
+        );
+        return pinStartMs !== null && now - pinStartMs >= maxSettledIdlePinMs;
       });
 
       const hasActiveRunOrLiveRequest = Effect.fn(
@@ -2541,10 +2651,34 @@ export const layerWithOptions = (
 
         // Stage 3: cheap in-memory pins before any SQLite or OS probing; evaluated concurrently so
         // adapters whose background command rosters consult a shared process table coalesce too.
-        const inMemoryPins = yield* Effect.forEach(nonExcludedEntries, hasCheapInMemoryIdlePin, {
-          concurrency: "unbounded",
-        });
-        const afterInMemory = nonExcludedEntries.filter((_, index) => !inMemoryPins[index]);
+        const evictionNow = yield* Clock.currentTimeMillis;
+        const settledPinExpiredSessionIds = new Set<ProviderSessionId>();
+        const inMemoryChecks = yield* Effect.forEach(
+          nonExcludedEntries,
+          (entry) =>
+            Effect.gen(function* () {
+              if (yield* hasHardInMemoryIdlePin(entry)) return "pinned" as const;
+              if (!(yield* holdsSkillHooksInMemory(entry))) return "evictable" as const;
+              const idleBaseMs = entry.idleSinceMs ?? entry.pinnedSinceMs;
+              if (idleBaseMs === null || evictionNow - idleBaseMs < maxSettledIdlePinMs) {
+                return "pinned" as const;
+              }
+              return (yield* isSettledProcessBoundPinExpired(entry, evictionNow))
+                ? ("settled-expired" as const)
+                : ("pinned" as const);
+            }),
+          { concurrency: "unbounded" },
+        );
+        const afterInMemory: Array<LiveSessionEntry> = [];
+        for (let index = 0; index < nonExcludedEntries.length; index += 1) {
+          const entry = nonExcludedEntries[index]!;
+          const outcome = inMemoryChecks[index];
+          if (outcome === "pinned") continue;
+          if (outcome === "settled-expired") {
+            settledPinExpiredSessionIds.add(entry.runtime.providerSessionId);
+          }
+          afterInMemory.push(entry);
+        }
         if (
           afterInMemory.length + overflowEvictable.length === 0 ||
           afterInMemory.length + overflowEvictable.length + excludedIdleCount <=
@@ -2576,12 +2710,27 @@ export const layerWithOptions = (
           }
         }
         const listeningThreadIds = yield* listListeningAgentServerThreadIds(probedThreadIds);
-        const afterPort = afterDb.filter((entry) => {
+        const afterPort: Array<LiveSessionEntry> = [];
+        for (const entry of afterDb) {
+          let hasListener = false;
           for (const threadId of entry.attachedThreadIds) {
-            if (listeningThreadIds.has(threadId)) return false;
+            if (listeningThreadIds.has(threadId)) {
+              hasListener = true;
+              break;
+            }
           }
-          return true;
-        });
+          if (!hasListener) {
+            afterPort.push(entry);
+            continue;
+          }
+          if (
+            settledPinExpiredSessionIds.has(entry.runtime.providerSessionId) ||
+            (yield* isSettledProcessBoundPinExpired(entry, evictionNow))
+          ) {
+            settledPinExpiredSessionIds.add(entry.runtime.providerSessionId);
+            afterPort.push(entry);
+          }
+        }
         if (
           afterPort.length === 0 ||
           afterPort.length + excludedIdleCount <= maxIdleResidentSessions
@@ -2601,7 +2750,21 @@ export const layerWithOptions = (
                 ),
           { concurrency: "unbounded" },
         );
-        const evictable = afterPort.filter((_, index) => !jobProbeResults[index]);
+        const evictable: Array<LiveSessionEntry> = [];
+        for (let index = 0; index < afterPort.length; index += 1) {
+          const entry = afterPort[index]!;
+          if (!jobProbeResults[index]) {
+            evictable.push(entry);
+            continue;
+          }
+          if (
+            settledPinExpiredSessionIds.has(entry.runtime.providerSessionId) ||
+            (yield* isSettledProcessBoundPinExpired(entry, evictionNow))
+          ) {
+            settledPinExpiredSessionIds.add(entry.runtime.providerSessionId);
+            evictable.push(entry);
+          }
+        }
         const excess = evictable.length + excludedIdleCount - maxIdleResidentSessions;
         if (excess <= 0) return;
 
@@ -2624,7 +2787,11 @@ export const layerWithOptions = (
           if (yield* hasActiveRunOrLiveRequest(latest)) {
             continue;
           }
-          if (yield* hasCheapInMemoryIdlePin(latest)) {
+          const requiresSettledPinExpiry = settledPinExpiredSessionIds.has(providerSessionId);
+          if (yield* hasHardInMemoryIdlePin(latest)) {
+            continue;
+          }
+          if (!requiresSettledPinExpiry && (yield* holdsSkillHooksInMemory(latest))) {
             continue;
           }
           if (yield* hasAwaitingDelegatedChildArchive(latest)) {
@@ -2658,11 +2825,16 @@ export const layerWithOptions = (
             cancelIdleFiber: true,
             onlyIfIdleFiber: idleFiber,
             // Checked atomically under candidate.requestEventPermit right before Ref.modify
-            // so a late live runtime_request, compaction, or queued run cannot be evicted.
+            // so a late live runtime_request, compaction, queued run, or thread unsettle cannot be evicted.
             keepIf: Effect.gen(function* () {
               if ((yield* Ref.get(latest.preparingCompactions)) > 0) return true;
               if ((yield* Ref.get(latest.readyCompactions)).size > 0) return true;
-              return yield* hasActiveRunOrLiveRequest(latest);
+              if (yield* hasActiveRunOrLiveRequest(latest)) return true;
+              if (requiresSettledPinExpiry) {
+                const now = yield* Clock.currentTimeMillis;
+                if (!(yield* isSettledProcessBoundPinExpired(latest, now))) return true;
+              }
+              return false;
             }),
           }).pipe(
             Effect.tap(() =>
@@ -2815,17 +2987,47 @@ export const layerWithOptions = (
           }
           const {
             probedRuntime,
+            hasPendingRuntimeWork,
+            hasCompactionOrArchivePin,
             hasPendingWork,
             processBound,
             hasListeningAgentServer,
             hasJobEndingWithProcess,
             holdsSkillHooks,
           } = yield* readIdlePinState(entry);
+          let settledProcessBoundExpired = false;
+          let expiredPinnedSinceMs: number | undefined;
           if (hasPendingWork) {
             const now = yield* Clock.currentTimeMillis;
             const pinnedSinceMs = entry.pinnedSinceMs ?? now;
-            // Closing the process would kill work that ends with it, so only cap pins it would survive.
-            if (processBound || now - pinnedSinceMs < maxIdlePinMs) {
+            // Keep process-bound pins past maxIdlePinMs on active threads, but cap settled threads
+            // with no active runs, live requests, or pendingBackgroundTasks at maxSettledIdlePinMs
+            // so settled sessions cannot pin forever; T3CODE_DETACHED_JOB=1 jobs survive teardown.
+            let shouldDefer: boolean;
+            let loggedPinStartMs = pinnedSinceMs;
+            if (!processBound) {
+              shouldDefer = now - pinnedSinceMs < maxIdlePinMs;
+            } else if (hasPendingRuntimeWork) {
+              shouldDefer = true;
+            } else {
+              const settledState = yield* readSettledIdlePinState(entry);
+              if (!settledState.settled) {
+                shouldDefer = true;
+              } else if (hasCompactionOrArchivePin) {
+                shouldDefer = now - pinnedSinceMs < maxIdlePinMs;
+              } else {
+                const settledPinStartMs =
+                  settledProcessBoundPinStartMs(entry, settledState.latestSettledAtMs, now) ??
+                  pinnedSinceMs;
+                loggedPinStartMs = settledPinStartMs;
+                shouldDefer = now - settledPinStartMs < maxSettledIdlePinMs;
+                settledProcessBoundExpired = !shouldDefer;
+                if (settledProcessBoundExpired) {
+                  expiredPinnedSinceMs = pinnedSinceMs;
+                }
+              }
+            }
+            if (shouldDefer) {
               const shouldContinuePin = yield* Ref.modify(sessions, (latest) => {
                 const latestEntry = latest.get(key);
                 if (
@@ -2845,7 +3047,7 @@ export const layerWithOptions = (
               }
               yield* Effect.logInfo("orchestration-v2.driver-session.idle-release-deferred", {
                 providerSessionId: input.providerSessionId,
-                pinnedForMs: now - pinnedSinceMs,
+                pinnedForMs: now - loggedPinStartMs,
                 ...(hasListeningAgentServer ? { listeningAgentServer: true } : {}),
                 ...(hasJobEndingWithProcess ? { jobEndingWithProcess: true } : {}),
                 ...(holdsSkillHooks ? { skillHooks: true } : {}),
@@ -2854,7 +3056,8 @@ export const layerWithOptions = (
             }
             yield* Effect.logWarning("orchestration-v2.driver-session.idle-release-pin-expired", {
               providerSessionId: input.providerSessionId,
-              pinnedForMs: now - pinnedSinceMs,
+              pinnedForMs: now - loggedPinStartMs,
+              ...(settledProcessBoundExpired ? { settledProcessBound: true } : {}),
             });
           }
           // Closing skips the threads' own idle unloads, so archive delivered children first.
@@ -2876,6 +3079,17 @@ export const layerWithOptions = (
             reason: "idle_timeout",
             cancelIdleFiber: false,
             onlyIfIdleFiber: input.idleFiber,
+            ...(settledProcessBoundExpired
+              ? {
+                  keepIf: Clock.currentTimeMillis.pipe(
+                    Effect.flatMap((now) =>
+                      isSettledProcessBoundPinExpired(entry, now, expiredPinnedSinceMs).pipe(
+                        Effect.map((expired) => !expired),
+                      ),
+                    ),
+                  ),
+                }
+              : {}),
           }).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("orchestration-v2.driver-session.idle-release-failed", {
@@ -2884,6 +3098,12 @@ export const layerWithOptions = (
               }),
             ),
           );
+          if (settledProcessBoundExpired) {
+            const remaining = (yield* Ref.get(sessions)).get(key);
+            if (remaining?.runtime === probedRuntime && remaining.idleFiber === input.idleFiber) {
+              return "retry";
+            }
+          }
         },
       );
 
@@ -2947,6 +3167,7 @@ export const layerWithOptions = (
         // A pending update can skip the timer. Register the checking fiber before it can release.
         yield* Effect.gen(function* () {
           const idleFiber = yield* Effect.fiber;
+          const idleAtMs = yield* Clock.currentTimeMillis;
           const previous = yield* Ref.modify(sessions, (latest) => {
             const latestEntry = latest.get(key);
             if (latestEntry?.runtime !== entry.runtime || latestEntry.busyTurns.size > 0) {
@@ -2956,6 +3177,10 @@ export const layerWithOptions = (
             updated.set(key, {
               ...latestEntry,
               idleFiber,
+              idleSinceMs:
+                options?.providerActivity === true
+                  ? idleAtMs
+                  : (latestEntry.idleSinceMs ?? idleAtMs),
               lastActivitySeq: nextActivitySeq(),
               ...(options?.providerActivity === true ? { pinnedSinceMs: null } : {}),
             });
@@ -3294,6 +3519,7 @@ export const layerWithOptions = (
                 ...entry,
                 busyTurns: new Set(entry.busyTurns).add(turnKey),
                 idleFiber: null,
+                idleSinceMs: null,
                 pinnedSinceMs: null,
                 lastActivitySeq: nextActivitySeq(),
               });
@@ -5119,6 +5345,7 @@ export const layerWithOptions = (
                         superseded,
                         busyTurns: new Set(),
                         idleFiber: null,
+                        idleSinceMs: null,
                         pinnedSinceMs: null,
                         lastActivitySeq: nextActivitySeq(),
                         idleThreadUnloads: new Map(),

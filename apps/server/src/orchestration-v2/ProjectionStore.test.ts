@@ -51,6 +51,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { historicalMessage, limitCommandOutput } from "@t3tools/provider-core/server/handoffBudget";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
+import { isShownByCaptain } from "@t3tools/shared/captainConversation";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -15863,3 +15864,641 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }),
   );
 });
+
+it.effect.each([
+  { exchanges: 5, pages: 1 },
+  { exchanges: 50, pages: 2 },
+])(
+  "a busy captain opens on its conversation and pages back through it (#5227, $exchanges exchanges)",
+  ({ exchanges, pages }) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const start = Date.UTC(2026, 11, 29, 9);
+      const minute = (value: number) => DateTime.makeUnsafe(start + value * 60_000);
+      const promoted = minute(60);
+      const history = Effect.fn(function* (threadId: ThreadId, captain: boolean) {
+        const early = RunId.make(`run:${threadId}:early`);
+        const busy = RunId.make(`run:${threadId}:busy`);
+        const shown: string[] = [];
+        let ordinal = 0;
+        const add = Effect.fn(function* (
+          label: string,
+          fields: Parameters<typeof makeTurnItem>[3],
+          visible: boolean,
+        ) {
+          ordinal += 1;
+          const id = TurnItemId.make(`item:${threadId}:${label}`);
+          if (visible) shown.push(id);
+          yield* store.apply(
+            turnItemUpdatedEvent(
+              `event:${id}`,
+              makeTurnItem(threadId, id, minute(fields.runId === early ? 1 : 60 + ordinal), {
+                ...fields,
+                ordinal,
+              }),
+            ),
+          );
+        });
+        const message = (label: string) => ({
+          messageId: MessageId.make(`message:${threadId}:${label}`),
+          text: label,
+        });
+        yield* store.apply(
+          threadCreatedEvent(
+            `event:${threadId}`,
+            makeThread(threadId, minute(0), {
+              projectId: ProjectId.make(`project:${threadId}`),
+              title: "Busy thread",
+              ...(captain ? { captain: { promotedAt: DateTime.formatIso(promoted) } } : {}),
+            }),
+          ),
+        );
+        for (const [index, runId] of [early, busy].entries()) {
+          yield* store.apply(
+            runEvent(
+              `event:${runId}`,
+              "run.updated",
+              makeRun(threadId, runId, minute(index * 61), {
+                ordinal: index + 1,
+                status: index === 0 ? "completed" : "running",
+              }),
+            ),
+          );
+        }
+        for (let index = 0; index < 6; index += 1) {
+          const label = `early-${index}`;
+          yield* add(
+            label,
+            { type: "assistant_message", runId: early, streaming: false, ...message(label) },
+            true,
+          );
+        }
+        for (let index = 0; index < exchanges; index += 1) {
+          yield* add(
+            `ask-${index}`,
+            {
+              type: "user_message",
+              runId: busy,
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "steer",
+              attachments: [],
+              ...message(`ask-${index}`),
+            },
+            true,
+          );
+          yield* add(
+            `answer-${index}`,
+            {
+              type: "dynamic_tool",
+              runId: busy,
+              toolName: "mcp__t3-code__message_user",
+              input: {},
+              output: { sentMessage: `Answer ${index}` },
+            },
+            true,
+          );
+        }
+        for (let index = 0; index < 320; index += 1) {
+          yield* add(
+            `hidden-${index}`,
+            index === 200
+              ? {
+                  type: "user_message",
+                  runId: busy,
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  inputIntent: "steer",
+                  attachments: [],
+                  ...message("hidden"),
+                }
+              : {
+                  type: "command_execution",
+                  runId: busy,
+                  status: index === 3 ? "running" : "completed",
+                  input: "ls",
+                  output: "x".repeat(2_000),
+                },
+            false,
+          );
+        }
+        return shown;
+      });
+      const open = (threadId: ThreadId, captainConversation: boolean) =>
+        store
+          .getThreadSnapshotWindow(threadId, {
+            rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+            userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+            deferWork: "turn",
+            pruneOffWindowMessages: true,
+            captainConversation,
+          })
+          .pipe(Effect.map(buildBoundedThreadProjection));
+
+      const captainId = ThreadId.make(`thread:captain-${exchanges}`);
+      const shown = yield* history(captainId, true);
+      const visibleIds = (rows: ReadonlyArray<{ readonly item: OrchestrationV2TurnItem }>) =>
+        rows.flatMap(({ item }) =>
+          isShownByCaptain(item, DateTime.toEpochMillis(promoted)) ? [String(item.id)] : [],
+        );
+
+      // What every other reader still gets: a window of nothing but hidden work.
+      const raw = yield* open(captainId, false);
+      assert.deepEqual(visibleIds(raw.projection.visibleTurnItems), []);
+      assert.isTrue(raw.hasMoreHistory);
+      assert.isUndefined(raw.captainConversation);
+
+      const opened = yield* open(captainId, true);
+      assert.isTrue(opened.captainConversation);
+      const rows = opened.projection.visibleTurnItems;
+      assert.deepEqual(visibleIds(rows), shown.slice(-THREAD_HISTORY_PAGE_POLICY.maxItems));
+      // The newest step drives the status line, and the one still running gets live updates.
+      assert.equal(rows.at(-1)?.sourceItemId, `item:${captainId}:hidden-319`);
+      assert.isTrue(rows.some((row) => row.sourceItemId === `item:${captainId}:hidden-3`));
+      assert.isBelow(rows.length, THREAD_HISTORY_PAGE_POLICY.maxItems + 12);
+      assert.isBelow(JSON.stringify(rows).length, 100_000);
+      assert.equal(opened.latestLocalTurnOrdinal, 6 + exchanges * 2 + 320);
+
+      const seen = [visibleIds(rows)];
+      let cursor = opened.historyCursor;
+      assert.equal(opened.hasMoreHistory, cursor !== null);
+      while (cursor !== null) {
+        const page = yield* store.getThreadHistoryPage(
+          captainId,
+          cursor,
+          undefined,
+          false,
+          "deferred-turns",
+        );
+        seen.unshift(visibleIds(page.items));
+        assert.equal(page.hasMoreHistory, page.nextCursor !== null);
+        cursor = page.nextCursor;
+      }
+      assert.equal(seen.length, pages);
+      assert.isTrue(seen.every((page) => page.length > 0));
+      assert.deepEqual(seen.flat(), shown);
+
+      const workerId = ThreadId.make(`thread:worker-${exchanges}`);
+      yield* history(workerId, false);
+      const worker = yield* open(workerId, true);
+      assert.deepEqual(worker, yield* open(workerId, false));
+      // A cursor kept from before a demotion pages like any other.
+      const decoded = decodeThreadHistoryCursor(worker.historyCursor!);
+      const kept = encodeThreadHistoryCursor({
+        snapshotSequence: decoded.seq,
+        sourceThreadId: decoded.st,
+        sourceItemId: decoded.si,
+        position: decoded.p,
+        ordinal: decoded.o,
+        captainConversation: true,
+      });
+      assert.deepEqual(
+        yield* store.getThreadHistoryPage(workerId, kept),
+        yield* store.getThreadHistoryPage(workerId, worker.historyCursor!),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+const CAPTAIN_START = Date.UTC(2026, 11, 29, 9);
+const captainMinute = (value: number) => DateTime.makeUnsafe(CAPTAIN_START + value * 60_000);
+const CAPTAIN_PROMOTED = captainMinute(60);
+
+type CaptainRow = {
+  readonly label: string;
+  readonly at: DateTime.Utc;
+  readonly fields: Parameters<typeof makeTurnItem>[3];
+};
+
+const captainRows = {
+  early: (index: number): CaptainRow => ({
+    label: `early-${index}`,
+    at: captainMinute(1),
+    fields: {
+      type: "assistant_message",
+      messageId: MessageId.make(`message:early-${index}`),
+      text: `Early ${index}`,
+      streaming: false,
+    },
+  }),
+  answer: (index: number): CaptainRow => ({
+    label: `answer-${index}`,
+    at: captainMinute(61),
+    fields: {
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__message_user",
+      input: {},
+      output: { sentMessage: `Answer ${index}` },
+    },
+  }),
+  hidden: (index: number, text = "Done"): CaptainRow => ({
+    label: `hidden-${index}`,
+    at: captainMinute(61),
+    fields: {
+      type: "assistant_message",
+      messageId: MessageId.make(`message:hidden-${index}`),
+      text,
+      streaming: false,
+    },
+  }),
+};
+
+const rowsOf = (count: number, row: (index: number) => CaptainRow) =>
+  Array.from({ length: count }, (_, index) => row(index));
+
+const captainItemId = (threadId: ThreadId, label: string) =>
+  TurnItemId.make(`item:${threadId}:${label}`);
+
+const seedCaptain = Effect.fn(function* (
+  threadId: ThreadId,
+  rows: ReadonlyArray<CaptainRow>,
+  overrides: Parameters<typeof makeThread>[2] = {
+    captain: { promotedAt: DateTime.formatIso(CAPTAIN_PROMOTED) },
+  },
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  yield* store.apply(
+    threadCreatedEvent(`event:${threadId}`, makeThread(threadId, captainMinute(0), overrides)),
+  );
+  const items: OrchestrationV2TurnItem[] = [];
+  for (const [index, { label, at, fields }] of rows.entries()) {
+    const id = captainItemId(threadId, label);
+    const item = makeTurnItem(threadId, id, at, { ...fields, ordinal: index + 1 });
+    items.push(item);
+    yield* store.apply(turnItemUpdatedEvent(`event:${id}`, item));
+  }
+  return items;
+});
+
+const captainShownIds = (rows: ReadonlyArray<{ readonly item: OrchestrationV2TurnItem }>) =>
+  rows.flatMap(({ item }) =>
+    isShownByCaptain(item, DateTime.toEpochMillis(CAPTAIN_PROMOTED)) ? [String(item.id)] : [],
+  );
+
+const openCaptain = Effect.fn(function* (threadId: ThreadId) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  return buildBoundedThreadProjection(
+    yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+      deferWork: "turn",
+      pruneOffWindowMessages: true,
+      captainConversation: true,
+    }),
+  );
+});
+
+const loadCaptainPage = Effect.fn(function* (
+  threadId: ThreadId,
+  cursor: string,
+  throughEntryId?: string,
+) {
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  return yield* store.getThreadHistoryPage(
+    threadId,
+    cursor,
+    throughEntryId,
+    false,
+    throughEntryId === undefined ? "deferred-turns" : "detached-turns",
+  );
+});
+
+/** Every page a reader gets from opening the thread and loading earlier until nothing is left. */
+const readCaptainPages = Effect.fn(function* (threadId: ThreadId) {
+  const opened = yield* openCaptain(threadId);
+  const pages: Array<ReadonlyArray<{ readonly item: OrchestrationV2TurnItem }>> = [
+    opened.projection.visibleTurnItems,
+  ];
+  let cursor = opened.historyCursor;
+  while (cursor !== null) {
+    assert.isBelow(pages.length, 20);
+    const page = yield* loadCaptainPage(threadId, cursor);
+    assert.equal(page.hasMoreHistory, page.nextCursor !== null);
+    pages.unshift(page.items);
+    cursor = page.nextCursor;
+  }
+  return pages;
+});
+
+it.effect.each([
+  { shownCount: 0, pageCount: 1 },
+  { shownCount: 10, pageCount: 1 },
+  { shownCount: 100, pageCount: 3 },
+])(
+  "a forked captain with $shownCount own messages goes from them straight to inherited history (#5227)",
+  ({ shownCount, pageCount }) =>
+    Effect.gen(function* () {
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const sourceId = ThreadId.make(`thread:captain-source-${shownCount}`);
+      const forkId = ThreadId.make(`thread:captain-fork-${shownCount}`);
+      const runId = RunId.make(`run:${sourceId}`);
+      const source = rowsOf(6, captainRows.early).map((row) => ({
+        ...row,
+        fields: { ...row.fields, runId },
+      }));
+      yield* seedCaptain(sourceId, [], {});
+      yield* store.apply(
+        runEvent(`event:${runId}`, "run.created", makeRun(sourceId, runId, captainMinute(1))),
+      );
+      const inherited: string[] = [];
+      for (const [index, { label, at, fields }] of source.entries()) {
+        const id = captainItemId(sourceId, label);
+        inherited.push(id);
+        yield* store.apply(
+          turnItemUpdatedEvent(
+            `event:${id}`,
+            makeTurnItem(sourceId, id, at, { ...fields, ordinal: index + 1 }),
+          ),
+        );
+      }
+      yield* seedCaptain(
+        forkId,
+        [
+          ...rowsOf(200, captainRows.hidden),
+          ...rowsOf(shownCount, captainRows.answer),
+          ...rowsOf(50, (index) => captainRows.hidden(200 + index)),
+        ],
+        {
+          captain: { promotedAt: DateTime.formatIso(CAPTAIN_PROMOTED) },
+          createdAt: captainMinute(30),
+          lineage: {
+            parentThreadId: sourceId,
+            relationshipToParent: "fork",
+            rootThreadId: sourceId,
+          },
+          forkedFrom: { type: "run", threadId: sourceId, runId },
+        },
+      );
+
+      const pages = yield* readCaptainPages(forkId);
+      assert.equal(pages.length, pageCount);
+      for (const page of pages) assert.isNotEmpty(captainShownIds(page));
+      assert.deepEqual(captainShownIds(pages.flat()), [
+        ...inherited,
+        `turn-item:fork:${forkId}`,
+        ...rowsOf(shownCount, captainRows.answer).map(({ label }) => captainItemId(forkId, label)),
+      ]);
+      // Older pages never step back through the work the conversation hides.
+      assert.isFalse(
+        pages
+          .slice(0, -1)
+          .flat()
+          .some(({ item }) => String(item.id).includes("hidden")),
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect.each([{ hidden: 30 }, { hidden: 60 }])(
+  "$hidden large hidden rows never push a captain's messages out of its window (#5227)",
+  ({ hidden }) =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make(`thread:captain-large-${hidden}`);
+      const large = "x".repeat(200_000);
+      yield* seedCaptain(threadId, [
+        ...rowsOf(10, captainRows.answer),
+        ...rowsOf(hidden, (index) => captainRows.hidden(index, large)),
+      ]);
+      const opened = yield* openCaptain(threadId);
+      const rows = opened.projection.visibleTurnItems;
+      assert.deepEqual(
+        captainShownIds(rows),
+        rowsOf(10, captainRows.answer).map(({ label }) => captainItemId(threadId, label)),
+      );
+      assert.isFalse(opened.hasMoreHistory);
+      assert.equal(rows.at(-1)?.item.id, captainItemId(threadId, `hidden-${hidden - 1}`));
+      assert.isBelow(JSON.stringify(rows).length, THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes);
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a captain's older messages keep the records that belong to them (#5227)", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:captain-records");
+    const runId = RunId.make("run:captain-records");
+    const rootNodeId = NodeId.make("node:captain-records");
+    const attemptId = RunAttemptId.make("attempt:captain-records");
+    const planId = PlanId.make("plan:captain-records");
+    const contextHandoffId = ContextHandoffId.make("handoff:captain-records");
+    const providerThreadId = ProviderThreadId.make("provider-thread:captain-records");
+    const at = captainMinute(1);
+    const envelope = { threadId, runId, nodeId: rootNodeId, driver, occurredAt: at };
+    yield* seedCaptain(threadId, [
+      {
+        label: "plan",
+        at,
+        fields: {
+          type: "proposed_plan",
+          runId,
+          nodeId: rootNodeId,
+          planId,
+          markdown: "# Plan",
+          streaming: false,
+        },
+      },
+      {
+        label: "handoff",
+        at: captainMinute(61),
+        fields: {
+          type: "handoff",
+          runId,
+          providerThreadId,
+          contextHandoffId,
+          fromProviderThreadIds: [providerThreadId],
+          toProviderThreadId: providerThreadId,
+          fromProviderInstanceIds: [ProviderInstanceId.make("claude")],
+          toProviderInstanceId: providerInstanceId,
+          strategy: "full_thread_summary",
+        },
+      },
+      ...rowsOf(100, captainRows.hidden),
+    ]);
+    yield* store.apply(
+      runEvent(
+        `event:${runId}`,
+        "run.created",
+        makeRun(threadId, runId, at, { rootNodeId, activeAttemptId: attemptId }),
+      ),
+    );
+    yield* store.apply({
+      ...envelope,
+      id: EventId.make("event:captain-records:attempt"),
+      type: "run-attempt.created",
+      payload: {
+        id: attemptId,
+        runId,
+        attemptOrdinal: 1,
+        rootNodeId,
+        providerInstanceId,
+        providerThreadId,
+        providerTurnId: null,
+        reason: "initial",
+        status: "completed",
+        startedAt: at,
+        completedAt: at,
+      },
+    });
+    yield* store.apply(
+      nodeUpdatedEvent(
+        "event:captain-records:node",
+        makeNode(threadId, rootNodeId, at, { runId, kind: "root_turn", status: "completed" }),
+      ),
+    );
+    yield* store.apply(
+      providerThreadUpdatedEvent(
+        "event:captain-records:provider-thread",
+        makeProviderThread(threadId, providerThreadId, at),
+      ),
+    );
+    yield* store.apply({
+      ...envelope,
+      id: EventId.make("event:captain-records:plan"),
+      type: "plan.updated",
+      payload: {
+        id: planId,
+        threadId,
+        runId,
+        nodeId: rootNodeId,
+        status: "superseded",
+        kind: "proposed_plan",
+        markdown: "# Plan",
+      },
+    });
+    yield* store.apply({
+      id: EventId.make("event:captain-records:handoff"),
+      type: "context-handoff.updated",
+      threadId,
+      occurredAt: at,
+      payload: {
+        id: contextHandoffId,
+        transferId: null,
+        threadId,
+        targetRunId: runId,
+        fromProviderThreadIds: [providerThreadId],
+        toProviderThreadId: providerThreadId,
+        coveredRunOrdinals: { from: 1, to: 1 },
+        strategy: "full_thread_summary",
+        status: "superseded",
+        summaryMessageId: null,
+        summaryText: "Summary",
+        createdByProviderInstanceId: providerInstanceId,
+        createdAt: at,
+        updatedAt: at,
+      },
+    });
+
+    const { projection } = yield* openCaptain(threadId);
+    const ids = (records: ReadonlyArray<{ readonly id: string }>) => records.map(({ id }) => id);
+    assert.deepEqual(captainShownIds(projection.visibleTurnItems), [
+      captainItemId(threadId, "plan"),
+      captainItemId(threadId, "handoff"),
+    ]);
+    assert.deepEqual(ids(projection.runs), [runId]);
+    assert.deepEqual(ids(projection.attempts), [attemptId]);
+    assert.include(ids(projection.nodes), rootNodeId);
+    assert.deepEqual(ids(projection.providerThreads), [providerThreadId]);
+    assert.deepEqual(ids(projection.plans), [planId]);
+    assert.deepEqual(ids(projection.contextHandoffs), [contextHandoffId]);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a captain's pages hold exactly the rows its conversation shows (#5227)", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:captain-parity");
+    const before = captainMinute(59);
+    const after = captainMinute(61);
+    const kinds: ReadonlyArray<CaptainRow["fields"]> = [
+      captainRows.hidden(0).fields,
+      { type: "command_execution", input: "ls", output: "" },
+      captainRows.answer(0).fields,
+      { type: "dynamic_tool", toolName: "mcp__t3-code__message_user", input: {}, output: {} },
+      { type: "dynamic_tool", toolName: "mcp__t3-code__t3_thread_read", input: {}, output: {} },
+      ...(["user", "agent"] as const).map((createdBy) => ({
+        type: "user_message" as const,
+        createdBy,
+        creationSource: "web" as const,
+        inputIntent: "steer" as const,
+        messageId: MessageId.make(`message:parity-${createdBy}`),
+        text: "Hello",
+        attachments: [],
+      })),
+    ];
+    const times = [
+      { startedAt: before, updatedAt: before },
+      // Started before the promotion and finished after it.
+      { startedAt: before, updatedAt: after },
+      { startedAt: after, updatedAt: after },
+      { startedAt: null, updatedAt: before },
+      { startedAt: null, updatedAt: after },
+    ];
+    const items = yield* seedCaptain(threadId, [
+      ...kinds.flatMap((fields, kind) =>
+        times.flatMap((time, index) =>
+          (["completed", "running"] as const).map((status) => ({
+            label: `${kind}-${index}-${status}`,
+            at: after,
+            fields: { ...fields, ...time, status },
+          })),
+        ),
+      ),
+      ...rowsOf(50, captainRows.hidden),
+    ]);
+    const pages = yield* readCaptainPages(threadId);
+    assert.deepEqual(
+      captainShownIds(pages.flat()),
+      captainShownIds(items.map((item) => ({ item }))),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a captain promoted late pages on into the history from before it (#5227)", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:captain-late");
+    const items = yield* seedCaptain(threadId, [
+      ...rowsOf(400, captainRows.early),
+      ...rowsOf(100, captainRows.answer),
+      ...rowsOf(60, captainRows.hidden),
+    ]);
+    const opened = yield* openCaptain(threadId);
+    assert.isTrue(decodeThreadHistoryCursor(opened.historyCursor!).cc);
+    const older = yield* loadCaptainPage(threadId, opened.historyCursor!);
+    // The page crossed the promotion, so an ordinary cursor folds and pages what is left.
+    assert.isUndefined(decodeThreadHistoryCursor(older.nextCursor!).cc);
+
+    const pages = yield* readCaptainPages(threadId);
+    for (const page of pages) assert.isNotEmpty(captainShownIds(page));
+    assert.deepEqual(
+      captainShownIds(pages.flat()),
+      captainShownIds(items.map((item) => ({ item }))),
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a jump in a captain's history reads up to its target and no further (#5227)", () =>
+  Effect.gen(function* () {
+    const threadId = ThreadId.make("thread:captain-jump");
+    yield* seedCaptain(threadId, [
+      ...rowsOf(300, captainRows.answer),
+      ...rowsOf(5, captainRows.hidden),
+      ...rowsOf(300, (index) => captainRows.answer(300 + index)),
+      ...rowsOf(60, (index) => captainRows.hidden(5 + index)),
+    ]);
+    const { historyCursor } = yield* openCaptain(threadId);
+    const firstRowThrough = (label: string) =>
+      loadCaptainPage(threadId, historyCursor!, captainItemId(threadId, label)).pipe(
+        Effect.map((page) => {
+          assert.isTrue(page.hasMoreHistory);
+          assert.isFalse(page.items.some(({ item }) => String(item.id).includes("hidden")));
+          return page.items[0]?.item.id;
+        }),
+      );
+    assert.equal(yield* firstRowThrough("answer-250"), captainItemId(threadId, "answer-250"));
+    // A near target, and one that is not there, take an ordinary page.
+    const ordinary = captainItemId(
+      threadId,
+      `answer-${600 - THREAD_HISTORY_PAGE_POLICY.maxItems - OLDER_THREAD_HISTORY_PAGE_POLICY.maxItems}`,
+    );
+    assert.equal(yield* firstRowThrough("answer-500"), ordinary);
+    assert.equal(yield* firstRowThrough("missing"), ordinary);
+    // A hidden target ends the page where it would be.
+    assert.equal(yield* firstRowThrough("hidden-2"), captainItemId(threadId, "answer-300"));
+  }).pipe(Effect.provide(layerTest)),
+);

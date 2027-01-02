@@ -80,6 +80,66 @@ export const Moment = Schema.Struct({
 });
 export type Moment = typeof Moment.Type;
 
+export const MomentKind = Schema.Literals(["sent", "received"]);
+export type MomentKind = typeof MomentKind.Type;
+
+export const TandemRecordingStatus = Schema.Literals(["recording", "paused", "live"]);
+export type TandemRecordingStatus = typeof TandemRecordingStatus.Type;
+
+/**
+ * Single-word versioned ADT entity (`moment`) recording an ongoing Tandem recording's
+ * deep link at the exact instant a T3 Code message was sent or received (`#5205`).
+ */
+export const MessageMoment = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  schemaVersion: ProvenanceSchemaVersion,
+  kind: MomentKind,
+  threadId: ThreadId,
+  messageId: TrimmedNonEmptyString,
+  recordingId: TrimmedNonEmptyString,
+  recordingNumber: Schema.NullOr(NonNegativeInt),
+  segmentId: Schema.NullOr(TrimmedNonEmptyString),
+  segmentNumber: Schema.NullOr(NonNegativeInt),
+  offsetSeconds: Schema.NullOr(Schema.Number.check(Schema.isGreaterThanOrEqualTo(0))),
+  device: Schema.NullOr(Schema.String),
+  status: TandemRecordingStatus,
+  url: HttpsUrl,
+  capturedAt: IsoDateTime,
+});
+export type MessageMoment = typeof MessageMoment.Type;
+
+export const ProvenanceMessageMomentsInput = Schema.Struct({
+  threadId: ThreadId,
+  messageIds: Schema.optional(Schema.Array(TrimmedNonEmptyString).check(Schema.isMaxLength(500))),
+});
+export type ProvenanceMessageMomentsInput = typeof ProvenanceMessageMomentsInput.Type;
+
+export const ProvenanceMessageMomentsResult = Schema.Struct({
+  schemaVersion: ProvenanceSchemaVersion,
+  moments: Schema.Array(MessageMoment),
+});
+export type ProvenanceMessageMomentsResult = typeof ProvenanceMessageMomentsResult.Type;
+
+export const ProvenanceSubscribeMessageMomentsInput = Schema.Struct({
+  threadId: ThreadId,
+});
+export type ProvenanceSubscribeMessageMomentsInput =
+  typeof ProvenanceSubscribeMessageMomentsInput.Type;
+
+export const ProvenanceMessageMomentsStreamEvent = Schema.Union([
+  Schema.Struct({
+    schemaVersion: ProvenanceSchemaVersion,
+    kind: Schema.Literal("snapshot"),
+    moments: Schema.Array(MessageMoment),
+  }),
+  Schema.Struct({
+    schemaVersion: ProvenanceSchemaVersion,
+    kind: Schema.Literal("delta"),
+    moments: Schema.Array(MessageMoment),
+  }),
+]);
+export type ProvenanceMessageMomentsStreamEvent = typeof ProvenanceMessageMomentsStreamEvent.Type;
+
 export const Prompt = Schema.Struct({
   messageId: Schema.optional(MessageId),
   threadId: ThreadId,

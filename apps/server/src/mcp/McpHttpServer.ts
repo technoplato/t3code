@@ -108,9 +108,13 @@ import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import { ShareToolkit } from "./toolkits/share/tools.ts";
 import * as ShareHandlers from "./toolkits/share/handlers.ts";
+import { ProvenanceToolkit } from "./toolkits/provenance/tools.ts";
+import * as ProvenanceHandlers from "./toolkits/provenance/handlers.ts";
 import { ScribeTailToolkit } from "./toolkits/scribeTail/tools.ts";
 import * as ScribeTailHandlers from "./toolkits/scribeTail/handlers.ts";
 import * as ScribeTailService from "../scribe/ScribeTailService.ts";
+import { TandemListenToolkit } from "./toolkits/tandemListen/tools.ts";
+import * as TandemListenHandlers from "./toolkits/tandemListen/handlers.ts";
 import { GoldStandardToolkit } from "./toolkits/goldStandard/tools.ts";
 import * as GoldStandardHandlers from "./toolkits/goldStandard/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
@@ -1712,7 +1716,12 @@ export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, Threa
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
 
 const layerShareToolkit = toolkitRegistration(ShareToolkit, ShareHandlers.layer);
+const layerProvenanceToolkit = toolkitRegistration(ProvenanceToolkit, ProvenanceHandlers.layer);
 const layerRemoteOpenToolkit = toolkitRegistration(RemoteOpenToolkit, RemoteOpenHandlers.layer);
+const layerTandemListenToolkit = toolkitRegistration(
+  TandemListenToolkit,
+  TandemListenHandlers.layer,
+);
 
 const layerScribeTailToolkit = toolkitRegistration(
   ScribeTailToolkit,
@@ -1837,6 +1846,7 @@ export const layerTools = Layer.mergeAll(
   layerThreadToolkit,
   layerWorkflowToolkit,
   layerShareToolkit,
+  layerProvenanceToolkit,
   layerScribeTailToolkit,
   layerGoldStandardToolkit,
   layerAttachmentToolkit,
@@ -1845,6 +1855,7 @@ export const layerTools = Layer.mergeAll(
   layerEnvironmentToolkit,
   layerThemeToolkit,
   layerRemoteOpenToolkit,
+  layerTandemListenToolkit,
   layerHomeWidgetToolkit,
   layerPreviewControlsRegistration,
   layerWorktreeToolkitRegistration,

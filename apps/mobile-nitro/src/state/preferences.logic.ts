@@ -316,6 +316,8 @@ const Preferences = Schema.Struct({
   microphones: Schema.Array(MicrophoneEntrySchema),
   dictationEnabled: Schema.Boolean,
   rawAudioEnabled: Schema.NullOr(Schema.Boolean),
+  tandemListenEnabled: Schema.Boolean,
+  tandemListenAutoSend: Schema.Boolean,
   /** Whether iOS Live Activities / Android ongoing agent activity updates are enabled. */
   liveActivitiesEnabled: Schema.Boolean,
   /** Push only approvals, questions and failures; finished turns stay quiet. */
@@ -396,6 +398,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   microphones: [],
   dictationEnabled: true,
   rawAudioEnabled: null,
+  tandemListenEnabled: true,
+  tandemListenAutoSend: true,
   liveActivitiesEnabled: true,
   notificationsOnlyWhenNeeded: false,
   streamingHapticsEnabled: false,
@@ -668,6 +672,14 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.rawAudioEnabled === null || typeof record.rawAudioEnabled === "boolean"
         ? record.rawAudioEnabled
         : null,
+    tandemListenEnabled: boolOr(
+      record.tandemListenEnabled,
+      DEFAULT_PREFERENCES.tandemListenEnabled,
+    ),
+    tandemListenAutoSend: boolOr(
+      record.tandemListenAutoSend,
+      DEFAULT_PREFERENCES.tandemListenAutoSend,
+    ),
     liveActivitiesEnabled: boolOr(
       record.liveActivitiesEnabled,
       DEFAULT_PREFERENCES.liveActivitiesEnabled,

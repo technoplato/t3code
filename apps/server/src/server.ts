@@ -220,6 +220,7 @@ import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as PrivateNetworkListener from "./environment/PrivateNetworkListener.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as RemoteOpenService from "./remoteOpen/RemoteOpenService.ts";
+import * as TandemListenService from "./tandem/TandemListenService.ts";
 import * as AuthHttp from "./auth/http.ts";
 import * as ReplayMarkers from "./auth/replayMarkers.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -921,7 +922,13 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ),
   ClientViewExport.layer.pipe(
-    Layer.provide(Layer.merge(ClientViewExport.layerSource, ClientViewExport.layerFileSink)),
+    Layer.provide(
+      Layer.mergeAll(
+        ClientViewExport.layerSource,
+        ClientViewExport.layerFileSink,
+        ClientViewExport.layerFocusedThreadFileSink,
+      ),
+    ),
   ),
 ).pipe(
   Layer.provideMerge(layerOrchestrationApplication.pipe(Layer.provideMerge(ProviderRouting.layer))),
@@ -1131,13 +1138,17 @@ const layerMakeRoutes = Layer.mergeAll(
   RuntimeLayer.layerGoldStandardNodeEvalReactor,
   // Binds GitManager commits to matching turn provenance records & local Git Notes.
   RuntimeLayer.layerProvenanceCommitReactor,
+  // Captures ongoing Tandem recording deep links on sent/received messages with zero added latency.
+  RuntimeLayer.layerMessageMomentReactor,
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
   Layer.provide(
     Layer.mergeAll(
       ProvenanceService.layer.pipe(Layer.provide(layerKnownWorkspaces)),
-      RemoteOpenService.layer.pipe(Layer.provide(ProcessRunner.layer)),
+      TandemListenService.layer.pipe(
+        Layer.provideMerge(RemoteOpenService.layer.pipe(Layer.provide(ProcessRunner.layer))),
+      ),
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
       GoldStandardService.layer.pipe(
         Layer.provide(

@@ -113,3 +113,24 @@ export function preferredMicrophoneInput<Input extends MicrophoneInput>(
   }
   return null;
 }
+
+/** Probes connected microphones while idle, releasing the recording session unless dictation starts mid-probe. */
+export async function probeAvailableMicrophones<Input extends MicrophoneInput>(input: {
+  readonly isDictationActive: () => boolean;
+  readonly configureRecordingSession: (allowBluetooth: boolean) => Promise<void>;
+  readonly availableInputs: () => ReadonlyArray<Input>;
+  readonly releaseRecording: () => Promise<void>;
+}): Promise<ReadonlyArray<Input>> {
+  let configuredSession = false;
+  try {
+    if (!input.isDictationActive()) {
+      await input.configureRecordingSession(true);
+      configuredSession = true;
+    }
+    return input.availableInputs();
+  } finally {
+    if (configuredSession && !input.isDictationActive()) {
+      await input.releaseRecording().catch(() => {});
+    }
+  }
+}

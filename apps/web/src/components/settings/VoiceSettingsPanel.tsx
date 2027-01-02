@@ -1448,6 +1448,8 @@ export function VoiceSettingsPanel() {
   const gt = useGT();
   const cleanupEnabled = useCleanupGrant() !== null;
   const settings = useClientSettings();
+  const scopedSettings = useScopedSettings();
+  const updateScopedSettings = useUpdateScopedSettings();
   const settingsScope = useOptionalSettingsScope();
   const destination = useVoiceTranscriptionDestination();
   const appleSpeechLocales = useAppleSpeechLocales();
@@ -1874,6 +1876,31 @@ export function VoiceSettingsPanel() {
               aria-label={gt`Raw audio`}
               checked={rawAudio === true}
               onCheckedChange={setRawAudio}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("tandem-listen")}
+          title={gt`Tandem Listen`}
+          description={gt`Show the Tandem Listen button in threads when a live Tandem recording is active on this machine.`}
+          control={
+            <Switch
+              aria-label={gt`Tandem Listen`}
+              checked={scopedSettings.tandemListenEnabled}
+              onCheckedChange={(checked) => updateScopedSettings({ tandemListenEnabled: checked })}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("tandem-listen-auto-send")}
+          title={gt`Auto-send on Stop`}
+          description={gt`Send captured Tandem speech immediately when you press or say Stop. Turn off to review in the composer first.`}
+          control={
+            <Switch
+              aria-label={gt`Auto-send on Stop`}
+              disabled={!scopedSettings.tandemListenEnabled}
+              checked={scopedSettings.tandemListenAutoSend}
+              onCheckedChange={(checked) => updateScopedSettings({ tandemListenAutoSend: checked })}
             />
           }
         />

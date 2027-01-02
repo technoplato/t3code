@@ -7,7 +7,7 @@ internal import UIKit
 internal import CallKit
 #endif
 
-final class HybridT3Voice: HybridT3VoiceSpec {
+final class HybridT3Voice: HybridT3VoiceSpec, @unchecked Sendable {
   private let stateLock = NSLock()
   private let sessionQueue = DispatchQueue(label: "t3code.mobile.nitro.voice.session", qos: .userInitiated)
   private let recorderDelegate = VoiceRecorderDelegate()
@@ -40,12 +40,57 @@ final class HybridT3Voice: HybridT3VoiceSpec {
     callObserver?.onAllCallsEnded = nil
     callObserver = nil
     #endif
+    let active = withStateLock { () -> (recorder: AVAudioRecorder?, wasConfigured: Bool) in
+      let wasConfigured = self.sessionConfigured
+      self.sessionConfigured = false
+      let current = self.takeRecorderLocked()
+      return (current, wasConfigured)
+    }
+    if let current = active.recorder {
+      current.delegate = nil
+      current.stop()
+    }
+    if active.wasConfigured || active.recorder != nil {
+      let session = AVAudioSession.sharedInstance()
+      applyRecordingPolicy(session: session, active: false)
+      try? session.setPreferredInput(nil)
+      if session.category == .playAndRecord || session.category == .record {
+        try? session.setCategory(.ambient, mode: .default, options: [])
+      }
+      if session.category != .playback {
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+      }
+    }
   }
 
   private func withStateLock<T>(_ body: () throws -> T) rethrows -> T {
     stateLock.lock()
     defer { stateLock.unlock() }
     return try body()
+  }
+
+  private func takeRecorderLocked() -> AVAudioRecorder? {
+    resumeGeneration &+= 1
+    let current = recorder
+    recorder = nil
+    isLogicallyRecording = false
+    isPausedBySystem = false
+    lastKnownDurationMillis = 0
+    return current
+  }
+
+  private func runOnSessionQueue<T: Sendable>(
+    _ body: @escaping @Sendable () throws -> T
+  ) async throws -> T {
+    try await withCheckedThrowingContinuation { continuation in
+      sessionQueue.async {
+        do {
+          continuation.resume(returning: try body())
+        } catch {
+          continuation.resume(throwing: error)
+        }
+      }
+    }
   }
 
   private func setupAudioObservers() {
@@ -123,14 +168,71 @@ final class HybridT3Voice: HybridT3VoiceSpec {
   private func applyRecordingPolicy(session: AVAudioSession, active: Bool) {
     try? session.setPrefersNoInterruptionsFromSystemAlerts(active)
     try? session.setAllowHapticsAndSystemSoundsDuringRecording(active)
-    if active, #available(iOS 17.0, *) {
-      try? session.setPrefersInterruptionOnRouteDisconnect(false)
+    if #available(iOS 17.0, *) {
+      try? session.setPrefersInterruptionOnRouteDisconnect(!active)
     }
   }
 
   private func cancelScheduledResume() {
-    sessionQueue.async { [weak self] in
-      self?.resumeGeneration &+= 1
+    withStateLock {
+      resumeGeneration &+= 1
+    }
+  }
+
+  private func activateRecordingSessionOnSessionQueue(allowBluetooth: Bool) throws {
+    let session = AVAudioSession.sharedInstance()
+    // Omitting .mixWithOthers adds ~800 ms to setActive(true) on iOS even when idle.
+    var options: AVAudioSession.CategoryOptions = [
+      .defaultToSpeaker,
+      .mixWithOthers,
+      .allowBluetoothA2DP,
+      .allowAirPlay,
+      .overrideMutedMicrophoneInterruption,
+    ]
+    if allowBluetooth {
+      options.insert(.allowBluetoothHFP)
+    }
+    try applyRecordingCategory(session: session, options: &options)
+    applyRecordingPolicy(session: session, active: true)
+    do {
+      try session.setActive(true)
+    } catch {
+      applyRecordingPolicy(session: session, active: false)
+      try? session.setPreferredInput(nil)
+      if session.category == .playAndRecord || session.category == .record {
+        try? session.setCategory(.ambient, mode: .default, options: [])
+      }
+      throw error
+    }
+    withStateLock {
+      self.sessionOptions = options
+      self.sessionConfigured = true
+    }
+  }
+
+  private func deactivateRecordingSessionOnSessionQueue(force: Bool) throws {
+    let active = withStateLock { () -> (recorder: AVAudioRecorder?, wasConfigured: Bool) in
+      let wasConfigured = self.sessionConfigured
+      self.sessionConfigured = false
+      let current = self.takeRecorderLocked()
+      return (current, wasConfigured)
+    }
+    if let current = active.recorder {
+      current.delegate = nil
+      current.stop()
+    }
+    guard force || active.wasConfigured || active.recorder != nil else { return }
+    let session = AVAudioSession.sharedInstance()
+    applyRecordingPolicy(session: session, active: false)
+    try? session.setPreferredInput(nil)
+    // Leave .playAndRecord / .allowBluetoothHFP before deactivating so iOS tears down
+    // the mic input unit and Bluetooth HFP SCO route immediately (orange dot + headphones),
+    // and PlaybackAudioSession is never blocked by a stale .playAndRecord category.
+    if session.category == .playAndRecord || session.category == .record {
+      try? session.setCategory(.ambient, mode: .default, options: [])
+    }
+    if session.category != .playback {
+      try session.setActive(false, options: .notifyOthersOnDeactivation)
     }
   }
 
@@ -193,17 +295,44 @@ final class HybridT3Voice: HybridT3VoiceSpec {
   }
 
   private func scheduleResumeOnSessionQueue(reason: String) {
-    let shouldTry = withStateLock { isLogicallyRecording && recorder != nil && (isPausedBySystem || recorder?.isRecording == false) }
-    guard shouldTry else { return }
-    resumeGeneration &+= 1
-    let generation = resumeGeneration
+    let generation: UInt64? = withStateLock {
+      guard isLogicallyRecording, recorder != nil, isPausedBySystem || recorder?.isRecording == false else {
+        return nil
+      }
+      resumeGeneration &+= 1
+      return resumeGeneration
+    }
+    guard let generation else { return }
     attemptResumeOnSessionQueue(generation: generation, attemptIndex: 0)
   }
 
+  private func finishResumeAfterActivationOnSessionQueue(
+    generation: UInt64,
+    target: AVAudioRecorder
+  ) -> Bool {
+    enum ResumeOutcome { case resumed, retry, cancelledRollback, cancelledNoRollback }
+    let outcome: ResumeOutcome = withStateLock {
+      guard resumeGeneration == generation, isLogicallyRecording, recorder === target else {
+        return (!isLogicallyRecording && recorder == nil) ? .cancelledRollback : .cancelledNoRollback
+      }
+      guard target.record() else { return .retry }
+      isPausedBySystem = false
+      return .resumed
+    }
+    switch outcome {
+    case .resumed, .cancelledNoRollback:
+      return true
+    case .cancelledRollback:
+      try? deactivateRecordingSessionOnSessionQueue(force: true)
+      return true
+    case .retry:
+      return false
+    }
+  }
+
   private func attemptResumeOnSessionQueue(generation: UInt64, attemptIndex: Int) {
-    guard resumeGeneration == generation else { return }
     let target: (recorder: AVAudioRecorder, options: AVAudioSession.CategoryOptions)? = withStateLock {
-      guard isLogicallyRecording, let recorder else { return nil }
+      guard resumeGeneration == generation, isLogicallyRecording, let recorder else { return nil }
       if recorder.isRecording {
         isPausedBySystem = false
         return nil
@@ -220,14 +349,9 @@ final class HybridT3Voice: HybridT3VoiceSpec {
       withStateLock { sessionOptions = options }
     }
     applyRecordingPolicy(session: session, active: true)
-    if (try? session.setActive(true)) != nil {
-      let resumed = withStateLock { () -> Bool in
-        guard isLogicallyRecording, recorder === target.recorder else { return true }
-        guard target.recorder.record() else { return false }
-        isPausedBySystem = false
-        return true
-      }
-      if resumed { return }
+    if (try? session.setActive(true)) != nil,
+       finishResumeAfterActivationOnSessionQueue(generation: generation, target: target.recorder) {
+      return
     }
 
     let nextAttempt = attemptIndex + 1
@@ -438,8 +562,8 @@ final class HybridT3Voice: HybridT3VoiceSpec {
   /// Closes the file of a recording that cannot go on. Only an app that is terminating transcribes
   /// here; otherwise JavaScript sees the recording end and transcribes the file itself.
   private func finalizeRecording(transcribe: Bool) {
-    cancelScheduledResume()
     let active: (recorder: AVAudioRecorder, url: URL)? = withStateLock {
+      self.resumeGeneration &+= 1
       guard let current = self.recorder, self.isLogicallyRecording || current.isRecording else {
         return nil
       }
@@ -451,7 +575,14 @@ final class HybridT3Voice: HybridT3VoiceSpec {
     }
     guard let active else { return }
 
+    active.recorder.delegate = nil
     active.recorder.stop()
+    sessionQueue.async { [weak self] in
+      guard let self else { return }
+      let idle = self.withStateLock { !self.isLogicallyRecording && self.recorder == nil }
+      guard idle else { return }
+      try? self.deactivateRecordingSessionOnSessionQueue(force: false)
+    }
     Self.repairCafHeaderIfNeeded(at: active.url)
     let matchedLocale = Self.updatePendingDictationJournal(
       audioPath: active.url.path,
@@ -480,24 +611,8 @@ final class HybridT3Voice: HybridT3VoiceSpec {
 
   func configureRecordingSession(allowBluetooth: Bool) throws -> any Promise<Void> {
     return .async {
-      let session = AVAudioSession.sharedInstance()
-      // Omitting .mixWithOthers adds ~800 ms to setActive(true) on iOS even when idle.
-      var options: AVAudioSession.CategoryOptions = [
-        .defaultToSpeaker,
-        .mixWithOthers,
-        .allowBluetoothA2DP,
-        .allowAirPlay,
-        .overrideMutedMicrophoneInterruption,
-      ]
-      if allowBluetooth {
-        options.insert(.allowBluetoothHFP)
-      }
-      try self.applyRecordingCategory(session: session, options: &options)
-      self.applyRecordingPolicy(session: session, active: true)
-      try session.setActive(true)
-      self.withStateLock {
-        self.sessionOptions = options
-        self.sessionConfigured = true
+      try await self.runOnSessionQueue {
+        try self.activateRecordingSessionOnSessionQueue(allowBluetooth: allowBluetooth)
       }
     }
   }
@@ -511,13 +626,15 @@ final class HybridT3Voice: HybridT3VoiceSpec {
 
   func setPreferredInput(uid: String) throws -> any Promise<Void> {
     return .async {
-      let session = AVAudioSession.sharedInstance()
-      if uid.isEmpty {
-        try session.setPreferredInput(nil)
-        return
+      try await self.runOnSessionQueue {
+        let session = AVAudioSession.sharedInstance()
+        if uid.isEmpty {
+          try session.setPreferredInput(nil)
+          return
+        }
+        guard let match = session.availableInputs?.first(where: { $0.uid == uid }) else { return }
+        try session.setPreferredInput(match)
       }
-      guard let match = session.availableInputs?.first(where: { $0.uid == uid }) else { return }
-      try session.setPreferredInput(match)
     }
   }
 
@@ -529,72 +646,76 @@ final class HybridT3Voice: HybridT3VoiceSpec {
 
   func prepareRecording() throws -> any Promise<String> {
     return .async {
-      let configured = self.withStateLock { self.sessionConfigured }
-      if !configured {
-        let session = AVAudioSession.sharedInstance()
-        var options: AVAudioSession.CategoryOptions = [
-          .defaultToSpeaker,
-          .mixWithOthers,
-          .allowBluetoothHFP,
-          .allowBluetoothA2DP,
-          .allowAirPlay,
-          .overrideMutedMicrophoneInterruption,
-        ]
-        try self.applyRecordingCategory(session: session, options: &options)
-        self.applyRecordingPolicy(session: session, active: true)
-        try session.setActive(true)
-        self.withStateLock {
-          self.sessionOptions = options
-          self.sessionConfigured = true
+      try await self.runOnSessionQueue {
+        let previous = self.withStateLock { self.takeRecorderLocked() }
+        if let previous {
+          previous.delegate = nil
+          previous.stop()
         }
+        let configured = self.withStateLock { self.sessionConfigured }
+        if !configured {
+          try self.activateRecordingSessionOnSessionQueue(allowBluetooth: true)
+        }
+        let directory = try Self.pendingDictationsDirectory()
+        let url = directory.appendingPathComponent("dictation-\(UUID().uuidString).caf")
+        // Crash-decodable 16 kHz mono Int16 Linear PCM CAF survives SIGKILL/reinstall without a moov atom
+        // and is read natively by both AVAudioFile (AppleSpeechEngine) and ExtAudioFile (decodeRecording).
+        let recorder = try AVAudioRecorder(url: url, settings: [
+          AVFormatIDKey: kAudioFormatLinearPCM,
+          AVSampleRateKey: 16_000,
+          AVNumberOfChannelsKey: 1,
+          AVLinearPCMBitDepthKey: 16,
+          AVLinearPCMIsBigEndianKey: false,
+          AVLinearPCMIsFloatKey: false,
+          AVLinearPCMIsNonInterleaved: false,
+        ])
+        recorder.isMeteringEnabled = true
+        recorder.delegate = self.recorderDelegate
+        guard recorder.prepareToRecord() else {
+          recorder.delegate = nil
+          recorder.stop()
+          try? FileManager.default.removeItem(at: url)
+          throw RuntimeError("Could not prepare the microphone")
+        }
+        self.withStateLock {
+          self.recorder = recorder
+          self.isLogicallyRecording = false
+          self.isPausedBySystem = false
+          self.lastKnownDurationMillis = 0
+        }
+        return url.path
       }
-      let directory = try Self.pendingDictationsDirectory()
-      let url = directory.appendingPathComponent("dictation-\(UUID().uuidString).caf")
-      // Crash-decodable 16 kHz mono Int16 Linear PCM CAF survives SIGKILL/reinstall without a moov atom
-      // and is read natively by both AVAudioFile (AppleSpeechEngine) and ExtAudioFile (decodeRecording).
-      let recorder = try AVAudioRecorder(url: url, settings: [
-        AVFormatIDKey: kAudioFormatLinearPCM,
-        AVSampleRateKey: 16_000,
-        AVNumberOfChannelsKey: 1,
-        AVLinearPCMBitDepthKey: 16,
-        AVLinearPCMIsBigEndianKey: false,
-        AVLinearPCMIsFloatKey: false,
-        AVLinearPCMIsNonInterleaved: false,
-      ])
-      recorder.isMeteringEnabled = true
-      recorder.delegate = self.recorderDelegate
-      guard recorder.prepareToRecord() else { throw RuntimeError("Could not prepare the microphone") }
-      self.withStateLock {
-        self.recorder = recorder
-        self.isLogicallyRecording = false
-        self.isPausedBySystem = false
-        self.lastKnownDurationMillis = 0
-      }
-      return url.path
     }
   }
 
   func startRecording() throws {
-    try withStateLock {
+    let failedRecorder: AVAudioRecorder? = try withStateLock {
       guard let recorder else { throw RuntimeError("No recording is prepared") }
-      guard recorder.record() else { throw RuntimeError("Could not start recording") }
+      guard recorder.record() else {
+        return takeRecorderLocked()
+      }
       isLogicallyRecording = true
       isPausedBySystem = false
       lastKnownDurationMillis = 0
+      return nil
+    }
+    if let failedRecorder {
+      failedRecorder.delegate = nil
+      failedRecorder.stop()
+      throw RuntimeError("Could not start recording")
     }
   }
 
   func stopRecording() throws -> any Promise<Void> {
-    cancelScheduledResume()
-    let recorder = withStateLock { () -> AVAudioRecorder? in
-      let current = self.recorder
-      self.recorder = nil
-      self.isLogicallyRecording = false
-      self.isPausedBySystem = false
-      self.lastKnownDurationMillis = 0
-      return current
+    let recorder = withStateLock { self.takeRecorderLocked() }
+    return .async {
+      try await self.runOnSessionQueue {
+        if let recorder {
+          recorder.delegate = nil
+          recorder.stop()
+        }
+      }
     }
-    return .async { recorder?.stop() }
   }
 
   func sampleRecording() throws -> VoiceRecordingSample? {
@@ -619,17 +740,10 @@ final class HybridT3Voice: HybridT3VoiceSpec {
 
   func releaseRecording() throws -> any Promise<Void> {
     cancelScheduledResume()
-    withStateLock {
-      self.sessionConfigured = false
-      self.isLogicallyRecording = false
-      self.isPausedBySystem = false
-      self.lastKnownDurationMillis = 0
-    }
     return .async {
-      let session = AVAudioSession.sharedInstance()
-      self.applyRecordingPolicy(session: session, active: false)
-      try? session.setPreferredInput(nil)
-      try session.setActive(false, options: .notifyOthersOnDeactivation)
+      try await self.runOnSessionQueue {
+        try self.deactivateRecordingSessionOnSessionQueue(force: true)
+      }
     }
   }
 

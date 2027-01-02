@@ -20,6 +20,7 @@ import {
   deriveThreadSubagentsOverview,
   type ThreadSubagentOverviewRow,
 } from "@t3tools/client-runtime/state/thread-subagents";
+import { captainActivityStore } from "@t3tools/client-runtime/state/captain-activity";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import { threadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/client-runtime/thread-pull-requests";
@@ -43,7 +44,7 @@ import {
 } from "lucide-react";
 import { useState, type ComponentType, type ReactNode } from "react";
 
-import { useCaptainActivityStore } from "~/captainActivityStore";
+import { useCaptainActivityShown } from "~/captainActivityStore";
 import { useMoveToCaptain } from "~/hooks/useMoveToCaptain";
 import { useSideThreadTrigger } from "~/hooks/useSideThreadTrigger";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
@@ -260,7 +261,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
   const stopThread = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const moveToCaptain = useMoveToCaptain();
   const threadKey = scopedThreadKey(threadRef);
-  const activityShown = useCaptainActivityStore((state) => state.shown.has(threadKey));
+  const activityShown = useCaptainActivityShown(threadKey);
   const [stopping, setStopping] = useState(false);
   const [query, setQuery] = useState<string | null>(null);
   const [toggled, setToggled] = useState<ReadonlySet<CaptainThreadGroup>>(() => new Set());
@@ -374,7 +375,7 @@ export function CaptainThreadsPanel({ threadRef }: { readonly threadRef: ScopedT
               size="icon-xs"
               aria-label={activityShown ? gt`Hide captain activity` : gt`Show captain activity`}
               aria-pressed={activityShown}
-              onClick={() => useCaptainActivityStore.getState().setShown(threadKey, !activityShown)}
+              onClick={() => captainActivityStore.setShown(threadKey, !activityShown)}
             >
               {activityShown ? <EyeOffIcon /> : <EyeIcon />}
             </Button>

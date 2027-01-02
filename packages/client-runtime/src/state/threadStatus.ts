@@ -33,9 +33,8 @@ export type ThreadListStatusInput = Pick<
 
 export type ThreadUnseenCompletionInput = Pick<EnvironmentThreadShell, "latestRun"> & {
   readonly lastVisitedAt?: string | null | undefined;
-  readonly source?:
-    | Pick<EnvironmentThreadShell["source"], "latestRunQuiet" | "lastResultAt">
-    | undefined;
+  /** Required: without it a run that showed the user nothing reads as a new result. */
+  readonly source: Pick<EnvironmentThreadShell["source"], "latestRunQuiet" | "lastResultAt">;
 };
 
 export type ThreadListRowStatusInput = ThreadListStatusInput &
@@ -43,9 +42,10 @@ export type ThreadListRowStatusInput = ThreadListStatusInput &
   Parameters<typeof hasUnseenPermissionDenial>[0];
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
-  // A scheduled check that said nothing has no result to mark Done, but the one before it may.
+  // A scheduled check or a captain's run that showed the user nothing has no result of its own to
+  // mark Done, but the one before it may.
   const completedAtMs =
-    thread.source?.latestRunQuiet === true
+    thread.source.latestRunQuiet === true
       ? (thread.source.lastResultAt?.epochMilliseconds ?? NaN)
       : Date.parse(thread.latestRun?.completedAt ?? "");
   if (Number.isNaN(completedAtMs)) return false;
@@ -56,6 +56,11 @@ export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolea
   const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);
   if (Number.isNaN(lastVisitedAtMs)) return true;
   return completedAtMs > lastVisitedAtMs;
+}
+
+/** Whether the thread has a result or a failure the user has not seen. */
+export function isThreadUnread(thread: ThreadUnseenCompletionInput): boolean {
+  return hasUnseenCompletion(thread) || hasUnseenRunFailure(thread);
 }
 
 /** Input with no question to answer: the agent waits on work only the user can finish. */
