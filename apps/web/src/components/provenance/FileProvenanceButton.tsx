@@ -20,7 +20,7 @@ import {
   HistoryIcon,
   MessagesSquareIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
 import { Button } from "~/components/ui/button";
@@ -37,6 +37,69 @@ import { provenanceEnvironment } from "~/state/provenance";
 import { useEnvironmentQuery } from "~/state/query";
 import { textDirection } from "~/textDirection";
 import { buildThreadRouteParams } from "~/threadRoutes";
+
+export interface DiffProvenanceContextValue {
+  readonly enabled: boolean;
+  readonly primaryCwd: string | undefined;
+  readonly paths: ReadonlySet<string>;
+}
+
+const EMPTY_PROVENANCE_PATHS: ReadonlySet<string> = new Set();
+
+const DiffProvenanceContext = createContext<DiffProvenanceContextValue>({
+  enabled: false,
+  primaryCwd: undefined,
+  paths: EMPTY_PROVENANCE_PATHS,
+});
+
+export function useDiffProvenanceContext(): DiffProvenanceContextValue {
+  return useContext(DiffProvenanceContext);
+}
+
+/**
+ * Runs a single batch `provenance.files` query for a DiffPanel's visible files so individual file
+ * headers never fan out per-file RPCs on mount.
+ */
+export function DiffProvenanceProvider(props: {
+  readonly enabled: boolean;
+  readonly environmentId: EnvironmentId | undefined;
+  readonly cwd: string | undefined;
+  readonly files: ReadonlyArray<{ readonly filePath: string }>;
+  readonly children: ReactNode;
+}) {
+  const relativePaths = Array.from(
+    new Set(props.files.map((file) => file.filePath).filter((filePath) => filePath.length > 0)),
+  )
+    .toSorted()
+    .slice(0, 500);
+  const query = useEnvironmentQuery(
+    props.enabled &&
+      props.environmentId !== undefined &&
+      props.cwd !== undefined &&
+      relativePaths.length > 0
+      ? provenanceEnvironment.files({
+          environmentId: props.environmentId,
+          input: {
+            cwd: props.cwd,
+            relativePaths,
+          },
+        })
+      : null,
+  );
+  const paths = query.data?.paths ? new Set(query.data.paths) : EMPTY_PROVENANCE_PATHS;
+
+  return (
+    <DiffProvenanceContext.Provider
+      value={{
+        enabled: props.enabled,
+        primaryCwd: props.cwd,
+        paths,
+      }}
+    >
+      {props.children}
+    </DiffProvenanceContext.Provider>
+  );
+}
 
 export interface FileProvenanceButtonProps {
   readonly environmentId: EnvironmentId;

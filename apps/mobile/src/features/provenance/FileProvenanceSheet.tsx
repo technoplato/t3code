@@ -15,6 +15,7 @@ import { View } from "react-native";
 
 import { AppText } from "../../components/ui/AppText";
 import { ListRow } from "../../components/ui/ListRow";
+import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ListSection } from "../../components/ui/ListSection";
 import { Sheet } from "../../components/ui/Sheet";
 import { SheetScrollView } from "../../components/ui/SheetScrollView";
@@ -89,20 +90,40 @@ export function FileProvenanceSheet(props: {
                   </AppText>
                 </View>
               ) : null}
-              <ListRow
-                icon="bubble.left"
-                label={rootTitle}
-                description={
-                  entry.kind === "commit" && entry.commitSubject ? entry.commitSubject : undefined
-                }
-                {...(rootTarget ? { onPress: () => openThread(rootTarget, rootTitle) } : {})}
-              />
-              {hasSeparateWorker ? (
+              {rootTarget ? (
                 <ListRow
                   icon="bubble.left"
-                  label={gt`Worker thread`}
-                  {...(workerTarget ? { onPress: () => openThread(workerTarget, null) } : {})}
+                  label={rootTitle}
+                  description={
+                    entry.kind === "commit" && entry.commitSubject ? entry.commitSubject : undefined
+                  }
+                  onPress={() => openThread(rootTarget, rootTitle)}
                 />
+              ) : (
+                <View className="bg-grouped-card">
+                  <ListRowLayout
+                    icon="bubble.left"
+                    label={rootTitle}
+                    description={
+                      entry.kind === "commit" && entry.commitSubject
+                        ? entry.commitSubject
+                        : undefined
+                    }
+                  />
+                </View>
+              )}
+              {hasSeparateWorker ? (
+                workerTarget ? (
+                  <ListRow
+                    icon="bubble.left"
+                    label={gt`Worker thread`}
+                    onPress={() => openThread(workerTarget, null)}
+                  />
+                ) : (
+                  <View className="bg-grouped-card">
+                    <ListRowLayout icon="bubble.left" label={gt`Worker thread`} />
+                  </View>
+                )
               ) : null}
               {safeMoments.map(({ moment, safeUrl, key }) => (
                 <ListRow
