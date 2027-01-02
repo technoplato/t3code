@@ -1,5 +1,6 @@
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GoldStandardNodeEvalReactor from "./GoldStandardNodeEvalReactor.ts";
+import * as ProvenanceCommitReactor from "../provenance/ProvenanceCommitReactor.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as ThreadShareService from "../share/ThreadShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -464,6 +465,17 @@ export const layerGoldStandardNodeEvalReactor = Layer.effectDiscard(
     yield* reactor.start();
   }),
 ).pipe(Layer.provide(GoldStandardNodeEvalReactor.layer), Layer.provide(ProjectionStore.layer));
+
+/**
+ * Starts the non-blocking ProvenanceCommitReactor over GitManager commit events so commits
+ * automatically bind turn provenance into SQLite and local Git Notes (`refs/notes/t3-provenance`).
+ */
+export const layerProvenanceCommitReactor = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const reactor = yield* ProvenanceCommitReactor.ProvenanceCommitReactor;
+    yield* reactor.start();
+  }),
+).pipe(Layer.provide(ProvenanceCommitReactor.layer));
 
 export const layerProduction = Layer.mergeAll(
   layerCommandReceiptStoreProvided,

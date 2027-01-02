@@ -14667,5 +14667,11 @@
   "0ef9a88e1f67f289": "Ukryte",
   "83cec5d45f1ef383": "Uruchamiaj w ukryciu",
   "2ff4077cf94619a7": "Działa w tle, nie pojawia się na liście wątków i nie wysyła powiadomień.",
-  "51d0ffebdf72dd65": "Przywrócono dyktowanie do szkicu"
+  "51d0ffebdf72dd65": "Przywrócono dyktowanie do szkicu",
+  "766a4376c8f6d7ea": "Wątek źródłowy",
+  "adffb77c0f6d7c6f": "Nagranie Tandem",
+  "79e21a3c0cc32310": "Skąd to pochodzi",
+  "69a38c6d69cf13ca": [["count", "plural", { "few": [["count"], " wpisy"], "many": [["count"], " wpisów"], "one": [["count"], " wpis"], "other": [["count"], " wpisów"] }]],
+  "6436e504d6b3ce7f": "Niezatwierdzona tura",
+  "3434195c56a433ea": "Wątek roboczy"
 }

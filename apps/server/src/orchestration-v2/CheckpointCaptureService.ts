@@ -19,6 +19,7 @@ import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProvenanceService from "../provenance/ProvenanceService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
@@ -66,6 +67,8 @@ export const layer: Layer.Layer<
     const ids = yield* IdAllocator.IdAllocatorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const provenanceService = yield* Effect.serviceOption(ProvenanceService.ProvenanceService);
+    const serviceScope = yield* Effect.scope;
 
     const execute = Effect.fn("orchestrationV2.checkpointCapture.execute")(function* (input: {
       readonly threadId: ThreadId;
@@ -250,6 +253,7 @@ export const layer: Layer.Layer<
         }),
       );
       // Stop and deletion may commit while Git captures; reread under their lock before finalizing.
+      let committedForProvenance = false;
       yield* threadCommands.withLock(
         input.threadId,
         Effect.gen(function* () {
@@ -450,8 +454,91 @@ export const layer: Layer.Layer<
                   ]),
             ],
           });
+          committedForProvenance = true;
         }),
       );
+
+      // Fork provider-agnostic turn provenance capture onto the service scope after unlocking the
+      // thread so git diff / Tandem transcript I/O never delays turn settlement or delegated wakes.
+      if (committedForProvenance && Option.isSome(provenanceService)) {
+        const scopesById = new Map<CheckpointScopeId, string>([
+          [scope.id, scope.cwd],
+          ...context.repositoryScopes.map((item) => [item.id, item.cwd] as const),
+          ...repositoryScopes.map((item) => [item.id, item.cwd] as const),
+        ]);
+        const provenanceTargets: Array<{
+          readonly scopeId: CheckpointScopeId;
+          readonly cwd: string;
+          readonly checkpoint: OrchestrationV2Checkpoint;
+          readonly baselineRef: OrchestrationV2Checkpoint["ref"] | null;
+        }> = [
+          {
+            scopeId: scope.id,
+            cwd: scope.cwd,
+            checkpoint,
+            baselineRef: baselineCheckpoint?.ref ?? null,
+          },
+          ...repositoryCaptures.flat().flatMap((capture) => {
+            const targetCwd = capture.scope?.cwd ?? scopesById.get(capture.checkpoint.scopeId);
+            return targetCwd === undefined
+              ? []
+              : [
+                  {
+                    scopeId: capture.checkpoint.scopeId,
+                    cwd: targetCwd,
+                    checkpoint: capture.checkpoint,
+                    baselineRef: capture.baseline?.ref ?? null,
+                  },
+                ];
+          }),
+        ].filter(
+          (target) => target.checkpoint.status === "ready" && target.checkpoint.files.length > 0,
+        );
+
+        if (provenanceTargets.length > 0) {
+          yield* Effect.forEach(
+            provenanceTargets,
+            (target) =>
+              provenanceService.value
+                .recordTurn({
+                  threadId: input.threadId,
+                  runId: run.id,
+                  scopeId: target.scopeId,
+                  cwd: target.cwd,
+                  checkpointRef: target.checkpoint.ref,
+                  baselineRef: target.baselineRef,
+                  baselineOrdinal: baselineOrdinalWithinScope,
+                  userMessageId: run.userMessageId,
+                  fallbackPaths: target.checkpoint.files.map((file) => file.path),
+                  providerInstanceId: run.providerInstanceId,
+                  model: run.modelSelection.model,
+                  requestedAt: run.requestedAt,
+                  completedAt: run.completedAt ?? capturedAt,
+                })
+                .pipe(
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("CheckpointCaptureService provenance capture failed", {
+                      threadId: input.threadId,
+                      runId: run.id,
+                      scopeId: target.scopeId,
+                      cause,
+                    }),
+                  ),
+                ),
+            { concurrency: 2, discard: true },
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("CheckpointCaptureService provenance background fiber failed", {
+                threadId: input.threadId,
+                runId: run.id,
+                cause,
+              }),
+            ),
+            Effect.forkIn(serviceScope),
+            Effect.asVoid,
+          );
+        }
+      }
     });
 
     return CheckpointCaptureServiceV2.of({

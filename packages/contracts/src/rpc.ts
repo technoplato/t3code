@@ -4,6 +4,13 @@ import {
   GoldStandardThreadRunResult,
 } from "./goldStandard.ts";
 import {
+  ProvenanceError,
+  ProvenanceFilesInput,
+  ProvenanceFilesResult,
+  ProvenanceLookupInput,
+  ProvenanceLookupResult,
+} from "./provenance.ts";
+import {
   ModelRoutingActionInput,
   ModelRoutingActionResult,
   ModelRoutingError,
@@ -763,6 +770,8 @@ export const WS_METHODS = {
   homeWidgetsApplyEdits: "homeWidgets.applyEdits",
   goldStandardGetForThread: "goldStandard.getForThread",
   goldStandardSubscribeForThread: "goldStandard.subscribeForThread",
+  provenanceLookup: "provenance.lookup",
+  provenanceFiles: "provenance.files",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
   scheduledTasksDelete: "scheduledTasks.delete",
@@ -2847,6 +2856,18 @@ const WsGoldStandardSubscribeForThreadRpc = Rpc.make(WS_METHODS.goldStandardSubs
   stream: true,
 });
 
+const WsProvenanceLookupRpc = Rpc.make(WS_METHODS.provenanceLookup, {
+  payload: ProvenanceLookupInput,
+  success: ProvenanceLookupResult,
+  error: Schema.Union([ProvenanceError, EnvironmentAuthorizationError]),
+});
+
+const WsProvenanceFilesRpc = Rpc.make(WS_METHODS.provenanceFiles, {
+  payload: ProvenanceFilesInput,
+  success: ProvenanceFilesResult,
+  error: Schema.Union([ProvenanceError, EnvironmentAuthorizationError]),
+});
+
 const WsGuestShareCreateRpc = Rpc.make(WS_METHODS.guestShareCreate, {
   payload: GuestShareCreateInput,
   success: GuestShareCreateResult,
@@ -3059,6 +3080,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsHomeWidgetsApplyEditsRpc,
   WsGoldStandardGetForThreadRpc,
   WsGoldStandardSubscribeForThreadRpc,
+  WsProvenanceLookupRpc,
+  WsProvenanceFilesRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,
   WsScheduledTasksDeleteRpc,

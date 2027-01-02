@@ -13891,5 +13891,11 @@
   "0ef9a88e1f67f289": "Masquée",
   "83cec5d45f1ef383": "Exécuter masquée",
   "2ff4077cf94619a7": "S’exécute en arrière-plan sans apparaître dans votre liste de conversations ni envoyer d’alertes.",
-  "51d0ffebdf72dd65": "Dictée récupérée dans le brouillon"
+  "51d0ffebdf72dd65": "Dictée récupérée dans le brouillon",
+  "766a4376c8f6d7ea": "Fil d’origine",
+  "adffb77c0f6d7c6f": "Enregistrement Tandem",
+  "79e21a3c0cc32310": "Pourquoi cela existe",
+  "69a38c6d69cf13ca": [["count", "plural", { "one": [["count"], " entrée"], "other": [["count"], " entrées"] }]],
+  "6436e504d6b3ce7f": "Tour non commité",
+  "3434195c56a433ea": "Fil worker"
 }

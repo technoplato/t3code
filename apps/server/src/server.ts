@@ -124,6 +124,7 @@ import * as OrchestratorMcpService from "./mcp/OrchestratorMcpService.ts";
 import * as AnxietyBridge from "./goldStandard/AnxietyBridge.ts";
 import * as GoldStandardRunner from "./goldStandard/GoldStandardRunner.ts";
 import * as GoldStandardService from "./goldStandard/GoldStandardService.ts";
+import * as ProvenanceService from "./provenance/ProvenanceService.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
@@ -739,6 +740,7 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(layerTaskFolders),
   Layer.provide(layerScheduledTaskWebhookOrigin),
   Layer.provide(ProviderUsageAnalytics.layer),
+  Layer.provide(ProvenanceService.layer.pipe(Layer.provide(layerKnownWorkspaces))),
   Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
   Layer.provide(
@@ -1127,11 +1129,14 @@ const layerMakeRoutes = Layer.mergeAll(
   ),
   // Evaluates commit & checkpoint DecisionNodes invisibly for active gold-standard runs.
   RuntimeLayer.layerGoldStandardNodeEvalReactor,
+  // Binds GitManager commits to matching turn provenance records & local Git Notes.
+  RuntimeLayer.layerProvenanceCommitReactor,
   // Shares the WebSocket's ProviderMaintenanceRunner, so its updates queue behind manual ones.
   ProviderAutoUpdate.layer,
 ).pipe(
   Layer.provide(
     Layer.mergeAll(
+      ProvenanceService.layer.pipe(Layer.provide(layerKnownWorkspaces)),
       RemoteOpenService.layer.pipe(Layer.provide(ProcessRunner.layer)),
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
       GoldStandardService.layer.pipe(

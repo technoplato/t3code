@@ -105,6 +105,8 @@ it("loads OS system CAs only for server launches and outbound HTTPS CLI subcomma
     ["--base-dir", "/tmp/t3", "thread", "list"],
     ["thread", "start", "update"],
     ["project", "list"],
+    ["provenance", "HEAD"],
+    ["blame", "src/index.ts:1"],
     ["usage", "--json"],
     ["status", "--json"],
     ["pair"],

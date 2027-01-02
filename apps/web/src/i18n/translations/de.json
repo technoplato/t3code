@@ -14086,5 +14086,11 @@
   "0ef9a88e1f67f289": "Versteckt",
   "83cec5d45f1ef383": "Versteckt ausführen",
   "2ff4077cf94619a7": "Wird im Hintergrund ausgeführt, ohne in deiner Thread-Liste zu erscheinen oder Benachrichtigungen zu senden.",
-  "51d0ffebdf72dd65": "Diktat im Entwurf wiederhergestellt"
+  "51d0ffebdf72dd65": "Diktat im Entwurf wiederhergestellt",
+  "766a4376c8f6d7ea": "Ursprungsthread",
+  "adffb77c0f6d7c6f": "Tandem-Aufnahme",
+  "79e21a3c0cc32310": "Warum das existiert",
+  "69a38c6d69cf13ca": [["count", "plural", { "one": [["count"], " Eintrag"], "other": [["count"], " Einträge"] }]],
+  "6436e504d6b3ce7f": "Nicht committeter Durchgang",
+  "3434195c56a433ea": "Worker-Thread"
 }

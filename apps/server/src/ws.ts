@@ -183,6 +183,8 @@ import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.t
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as GoldStandardService from "./goldStandard/GoldStandardService.ts";
+import * as ProvenanceService from "./provenance/ProvenanceService.ts";
+import { PROVENANCE_SCHEMA_VERSION } from "@t3tools/contracts/provenance";
 import * as HomeWidgets from "./homeWidgets.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
@@ -3624,6 +3626,7 @@ const layerWsRpc = (
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const goldStandard = yield* Effect.serviceOption(GoldStandardService.GoldStandardService);
+        const provenance = yield* Effect.serviceOption(ProvenanceService.ProvenanceService);
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -4258,6 +4261,25 @@ const layerWsRpc = (
               onNone: () =>
                 Stream.make({ threadId: input.threadId, status: "off" as const, summary: null }),
               onSome: (service) => service.subscribeForThread(input.threadId),
+            }),
+          [WS_METHODS.provenanceLookup]: (input) =>
+            Option.match(provenance, {
+              onNone: () =>
+                Effect.succeed({
+                  schemaVersion: PROVENANCE_SCHEMA_VERSION,
+                  entries: [],
+                  source: "empty" as const,
+                }),
+              onSome: (service) => service.lookup(input),
+            }),
+          [WS_METHODS.provenanceFiles]: (input) =>
+            Option.match(provenance, {
+              onNone: () =>
+                Effect.succeed({
+                  schemaVersion: PROVENANCE_SCHEMA_VERSION,
+                  paths: [],
+                }),
+              onSome: (service) => service.filesWithProvenance(input),
             }),
           [WS_METHODS.scheduledTasksDelete]: (input) =>
             Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
@@ -5528,6 +5550,7 @@ export const layer = Layer.unwrap(
     const issueTrackers = yield* IssueTrackerConnections.IssueTrackerConnections;
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const goldStandard = yield* Effect.serviceOption(GoldStandardService.GoldStandardService);
+    const provenance = yield* Effect.serviceOption(ProvenanceService.ProvenanceService);
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
@@ -5587,11 +5610,18 @@ export const layer = Layer.unwrap(
                 ),
               ),
               Layer.provide(
-                Option.match(goldStandard, {
-                  onNone: () => Layer.empty,
-                  onSome: (service) =>
-                    Layer.succeed(GoldStandardService.GoldStandardService, service),
-                }),
+                Layer.merge(
+                  Option.match(goldStandard, {
+                    onNone: () => Layer.empty,
+                    onSome: (service) =>
+                      Layer.succeed(GoldStandardService.GoldStandardService, service),
+                  }),
+                  Option.match(provenance, {
+                    onNone: () => Layer.empty,
+                    onSome: (service) =>
+                      Layer.succeed(ProvenanceService.ProvenanceService, service),
+                  }),
+                ),
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
