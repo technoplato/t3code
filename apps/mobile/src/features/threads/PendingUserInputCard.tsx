@@ -83,6 +83,8 @@ export interface PendingUserInputCardProps extends PendingUserInputBodyProps {
   readonly onStopThread?: () => void;
   readonly cardProgress: SharedValue<number>;
   readonly cardCoverage: SharedValue<number>;
+  /** False when an opaque floating control shelf already draws the top hairline directly above. */
+  readonly showTopBorder?: boolean;
   readonly onLayout?: (event: LayoutChangeEvent) => void;
 }
 
@@ -385,6 +387,8 @@ export function PendingUserInputBody(
   );
 }
 
+const TRAY_VERTICAL_PADDING = 12;
+
 export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const gt = useGT();
   const { colorScheme } = useControlTheme();
@@ -412,7 +416,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
     const progress = cardProgress.value;
     const travel = Platform.OS === "android" ? cardCoverage.value : cardHeight.value;
     return {
-      maxHeight: maxHeight.value,
+      maxHeight: maxHeight.value + TRAY_VERTICAL_PADDING,
       opacity:
         Platform.OS === "android"
           ? Math.min(1, (progress * cardHeight.value) / Math.max(1, cardHeight.value - travel))
@@ -424,7 +428,9 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
   const androidBoundsStyle = useAnimatedStyle(() => ({
     paddingTop: cardCoverage.value * cardProgress.value,
   }));
-  const overlayHeightStyle = useAnimatedStyle(() => ({ height: maxHeight.value }));
+  const overlayHeightStyle = useAnimatedStyle(() => ({
+    height: maxHeight.value + TRAY_VERTICAL_PADDING,
+  }));
 
   const stopButton = (compact: boolean) =>
     props.onStopThread ? (
@@ -478,20 +484,26 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
       pointerEvents={props.collapsed ? "none" : "auto"}
       accessibilityElementsHidden={props.collapsed}
       importantForAccessibility={props.collapsed ? "no-hide-descendants" : "auto"}
-      className="overflow-hidden gap-2.5 rounded-[20px] border border-border bg-card-alt p-4"
+      className={cn(
+        "px-3.5 pt-2 pb-1",
+        Platform.OS === "android" ? "bg-thread-canvas" : "bg-screen",
+        props.showTopBorder !== false && "border-t border-border-subtle",
+      )}
       style={cardAnimatedStyle}
     >
-      <PendingUserInputBody
-        {...props}
-        leading={
-          <ControlPill
-            accessibilityLabel={gt`Collapse user input`}
-            icon="chevron.down"
-            onPress={props.onToggleCollapsed}
-          />
-        }
-        trailing={stopButton(false)}
-      />
+      <View className="shrink overflow-hidden gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
+        <PendingUserInputBody
+          {...props}
+          leading={
+            <ControlPill
+              accessibilityLabel={gt`Collapse user input`}
+              icon="chevron.down"
+              onPress={props.onToggleCollapsed}
+            />
+          }
+          trailing={stopButton(false)}
+        />
+      </View>
     </Animated.View>
   );
   return (

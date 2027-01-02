@@ -1,4 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  deriveMobileDockedQuestionTextMaxHeight,
+  deriveMobileDockedRequestCardMaxHeight,
+  MOBILE_REQUEST_DOCK_TRAY_CHROME,
+} from "@t3tools/client-runtime/mobile-request-dock-layout";
 import { isPendingUserInputOptionSelected } from "@t3tools/client-runtime/state/pending-user-input";
 import {
   approvalTextParts,
@@ -49,10 +54,16 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Icon } from "../../ui/Icon.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
+import { useKeyboardInsetHeight } from "../../ui/KeyboardInset.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { useScreenSize } from "./embedWidth.ts";
 import { MarkdownImageLayoutContext, MessageMarkdown } from "./MessageMarkdown.tsx";
+import {
+  EMBEDDED_CARD_LAYOUT,
+  getRequestDockStyles,
+  STANDALONE_CARD_LAYOUT,
+} from "./requestDockStyles.ts";
 
 const NOOP_SELECT = () => {};
 
@@ -60,13 +71,14 @@ const NO_LONGER_AVAILABLE = msg(
   "The provider process for this request is no longer available. Interrupt or restart the run to continue.",
 );
 
-export function Card(props: { readonly children: React.ReactNode }) {
+export function Card(props: { readonly embedded?: boolean; readonly children: React.ReactNode }) {
   const theme = useTheme();
+  const dockStyles = getRequestDockStyles(theme);
+  if (props.embedded) {
+    return <View layout={EMBEDDED_CARD_LAYOUT}>{props.children}</View>;
+  }
   return (
-    <View
-      layout={{ gap: 10, padding: 16, borderWidth: 1 }}
-      style={{ background: theme.cardAlt, cornerRadius: 20, borderColor: theme.border }}
-    >
+    <View layout={STANDALONE_CARD_LAYOUT} style={dockStyles.unifiedCard}>
       {props.children}
     </View>
   );
@@ -144,6 +156,7 @@ export function RequestTitle(props: {
   /** The links in `detail` that a long press on it offers to copy. */
   readonly detailLinks?: () => ReadonlyArray<string>;
   readonly singleLine?: boolean;
+  readonly maxTitleLines?: number;
 }) {
   const theme = useTheme();
   const detail = props.detail?.trim() ? (
@@ -157,7 +170,7 @@ export function RequestTitle(props: {
         fontSize={16}
         fontWeight="bold"
         color={theme.foreground}
-        numberOfLines={props.singleLine ? 1 : 0}
+        numberOfLines={props.maxTitleLines ?? (props.singleLine ? 1 : 0)}
         textAlign={textAlignOf(props.title)}
       >
         {withTextDirectionMark(props.title)}
@@ -225,6 +238,8 @@ export function PendingApprovalCard(props: {
   readonly canOperate: boolean;
   /** What to do about an approval nobody can answer any more. */
   readonly staleNote?: string;
+  /** True when rendered inside a unified docked request card that already owns the outer border. */
+  readonly embedded?: boolean;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -251,7 +266,7 @@ export function PendingApprovalCard(props: {
   const detailText = (parts: ReadonlyArray<{ readonly text: string }>) =>
     parts.map((part) => part.text).join("");
   return (
-    <Card>
+    <Card embedded={props.embedded}>
       <Eyebrow>{m(msg("Approval needed"))}</Eyebrow>
       <Text fontSize={18} fontWeight="bold" color={theme.foreground}>
         {pushHooks ? m(PUSH_HOOKS_APPROVAL_QUESTION) : (approval.appName ?? approval.requestKind)}
@@ -392,11 +407,18 @@ export function PendingUserInputCard(props: {
   readonly embedded?: boolean;
   /** What to do about a question nobody can answer any more. */
   readonly staleNote?: string;
+  /** Reports collapse/expand transitions so the parent dock can toggle its opaque tray backdrop. */
+  readonly onCollapsedChange?: (collapsed: boolean) => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const { request } = props;
+  const embeddedMaxHeight = useContext(CardMaxHeightContext);
+  const { request, onCollapsedChange } = props;
   const [collapsed, setCollapsed] = useState(false);
+  const updateCollapsed = (next: boolean) => {
+    setCollapsed(next);
+    onCollapsedChange?.(next);
+  };
   const footer = useRef<ViewRef>(null);
   const drafts = userInputDrafts(useAtomValue(userInputDraftsAtom), props.threadRef, request);
   const responding = useAtomValue(respondingRequestsAtom)[request.requestId] === true;
@@ -457,7 +479,7 @@ export function PendingUserInputCard(props: {
             )}
             onPress={() => {
               recordNitroClientViewGesture();
-              setCollapsed(false);
+              updateCollapsed(false);
             }}
           />
         </View>
@@ -466,8 +488,8 @@ export function PendingUserInputCard(props: {
     );
   }
 
-  return (
-    <ScreenBoundCard reserve={props.embedded ? EMBEDDED_RESERVE : COMPOSER_RESERVE}>
+  const content = (
+    <>
       {canRespond ? null : (
         <Text fontSize={14} lineHeight={20} color={theme.muted}>
           {props.staleNote ?? m(NO_LONGER_AVAILABLE)}
@@ -616,7 +638,7 @@ export function PendingUserInputCard(props: {
                 accessibilityTitle={m(msg("Collapse user input"))}
                 onPress={() => {
                   recordNitroClientViewGesture();
-                  setCollapsed(true);
+                  updateCollapsed(true);
                 }}
               />
             </View>
@@ -652,21 +674,31 @@ export function PendingUserInputCard(props: {
           </Text>
         )}
       </View>
-    </ScreenBoundCard>
+    </>
   );
+
+  if (props.embedded) {
+    return (
+      <View
+        layout={
+          embeddedMaxHeight > 0
+            ? { gap: 10, padding: 16, maxHeight: embeddedMaxHeight }
+            : EMBEDDED_CARD_LAYOUT
+        }
+      >
+        {content}
+      </View>
+    );
+  }
+  return <ScreenBoundCard reserve={COMPOSER_RESERVE}>{content}</ScreenBoundCard>;
 }
 
 // The composer pill at its largest, its bottom gutter, and the gaps around the card.
 const COMPOSER_RESERVE = 96;
-// The same, plus the header above the card and some of the chat.
-const EMBEDDED_RESERVE = 260;
-const MIN_CARD_HEIGHT = 200;
-// Card padding, border and the gaps around the question text and the footer.
 const QUESTION_CARD_SPACING = 56;
-const QUESTION_TEXT_MIN_HEIGHT = 80;
-const NEXT_QUESTION_PEEK = 40;
+const TOP_SAFE_EDGE = ["top"] as const;
 
-const CardMaxHeightContext = createContext(0);
+export const CardMaxHeightContext = createContext(0);
 
 /** A long question scrolls in the room its answers leave, so they stay in view. */
 function QuestionLayout(props: {
@@ -695,13 +727,13 @@ function QuestionLayout(props: {
         isNestedScrollingEnabled
         layout={{
           flex: undefined,
-          maxHeight: Math.max(
-            QUESTION_TEXT_MIN_HEIGHT,
-            cardMaxHeight -
-              reserved -
-              QUESTION_CARD_SPACING -
-              (props.hasNext ? NEXT_QUESTION_PEEK : 0),
-          ),
+          maxHeight: deriveMobileDockedQuestionTextMaxHeight({
+            cardMaxHeight,
+            footerHeight: reserved,
+            answersHeight: 0,
+            hasNext: props.hasNext,
+            cardSpacing: QUESTION_CARD_SPACING,
+          }),
         }}
       >
         <ScrollViewContent>{props.text}</ScrollViewContent>
@@ -714,21 +746,70 @@ function QuestionLayout(props: {
 }
 
 /**
- * A Card that stops below the navigation bar instead of growing under it. Reads the top inset
- * here so the nav bar's per-frame minimize animation re-renders only this wrapper.
+ * Computes the viewport- and keyboard-bounded max height for any docked Nitro request card.
+ * Isolated here so nav bar / keyboard animations re-render only the bounded wrapper.
+ */
+export function useDockedRequestMaxHeight(input: {
+  readonly enabled?: boolean;
+  readonly belowCardChrome?: number;
+  readonly aboveCardChrome?: number;
+  readonly minChatContextHeight?: number;
+  readonly absoluteMaxHeight?: number;
+}): number {
+  const { height } = useScreenSize();
+  const insets = useSafeArea(...TOP_SAFE_EDGE);
+  const bottomInset = useBottomInset();
+  const keyboardHeight = useKeyboardInsetHeight(input.enabled !== false);
+  return deriveMobileDockedRequestCardMaxHeight({
+    viewportHeight: height,
+    topInset: insets.top,
+    keyboardHeight,
+    belowCardHeight: bottomInset + (input.belowCardChrome ?? 0),
+    aboveCardChromeHeight: MOBILE_REQUEST_DOCK_TRAY_CHROME + (input.aboveCardChrome ?? 0),
+    minChatContextHeight: input.minChatContextHeight,
+    absoluteMaxHeight: input.absoluteMaxHeight,
+  });
+}
+
+/**
+ * A Card that stops below the navigation bar instead of growing under it, respecting live
+ * keyboard overlap so tall cards scroll internally instead of clipping submit buttons.
  */
 function ScreenBoundCard(props: { readonly reserve: number; readonly children: React.ReactNode }) {
   const theme = useTheme();
-  const { height } = useScreenSize();
-  const insets = useSafeArea("top");
-  const bottomInset = useBottomInset();
-  const maxHeight = Math.max(MIN_CARD_HEIGHT, height - insets.top - bottomInset - props.reserve);
+  const dockStyles = getRequestDockStyles(theme);
+  const maxHeight = useDockedRequestMaxHeight({
+    belowCardChrome: props.reserve,
+    minChatContextHeight: 0,
+  });
   return (
     <View
       layout={{ gap: 10, padding: 16, borderWidth: 1, maxHeight }}
-      style={{ background: theme.cardAlt, cornerRadius: 20, borderColor: theme.border }}
+      style={dockStyles.unifiedCard}
     >
       <CardMaxHeightContext value={maxHeight}>{props.children}</CardMaxHeightContext>
     </View>
+  );
+}
+
+/** Height-bounded scroll wrapper for docked approval cards sitting above the composer. */
+export function ScreenBoundScrollContainer(props: {
+  readonly aboveCardChrome?: number;
+  readonly absoluteMaxHeight?: number;
+  readonly children: React.ReactNode;
+}) {
+  const maxHeight = useDockedRequestMaxHeight({
+    belowCardChrome: COMPOSER_RESERVE,
+    aboveCardChrome: props.aboveCardChrome,
+    absoluteMaxHeight: props.absoluteMaxHeight,
+  });
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior="never"
+      isNestedScrollingEnabled
+      layout={{ flex: undefined, maxHeight }}
+    >
+      <ScrollViewContent>{props.children}</ScrollViewContent>
+    </ScrollView>
   );
 }

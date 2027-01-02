@@ -3161,7 +3161,7 @@ export default function ChatView(props: ChatViewProps) {
             button: button.getBoundingClientRect(),
             attachments: Array.from(
               composerOverlayElement.querySelectorAll<HTMLElement>(
-                '[data-composer-banner-surface="attached"]',
+                '[data-composer-banner-surface="attached"], [data-captain-requests], [data-child-thread-approvals]',
               ),
               (element) => element.getBoundingClientRect(),
             ),

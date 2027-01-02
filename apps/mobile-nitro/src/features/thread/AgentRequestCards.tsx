@@ -170,13 +170,21 @@ export function fillPendingSecretRequest(
 export function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  /** True when rendered inside a unified docked request card that already owns the outer border. */
+  readonly embedded?: boolean;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
   if (item.type !== "secret_request") return null;
   const display = secretRequestDisplay(item, visibility, m);
   if (display.kind === "pending") {
-    return <PendingSecretRequest environmentId={props.environmentId} item={item} />;
+    return (
+      <PendingSecretRequest
+        environmentId={props.environmentId}
+        item={item}
+        embedded={props.embedded}
+      />
+    );
   }
   return (
     <RequestOutcome
@@ -200,6 +208,7 @@ export function SecretRequestCard(props: {
 function PendingSecretRequest(props: {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestItem;
+  readonly embedded?: boolean;
 }) {
   const theme = useTheme();
   const m = useMessages();
@@ -328,7 +337,7 @@ function PendingSecretRequest(props: {
     });
 
   return (
-    <Card>
+    <Card embedded={props.embedded}>
       <RequestTitle
         title={item.label}
         detail={item.reason}
@@ -336,7 +345,7 @@ function PendingSecretRequest(props: {
         detailLinks={
           item.reason.includes("://") ? () => secretRequestReasonLinks(item.reason) : undefined
         }
-        singleLine
+        maxTitleLines={2}
       />
       {link !== null ? (
         <View layout={{ gap: 6 }}>

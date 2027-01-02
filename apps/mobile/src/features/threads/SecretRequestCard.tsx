@@ -68,6 +68,8 @@ export function SecretRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly iconColor: ColorValue;
+  /** True when rendered inside a unified docked request card that already owns the outer border. */
+  readonly embedded?: boolean;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
@@ -79,6 +81,7 @@ export function SecretRequestCard(props: {
         environmentId={props.environmentId}
         item={item}
         iconColor={props.iconColor}
+        embedded={props.embedded}
       />
     );
   }
@@ -102,6 +105,7 @@ function PendingSecretRequestForm(props: {
   readonly environmentId: EnvironmentId;
   readonly item: SecretRequestItem;
   readonly iconColor: ColorValue;
+  readonly embedded?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -201,11 +205,17 @@ function PendingSecretRequestForm(props: {
   const link = secretRequestLink(item);
 
   return (
-    <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
+    <View
+      className={
+        props.embedded
+          ? "gap-3 p-4"
+          : "mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4"
+      }
+    >
       <View className="gap-1">
         <Text
           className="font-t3-bold text-base text-foreground"
-          numberOfLines={1}
+          numberOfLines={2}
           style={{ writingDirection: textDirection(item.label) }}
         >
           {withTextDirectionMark(item.label)}

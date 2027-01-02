@@ -1,10 +1,18 @@
 import { leadingBoundary } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import { resolveMobileFullscreenComposerHeight } from "@t3tools/client-runtime/composer-scaling";
+import {
+  deriveMobileDockedRequestCardMaxHeight,
+  MOBILE_REQUEST_DOCK_HEADER_HEIGHT,
+  MOBILE_REQUEST_DOCK_TRAY_CHROME,
+  resolveMobileDockedBottomInset,
+  resolveMobileRequestDockPresentation,
+} from "@t3tools/client-runtime/mobile-request-dock-layout";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
 import {
   captainCounts,
   type CaptainCounts,
+  type CaptainRequest,
   captainMenuState,
   canRemoveFromCaptain,
   captainStatus,
@@ -261,11 +269,14 @@ import {
   clearThreadComposerError,
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
+import { cn } from "../../lib/cn";
 import {
   captainRequestThreadsAtom,
+  childThreadApprovalsAtom,
   environmentThreadDetails,
   environmentThreadShells,
   runningCaptainAtom,
+  shownCaptainRequestAtom,
   threadEnvironment,
 } from "../../state/threads";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -598,6 +609,11 @@ const NO_RUN_STOP_ATOM = Atom.make<RunStopPresentation | null>(null).pipe(
 );
 const NO_RUNNING_CAPTAIN_ATOM = Atom.make<EnvironmentThreadShell | null>(null);
 const NO_REQUEST_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]);
+const NO_SHOWN_CAPTAIN_REQUEST_ATOM = Atom.make<{
+  readonly index: number;
+  readonly request: CaptainRequest | undefined;
+  readonly folded: boolean;
+}>({ index: 0, request: undefined, folded: false });
 const EMPTY_TIMELINE_SEQUENCE_ATOM = Atom.make(0).pipe(
   Atom.withLabel("mobile-thread-timeline-sequence:empty"),
 );
@@ -922,6 +938,14 @@ function ThreadDetailBody(
     isCaptain && props.selectedThreadDetailRef !== null
       ? captainRequestThreadsAtom(props.selectedThreadDetailRef)
       : NO_REQUEST_THREADS_ATOM,
+  );
+  const shownCaptainRequest = useAtomValue(
+    isCaptain && props.selectedThreadDetailRef !== null && props.activePendingUserInput === null
+      ? shownCaptainRequestAtom(props.selectedThreadDetailRef)
+      : NO_SHOWN_CAPTAIN_REQUEST_ATOM,
+  );
+  const childThreadApprovals = useAtomValue(
+    childThreadApprovalsAtom(!isCaptain ? props.selectedThreadDetailRef : null),
   );
   const editingRunId = props.queuedRunEdit?.runId ?? null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- focuses the composer editor on the next animation frame when a queued run edit starts
@@ -1956,6 +1980,37 @@ function ThreadDetailBody(
     bottomInset: controlInsets.bottom + composerBottomInset + THREAD_COMPOSER_BOTTOM_GUTTER + 8,
     minHeight: 160,
   });
+  const dockPresentation = resolveMobileRequestDockPresentation({
+    hasPendingApproval: props.activePendingApproval !== null,
+    hasPendingUserInput: activeUserInputRequestId !== null,
+    isPendingUserInputCollapsed: userInputCollapsed,
+    hasCaptainRequest: shownCaptainRequest.request !== undefined,
+    isCaptainRequestFolded: shownCaptainRequest.folded,
+    hasChildApprovals: childThreadApprovals.length > 0,
+    isComposerFullscreen,
+    viewportHeight: screenAreaHeight,
+    topInset: navigationHeaderHeight,
+    keyboardHeight:
+      keyboardStickyEnabled && isKeyboardVisible
+        ? Math.max(0, liveKeyboardHeight - composerKeyboardOffset)
+        : 0,
+  });
+  const effectiveFloatingStatus =
+    dockPresentation.tuckTraversalControls &&
+    floatingStatus !== null &&
+    floatingStatus.kind !== "stop" &&
+    floatingStatus.kind !== "connection"
+      ? null
+      : floatingStatus;
+  const effectiveShowFloatingControls = dockPresentation.tuckTraversalControls
+    ? effectiveFloatingStatus !== null
+    : showFloatingControls;
+  const userInputCoverageApplies = Platform.OS === "ios" && activeUserInputRequestId !== null;
+  const floatingControlsInsideTray =
+    dockPresentation.showOpaqueTrayBackdrop &&
+    !questionInFlow &&
+    !userInputCoverageApplies &&
+    !isComposerFullscreen;
   const isComposerFullscreenShared = useSharedValue(isComposerFullscreen);
   const { height: keyboardTranslation, progress: keyboardProgress } =
     useReanimatedKeyboardAnimation();
@@ -1979,7 +2034,8 @@ function ThreadDetailBody(
     const row = measure(composerRowRef);
     const rowHeight = composerRowHeight.get();
     contentInsetEndAdjustment.set(
-      overlay.height + (row === null || rowHeight === null ? 0 : rowHeight - row.height),
+      overlay.height +
+        (row === null || row.height <= 0 || rowHeight === null ? 0 : rowHeight - row.height),
     );
   };
   useAnimatedReaction(
@@ -2019,9 +2075,48 @@ function ThreadDetailBody(
       // An in-flow question shares the room above it with the floating control.
       composerOverlapHeight:
         composerBottomInset +
-        (questionInFlow && showFloatingControls ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
+        (effectiveShowFloatingControls ? FLOATING_WORKING_CONTROL_COVERAGE : 0),
     }),
   );
+  // Docked captain request & approval cards sit above the live composer inside the opaque tray
+  // and scroll internally relative to the viewport, live keyboard, and composer height.
+  const dockedAboveComposerChrome =
+    MOBILE_REQUEST_DOCK_TRAY_CHROME +
+    (effectiveShowFloatingControls ? FLOATING_WORKING_CONTROL_COVERAGE : 0);
+  const captainCardMaxHeight = useDerivedValue(() => {
+    const effectiveKeyboard = keyboardStickyEnabled
+      ? Math.max(0, -keyboardTranslation.value - keyboardProgress.value * composerKeyboardOffset)
+      : 0;
+    const composerOccupied = Math.max(
+      COMPOSER_COLLAPSED_CHROME,
+      liveComposerHeight.value > 0 ? liveComposerHeight.value : composerOverlapHeight,
+    );
+    return deriveMobileDockedRequestCardMaxHeight({
+      viewportHeight: screenAreaHeight,
+      topInset: navigationHeaderHeight,
+      keyboardHeight: effectiveKeyboard,
+      belowCardHeight: composerOccupied,
+      aboveCardChromeHeight: dockedAboveComposerChrome + MOBILE_REQUEST_DOCK_HEADER_HEIGHT,
+      absoluteMaxHeight: 520,
+    });
+  });
+  const childApprovalMaxHeight = useDerivedValue(() => {
+    const effectiveKeyboard = keyboardStickyEnabled
+      ? Math.max(0, -keyboardTranslation.value - keyboardProgress.value * composerKeyboardOffset)
+      : 0;
+    const composerOccupied = Math.max(
+      COMPOSER_COLLAPSED_CHROME,
+      liveComposerHeight.value > 0 ? liveComposerHeight.value : composerOverlapHeight,
+    );
+    return deriveMobileDockedRequestCardMaxHeight({
+      viewportHeight: screenAreaHeight,
+      topInset: navigationHeaderHeight,
+      keyboardHeight: effectiveKeyboard,
+      belowCardHeight: composerOccupied,
+      aboveCardChromeHeight: dockedAboveComposerChrome,
+      absoluteMaxHeight: 460,
+    });
+  });
   // A question pads itself clear of the bottom inset, below the card's own height limit.
   const questionBottomInset = activeUserInputRequestId !== null ? composerBottomInset : 0;
   const composerPanelsHeightStyle = useAnimatedStyle(() => ({
@@ -2029,24 +2124,39 @@ function ThreadDetailBody(
     flexGrow: 0,
   }));
   // Questions overlay the composer on iOS; an approval sits above it, so it gives up its height.
-  const approvalHeightStyle = useAnimatedStyle(() => ({
-    maxHeight: derivePendingUserInputMaxHeight({
-      windowHeight: screenAreaHeight,
-      keyboardHeight: keyboardStickyEnabled ? -keyboardTranslation.value : 0,
-      navigationHeaderHeight,
-      composerOverlapHeight,
-    }),
-    flexGrow: 0,
-  }));
+  const approvalHeightStyle = useAnimatedStyle(() => {
+    const effectiveKeyboard = keyboardStickyEnabled
+      ? Math.max(0, -keyboardTranslation.value - keyboardProgress.value * composerKeyboardOffset)
+      : 0;
+    const composerOccupied = Math.max(
+      COMPOSER_COLLAPSED_CHROME,
+      liveComposerHeight.value > 0 ? liveComposerHeight.value : composerOverlapHeight,
+    );
+    return {
+      maxHeight: deriveMobileDockedRequestCardMaxHeight({
+        viewportHeight: screenAreaHeight,
+        topInset: navigationHeaderHeight,
+        keyboardHeight: effectiveKeyboard,
+        belowCardHeight: composerOccupied,
+        aboveCardChromeHeight: dockedAboveComposerChrome,
+      }),
+      flexGrow: 0,
+    };
+  });
   // The usage panel stacks with the composer and any approval card, so it gets
   // whatever room they leave below the header. Measured only while it is open
   // so typing in the composer does not re-render the screen.
   const usageLimitsOpen = usageLimitsReport !== null && activeUserInputRequestId === null;
   const [usageLimitsLayout, setUsageLimitsLayout] = useState({ overlay: 0, panel: 0 });
   const handleComposerOverlayLayout = (event: LayoutChangeEvent) => {
-    if (!questionInFlow && !isComposerFullscreen) scheduleOnUI(measureComposerOverlay);
-    if (!usageLimitsOpen) return;
     const overlay = event.nativeEvent.layout.height;
+    if (!questionInFlow && !isComposerFullscreen) {
+      if (overlay > 0) {
+        contentInsetEndAdjustment.set(overlay);
+      }
+      scheduleOnUI(measureComposerOverlay);
+    }
+    if (!usageLimitsOpen) return;
     setUsageLimitsLayout((current) =>
       current.overlay === overlay ? current : { ...current, overlay },
     );
@@ -2098,28 +2208,32 @@ function ThreadDetailBody(
   const composerPopoverHeight = useSharedValue(0);
   const { freeze, scrollMessageToEnd } = useKeyboardScrollToEnd({ listRef });
   const reduceMotion = useReducedMotion();
-  const floatingCoverageTarget = showFloatingControls ? FLOATING_WORKING_CONTROL_COVERAGE : 0;
+  const floatingCoverageTarget =
+    effectiveShowFloatingControls && !floatingControlsInsideTray
+      ? FLOATING_WORKING_CONTROL_COVERAGE
+      : 0;
   const floatingControlCoverage = useDerivedValue(
     () => withTiming(floatingCoverageTarget, { duration: 180, reduceMotion: ReduceMotion.System }),
     [floatingCoverageTarget],
   );
-  const userInputCoverageApplies = Platform.OS === "ios" && activeUserInputRequestId !== null;
   const questionStatusSpace = useAnimatedStyle(() => ({ height: floatingControlCoverage.value }));
   const combinedContentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   useAnimatedReaction(
     () =>
-      questionInFlow
-        ? 0
-        : contentInsetEndAdjustment.value +
-          // The feed's last row keeps a gap above the composer; the status row grows from it.
-          Math.max(FEED_END_GAP, floatingControlCoverage.value) +
-          (userInputCoverageApplies
-            ? userInputInsetProgress.value * userInputCardCoverage.value
-            : 0),
+      resolveMobileDockedBottomInset({
+        questionInFlow,
+        overlayHeight: contentInsetEndAdjustment.value,
+        feedEndGap: FEED_END_GAP,
+        floatingControlCoverage: floatingControlCoverage.value,
+        floatingControlsInsideTray,
+        userInputOverlayCoverage: userInputCoverageApplies
+          ? userInputInsetProgress.value * userInputCardCoverage.value
+          : 0,
+      }),
     (value) => {
       combinedContentInsetEndAdjustment.set(value);
     },
-    [questionInFlow, userInputCoverageApplies],
+    [questionInFlow, userInputCoverageApplies, floatingControlsInsideTray],
   );
   const composerPopoverLift = useDerivedValue(() =>
     withTiming(
@@ -2640,35 +2754,51 @@ function ThreadDetailBody(
     });
   };
 
+  const userInputHasOpaqueShelf =
+    userInputCoverageApplies &&
+    dockPresentation.showOpaqueTrayBackdrop &&
+    effectiveShowFloatingControls;
   const floatingWorkingControl = (
     <FloatingWorkingControl
       colorScheme={isDarkMode ? "dark" : "light"}
       positioned={questionInFlow ? "overlay" : "in-flow"}
-      status={floatingStatus}
+      dockedInTray={floatingControlsInsideTray}
+      opaqueShelf={userInputHasOpaqueShelf}
+      status={effectiveFloatingStatus}
       extensionStatus={
-        floatingStatus !== null && floatingStatus.kind === "goal" ? extensionStatus : null
+        effectiveFloatingStatus !== null && effectiveFloatingStatus.kind === "goal"
+          ? extensionStatus
+          : null
       }
-      lift={floatingControlLift}
+      lift={floatingControlsInsideTray ? undefined : floatingControlLift}
       devicePreview={
-        devicePreviewCount > 0 ? { count: devicePreviewCount, onPress: openDevicePreview } : null
+        !dockPresentation.tuckTraversalControls && devicePreviewCount > 0
+          ? { count: devicePreviewCount, onPress: openDevicePreview }
+          : null
       }
       browserPreview={
-        browserTabCount > 0 ? { count: browserTabCount, onPress: () => openBrowserPreview() } : null
+        !dockPresentation.tuckTraversalControls && browserTabCount > 0
+          ? { count: browserTabCount, onPress: () => openBrowserPreview() }
+          : null
       }
-      showLastRead={traversalControls.lastReadTarget !== null}
+      showLastRead={
+        !dockPresentation.tuckTraversalControls && traversalControls.lastReadTarget !== null
+      }
       onJumpToLastRead={handleJumpToLastRead}
-      showStepButtons={traversalControls.showStepButtons}
+      showStepButtons={!dockPresentation.tuckTraversalControls && traversalControls.showStepButtons}
       canStepPrevious={traversalControls.canStepPrevious}
       canStepNext={traversalControls.canStepNext}
-      trailingAction={traversalControls.trailingAction}
-      showScrollToEnd={showScrollToEndButton}
+      trailingAction={
+        dockPresentation.tuckTraversalControls ? null : traversalControls.trailingAction
+      }
+      showScrollToEnd={!dockPresentation.tuckTraversalControls && showScrollToEndButton}
       onScrollToEnd={handleScrollToEnd}
       onReturnToOrigin={handleReturnToOrigin}
       onStepMessage={handleStepMessage}
       onSettleMessageStep={handleSettleMessageStep}
-      agents={agentsSegment}
+      agents={dockPresentation.tuckTraversalControls ? null : agentsSegment}
       onOpenAgents={openAgents}
-      queuedCount={queuedCount}
+      queuedCount={dockPresentation.tuckTraversalControls ? 0 : queuedCount}
       onOpenQueue={() => {
         Keyboard.dismiss();
         navigation.navigate("ThreadQueue", {
@@ -2739,10 +2869,16 @@ function ThreadDetailBody(
     keyboardOffset: composerKeyboardOffset,
     sendingWithKeyboard,
     fitShortFeedToViewport: questionInFlow && !isKeyboardVisible,
-    contentBottomInset: questionInFlow
-      ? 0
-      : estimatedOverlayHeight +
-        (showFloatingControls ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP),
+    contentBottomInset: resolveMobileDockedBottomInset({
+      questionInFlow,
+      overlayHeight: estimatedOverlayHeight,
+      feedEndGap: FEED_END_GAP,
+      floatingControlCoverage: effectiveShowFloatingControls
+        ? FLOATING_WORKING_CONTROL_COVERAGE
+        : 0,
+      floatingControlsInsideTray,
+      userInputOverlayCoverage: 0,
+    }),
     contentMaxWidth,
     historyControls: props.historyControls,
     contentSideInsets: deriveContentSideInsets(nativeMetrics),
@@ -2870,7 +3006,9 @@ function ThreadDetailBody(
                           position: "absolute",
                           bottom: controlInsets.bottom,
                           left: controlInsets.left,
-                          paddingTop: FLOATING_WORKING_CONTROL_COVERAGE,
+                          paddingTop: floatingControlsInsideTray
+                            ? 0
+                            : FLOATING_WORKING_CONTROL_COVERAGE,
                         },
                         columnComposerWidthStyle,
                       ]
@@ -2880,7 +3018,9 @@ function ThreadDetailBody(
                           bottom: controlInsets.bottom,
                           left: controlInsets.left,
                           right: controlInsets.right,
-                          paddingTop: FLOATING_WORKING_CONTROL_COVERAGE,
+                          paddingTop: floatingControlsInsideTray
+                            ? 0
+                            : FLOATING_WORKING_CONTROL_COVERAGE,
                         },
                         composerWidthStyle,
                       ]
@@ -2890,11 +3030,11 @@ function ThreadDetailBody(
                 and visionOS eye-gaze requires FloatingWorkingControl inside ancestor bounds when !questionInFlow. */}
               {questionInFlow ? (
                 <Animated.View pointerEvents="none" style={questionStatusSpace} />
-              ) : isComposerFullscreen ? null : (
+              ) : isComposerFullscreen || floatingControlsInsideTray ? null : (
                 <View
                   pointerEvents="box-none"
                   className="w-full self-center"
-                  style={{ maxWidth: contentMaxWidth }}
+                  style={userInputHasOpaqueShelf ? undefined : { maxWidth: contentMaxWidth }}
                 >
                   {floatingWorkingControl}
                 </View>
@@ -2905,8 +3045,24 @@ function ThreadDetailBody(
               <Animated.View
                 ref={composerOverlayRef}
                 onLayout={handleComposerOverlayLayout}
-                className="w-full"
+                className={cn(
+                  "w-full",
+                  dockPresentation.showOpaqueTrayBackdrop &&
+                    (Platform.OS === "android" ? "bg-thread-canvas" : "bg-screen"),
+                  dockPresentation.showOpaqueTrayBackdrop &&
+                    !userInputCoverageApplies &&
+                    "border-t border-border-subtle",
+                )}
               >
+                {floatingControlsInsideTray ? (
+                  <View
+                    pointerEvents="box-none"
+                    className="w-full self-center"
+                    style={{ maxWidth: contentMaxWidth }}
+                  >
+                    {floatingWorkingControl}
+                  </View>
+                ) : null}
                 <View
                   className="w-full self-center"
                   style={[
@@ -2954,14 +3110,14 @@ function ThreadDetailBody(
                     {!isCaptain ? (
                       <ChildThreadApprovals
                         threadRef={props.selectedThreadDetailRef}
-                        maxHeight={pendingUserInputMaxHeight}
+                        maxHeight={childApprovalMaxHeight}
                       />
                     ) : props.selectedThreadDetailRef !== null &&
                       props.activePendingUserInput === null ? (
                       // The captain's own question takes the composer's place, so its threads' wait.
                       <CaptainRequests
                         threadRef={props.selectedThreadDetailRef}
-                        maxHeight={pendingUserInputMaxHeight}
+                        maxHeight={captainCardMaxHeight}
                         iconColor={themeVariables["--color-icon-subtle"]}
                         onInputFocusChange={handleOwnedInputFocusChange}
                       />
@@ -3089,7 +3245,10 @@ function ThreadDetailBody(
                     />
                     {props.activePendingApproval || props.activePendingUserInput ? (
                       <Animated.View
-                        className="shrink-0 gap-3 px-4 pb-3"
+                        className={cn(
+                          "shrink-0 gap-2.5",
+                          activeUserInputRequestId === null && "px-3.5 pt-2 pb-1",
+                        )}
                         style={
                           activeUserInputRequestId !== null
                             ? { paddingBottom: composerBottomInset }
@@ -3107,6 +3266,9 @@ function ThreadDetailBody(
                           <Animated.ScrollView
                             key={props.activePendingApproval.requestId}
                             style={approvalHeightStyle}
+                            contentContainerClassName={
+                              activeUserInputRequestId !== null ? "px-3.5 pt-2 pb-1" : undefined
+                            }
                             keyboardShouldPersistTaps="handled"
                             nestedScrollEnabled
                           >
@@ -3132,6 +3294,7 @@ function ThreadDetailBody(
                             onStopThread={props.onStopThread}
                             cardProgress={userInputCardProgress}
                             cardCoverage={userInputCardCoverage}
+                            showTopBorder={!userInputHasOpaqueShelf}
                             onLayout={
                               Platform.OS === "ios"
                                 ? (event) => userInputCardTop.set(event.nativeEvent.layout.y)
@@ -3329,6 +3492,8 @@ function ThreadDetailBody(
                           setFullscreenComposerDraftKey(next ? composerFullscreenKey : null)
                         }
                         fullscreenAvailableHeight={fullscreenComposerAvailableHeight}
+                        dockedInOpaqueTray={dockPresentation.showOpaqueTrayBackdrop}
+                        hasDockedRequest={dockPresentation.showOpaqueTrayBackdrop}
                         onHeightChange={handleComposerHeightChange}
                         onEditorFocusChange={handleOwnedInputFocusChange}
                       />

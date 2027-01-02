@@ -114,13 +114,21 @@ const declineOptions = { reportFailure: false, reportDefect: false } as const;
 export function LinkRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+  /** True when rendered inside a unified docked request card that already owns the outer border. */
+  readonly embedded?: boolean;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
   if (item.type !== "link_request") return null;
   const display = linkRequestDisplay(item, visibility, (access) => accessLabel(access, m), m);
   if (display.kind === "pending") {
-    return <PendingLinkRequest environmentId={props.environmentId} item={item} />;
+    return (
+      <PendingLinkRequest
+        environmentId={props.environmentId}
+        item={item}
+        embedded={props.embedded}
+      />
+    );
   }
   return (
     <RequestOutcome
@@ -141,8 +149,8 @@ export function LinkRequestCard(props: {
 function PendingLinkRequest(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
+  readonly embedded?: boolean;
 }) {
-  const theme = useTheme();
   const m = useMessages();
   const { item } = props;
   const [declining, setDeclining] = useState(false);
@@ -167,7 +175,7 @@ function PendingLinkRequest(props: {
   };
 
   return (
-    <Card>
+    <Card embedded={props.embedded}>
       <RequestTitle
         title={
           item.url === undefined
@@ -187,17 +195,13 @@ function PendingLinkRequest(props: {
             onPress={() => openLinkRequestSheet({ environmentId: props.environmentId, item })}
           />
           <View layout={{ flexDirection: "row", justifyContent: "flex-end" }}>
-            <Pressable
-              onPress={() => {
-                if (!declining) void decline();
-              }}
-              layout={{ padding: 4 }}
-              style={{ opacity: declining ? 0.5 : 1 }}
-            >
-              <Text fontSize={12} color={theme.muted}>
-                {m(msg({ context: "verb, refuses the link request" })`Decline`)}
-              </Text>
-            </Pressable>
+            <Button
+              label={m(msg({ context: "verb, refuses the link request" })`Decline`)}
+              tone="text"
+              compact
+              disabled={declining}
+              onPress={() => void decline()}
+            />
           </View>
         </>
       ) : (

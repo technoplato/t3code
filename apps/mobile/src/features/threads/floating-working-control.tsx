@@ -4,7 +4,13 @@ import { GlassContainer, GlassView } from "expo-glass-effect";
 import { part, plural, useGT } from "gt-react-native";
 import * as Haptics from "expo-haptics";
 import { Fragment, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { type LayoutChangeEvent, Pressable, useWindowDimensions, View } from "react-native";
+import {
+  type LayoutChangeEvent,
+  Platform,
+  Pressable,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { GestureDetector, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
   Easing,
@@ -123,6 +129,10 @@ export function FloatingWorkingControl(props: {
    * ancestor UIView's bounds (critical for visionOS out-of-process eye-gaze targeting).
    */
   readonly positioned?: "overlay" | "in-flow";
+  /** True when rendered inside the opaque docked request tray above a pending request card. */
+  readonly dockedInTray?: boolean;
+  /** True when floating directly over a sliding opaque request tray (iOS PendingUserInputCard). */
+  readonly opaqueShelf?: boolean;
 }) {
   const gt = useGT();
   const { width: windowWidth } = useWindowDimensions();
@@ -188,9 +198,14 @@ export function FloatingWorkingControl(props: {
 
   const lift = props.lift;
   const inFlow = props.positioned === "in-flow";
+  const dockedInTray = props.dockedInTray === true;
+  const opaqueShelf = props.opaqueShelf === true;
   const liftStyle = useAnimatedStyle(() =>
     inFlow
-      ? { marginBottom: METRICS.bottomGap + (lift?.value ?? 0) }
+      ? {
+          marginBottom:
+            (dockedInTray ? 4 : opaqueShelf ? 0 : METRICS.bottomGap) + (lift?.value ?? 0),
+        }
       : { transform: [{ translateY: -(lift?.value ?? 0) }] },
   );
 
@@ -379,10 +394,22 @@ export function FloatingWorkingControl(props: {
     </View>
   );
 
+  const shelfClassName = opaqueShelf
+    ? Platform.OS === "android"
+      ? "border-t border-border-subtle bg-thread-canvas pt-2 pb-1.5"
+      : "border-t border-border-subtle bg-screen pt-2 pb-1.5"
+    : dockedInTray
+      ? "pt-2 pb-0.5"
+      : "";
+
   return (
     <Animated.View
-      pointerEvents="box-none"
-      className={inFlow ? "z-20 w-full items-center" : "absolute left-0 right-0 z-20 items-center"}
+      pointerEvents={opaqueShelf || dockedInTray ? "auto" : "box-none"}
+      className={
+        inFlow
+          ? `z-20 w-full items-center ${shelfClassName}`
+          : `absolute left-0 right-0 z-20 items-center ${shelfClassName}`
+      }
       style={inFlow ? liftStyle : [{ top: -METRICS.overlayOffset }, liftStyle]}
       onLayout={(event) => setOverlayWidth(event.nativeEvent.layout.width)}
       entering={useGlass || extensionOnly || reducedMotion ? undefined : CONTROL_ENTERING}

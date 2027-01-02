@@ -1,4 +1,9 @@
-const PENDING_USER_INPUT_MAX_HEIGHT = 560;
+import {
+  deriveMobileDockedQuestionTextMaxHeight,
+  deriveMobileDockedRequestCardMaxHeight,
+  MOBILE_REQUEST_CARD_DEFAULT_MAX_HEIGHT,
+} from "@t3tools/client-runtime/mobile-request-dock-layout";
+
 const PENDING_USER_INPUT_MIN_HEIGHT = 160;
 const PENDING_USER_INPUT_VERTICAL_GAP = 12;
 
@@ -14,23 +19,17 @@ export function derivePendingUserInputMaxHeight(input: {
   readonly composerOverlapHeight: number;
 }): number {
   "worklet";
-  const availableHeight =
-    input.windowHeight -
-    Math.max(0, input.keyboardHeight) -
-    Math.max(0, input.navigationHeaderHeight) -
-    Math.max(0, input.composerOverlapHeight) -
-    PENDING_USER_INPUT_VERTICAL_GAP;
-
-  return Math.min(
-    PENDING_USER_INPUT_MAX_HEIGHT,
-    Math.max(PENDING_USER_INPUT_MIN_HEIGHT, availableHeight),
-  );
+  return deriveMobileDockedRequestCardMaxHeight({
+    viewportHeight: input.windowHeight,
+    topInset: input.navigationHeaderHeight,
+    keyboardHeight: input.keyboardHeight,
+    belowCardHeight: input.composerOverlapHeight,
+    aboveCardChromeHeight: PENDING_USER_INPUT_VERTICAL_GAP,
+    minChatContextHeight: 0,
+    absoluteMaxHeight: MOBILE_REQUEST_CARD_DEFAULT_MAX_HEIGHT,
+    minCardHeight: PENDING_USER_INPUT_MIN_HEIGHT,
+  });
 }
-
-// Card padding, border and the gaps around the question text and the footer.
-const QUESTION_CARD_SPACING = 60;
-const QUESTION_TEXT_MIN_HEIGHT = 80;
-const NEXT_QUESTION_PEEK = 40;
 
 /** A long question scrolls in the room its answers leave, so they stay in view. */
 export function deriveQuestionTextMaxHeight(input: {
@@ -40,12 +39,5 @@ export function deriveQuestionTextMaxHeight(input: {
   readonly hasNext: boolean;
 }): number {
   "worklet";
-  return Math.max(
-    QUESTION_TEXT_MIN_HEIGHT,
-    input.cardMaxHeight -
-      input.footerHeight -
-      input.answersHeight -
-      QUESTION_CARD_SPACING -
-      (input.hasNext ? NEXT_QUESTION_PEEK : 0),
-  );
+  return deriveMobileDockedQuestionTextMaxHeight(input);
 }

@@ -333,9 +333,9 @@ export function CaptainRequests(props: {
     <section
       data-captain-requests
       aria-label={gt`${{ title }} needs you`}
-      className="mb-2 flex max-h-96 flex-col overflow-y-auto rounded-xl border border-warning/40 bg-card"
+      className="mb-2 flex max-h-[min(24rem,55dvh)] flex-col overflow-hidden rounded-xl border border-warning/40 bg-card"
     >
-      <header className="flex min-h-9 items-center gap-1 ps-3.5 pe-2 py-1 text-xs">
+      <header className="flex min-h-9 shrink-0 items-center gap-1 ps-3.5 pe-2 py-1 text-xs">
         <CircleHelpFilledIcon aria-hidden className="size-3.5 shrink-0 text-warning" />
         <span className="flex min-w-0 flex-1 px-0.5">
           {own ? (
@@ -391,9 +391,11 @@ export function CaptainRequests(props: {
         ) : null}
       </header>
       {folded ? null : (
-        <BackgroundThreadContext value={use(BackgroundThreadContext) || props.quietKeys}>
-          <RequestBody key={request.key} request={request} onAskCaptain={props.onAskCaptain} />
-        </BackgroundThreadContext>
+        <div className="min-h-0 flex-1 overflow-y-auto border-t border-border/50">
+          <BackgroundThreadContext value={use(BackgroundThreadContext) || props.quietKeys}>
+            <RequestBody key={request.key} request={request} onAskCaptain={props.onAskCaptain} />
+          </BackgroundThreadContext>
+        </div>
       )}
     </section>
   );

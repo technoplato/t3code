@@ -137,7 +137,10 @@ export function ChildThreadApprovals({
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
   if (approvals.length === 0) return null;
   return (
-    <div className="mb-2 flex max-h-80 flex-col gap-2 overflow-auto">
+    <div
+      data-child-thread-approvals="true"
+      className="mb-2 flex max-h-[min(20rem,50dvh)] flex-col gap-2 overflow-auto"
+    >
       {approvals.map((entry) => (
         <ChildApproval
           key={JSON.stringify([

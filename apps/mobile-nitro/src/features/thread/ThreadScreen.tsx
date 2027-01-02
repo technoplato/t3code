@@ -1,4 +1,5 @@
 import {
+  type CaptainRequest,
   type CaptainStatus,
   canRemoveFromCaptain,
   captainCounts,
@@ -8,6 +9,7 @@ import {
   deriveCaptainMessageSeparators,
   selectCaptainConversation,
 } from "@t3tools/client-runtime/state/captain";
+import { resolveMobileRequestDockPresentation } from "@t3tools/client-runtime/mobile-request-dock-layout";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { resolveThreadRequest } from "@t3tools/client-runtime/state/thread-status";
 import { cutOffRun } from "@t3tools/client-runtime/state/thread-history-merge";
@@ -161,12 +163,14 @@ import { resumeThreadRun, stopThread, useThreadRunControls } from "../../state/t
 import { type PendingThreadMessage, threadPendingMessageAtom } from "../../state/threadOutbox.ts";
 import {
   captainRequestThreadsAtom,
+  childThreadApprovalsAtom,
   composerSettingsAtom,
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
   projectAtomOrNone,
   runningCaptainAtom,
+  shownCaptainRequestAtom,
   threadEnvironment,
   threadSendsInFlightAtom,
   threadStateAtom,
@@ -186,6 +190,7 @@ import {
   KeyboardInset,
   type KeyboardInsetHandle,
   type KeyboardInsetScrollState,
+  useKeyboardInsetHeight,
 } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
@@ -220,14 +225,15 @@ import { CaptainWorkerBar } from "./CaptainWorkerBar.tsx";
 import { ChildThreadApprovals } from "./ChildThreadApprovals.tsx";
 import { Composer, insertComposerCitation, useComposerQuoteLocked } from "./Composer.tsx";
 import { GoldStandardStatusCard } from "./GoldStandardStatusCard.tsx";
-import { useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
+import { useScreenSize, useThreadContentInsets, useTimelineEmbedWidth } from "./embedWidth.ts";
 import { GitOverviewScreen } from "./git/GitOverviewScreen.tsx";
 import { useThreadGitMenu } from "./git/useThreadGitMenu.ts";
 import { useThreadTitleMenu } from "./useThreadTitleMenu.ts";
 import { LinkedThreadScreen } from "./LinkedThreadScreen.tsx";
 import { threadLinkStep } from "./messageLinks.ts";
 import { ProviderSubagentBar } from "./ProviderSubagentBar.tsx";
-import { PendingApprovalCard } from "./RequestCards.tsx";
+import { PendingApprovalCard, ScreenBoundScrollContainer } from "./RequestCards.tsx";
+import { DOCK_TOP_BORDER_LAYOUT, getRequestDockStyles } from "./requestDockStyles.ts";
 import {
   ThreadAgentsScreen,
   ThreadInlineWorkflowCards,
@@ -485,8 +491,21 @@ const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
   (left.length === right.length && left.every((id, index) => id === right[index]));
 
 const NO_REQUEST_THREADS_ATOM = Atom.make<ReadonlyArray<EnvironmentThreadShell>>([]);
+const NO_SHOWN_CAPTAIN_REQUEST_ATOM = Atom.make<{
+  readonly index: number;
+  readonly request: CaptainRequest | undefined;
+  readonly folded: boolean;
+}>({ index: 0, request: undefined, folded: false });
 const NO_EXPANDED_ROWS: ReadonlyArray<string> = [];
 const NO_APPROVALS: ReadonlyArray<never> = [];
+const DOCK_TOP_SAFE_EDGE = ["top"] as const;
+const DOCK_NO_SAFE_EDGES = [] as const;
+const DOCK_OPAQUE_OUTER_LAYOUT = {
+  position: "absolute" as const,
+  left: 0,
+  right: 0,
+  bottom: 0,
+} as const;
 
 /** A new thread's first message as its feed row, until the server lists the real one. */
 function pendingMessageEntry(pending: PendingThreadMessage): TimelineRow["entry"] {
@@ -2001,7 +2020,7 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
       toggleAgentsInspector,
     ],
   );
-  const composerAccessory = useMemo(
+  const composerBodyAccessory = useMemo(
     () => (
       <>
         {shell && missingWorkspace ? (
@@ -2025,14 +2044,6 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
             environmentId={environmentId}
           />
         ) : null}
-        {isCaptain ? (
-          // The captain's own question takes the composer's place, so its threads' wait.
-          userInput === null ? (
-            <CaptainRequests threadRef={threadRef} onOpenThread={openThread} />
-          ) : null
-        ) : (
-          <ChildThreadApprovals threadRef={threadRef} />
-        )}
         {guestShare !== null ? (
           <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
         ) : null}
@@ -2051,7 +2062,6 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           />
         ) : null}
         <ThreadInlineWorkflowCards threadRef={threadRef} />
-        {threadStatusPills}
         <PendingReviewComments threadRef={threadRef} onOpenReview={openThreadReview} />
         {inspectorPreview === undefined ? (
           <ThreadAutoReadReplies threadRef={threadRef} active={isViewingThread} />
@@ -2073,25 +2083,14 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
             }
           />
         ) : null}
-        {approval ? (
-          <PendingApprovalCard
-            key={approval.requestId}
-            threadRef={threadRef}
-            approval={approval}
-            canOperate={canOperate}
-          />
-        ) : null}
       </>
     ),
     [
       accessory,
-      approval,
       backgroundTasks.length,
       canOperate,
-      isCaptain,
       openThread,
       runningCaptain,
-      userInput,
       environmentId,
       guestShare,
       hideAccessory,
@@ -2105,7 +2104,6 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
       sideChatsShown,
       threadId,
       threadRef,
-      threadStatusPills,
     ],
   );
 
@@ -2220,41 +2218,32 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
           />
         ) : null}
         {isProviderSubagent && shell ? (
-          <View
-            layout={{
-              position: "absolute",
-              left: contentSides.left + 12,
-              right: contentSides.right + 12,
-              bottom: bottomInset + 8,
-              gap: 6,
-            }}
-          >
-            <ThreadHandoffCard thread={shell} />
-            <ChildThreadApprovals threadRef={threadRef} />
-            {threadStatusPills}
-            <ProviderSubagentBar
-              provider={providerSubagentProvider}
-              modelLabel={
-                providerSubagentModel?.name ?? formatModelSlugName(shell.modelSelection.model)
-              }
-              effortLabel={formatModelSelectionEffort(
-                shell.modelSelection,
-                providerSubagentProvider?.models,
-              )}
-              environmentId={environmentId}
-              status={providerSubagentStatus}
-              inspect={
-                providerSubagentProvider?.driver === "antigravity"
-                  ? { environmentId, threadId }
-                  : null
-              }
-              onOpenParent={
-                shell.lineage.parentThreadId === null
-                  ? null
-                  : () => openThread({ environmentId, threadId: shell.lineage.parentThreadId! }, "")
-              }
-            />
-          </View>
+          <ThreadProviderSubagentDock
+            threadRef={threadRef}
+            shell={shell}
+            contentSides={contentSides}
+            bottomInset={bottomInset}
+            threadStatusPills={threadStatusPills}
+            provider={providerSubagentProvider}
+            modelLabel={
+              providerSubagentModel?.name ?? formatModelSlugName(shell.modelSelection.model)
+            }
+            effortLabel={formatModelSelectionEffort(
+              shell.modelSelection,
+              providerSubagentProvider?.models,
+            )}
+            status={providerSubagentStatus}
+            inspect={
+              providerSubagentProvider?.driver === "antigravity"
+                ? { environmentId, threadId }
+                : null
+            }
+            onOpenParent={
+              shell.lineage.parentThreadId === null
+                ? null
+                : () => openThread({ environmentId, threadId: shell.lineage.parentThreadId! }, "")
+            }
+          />
         ) : handoffClosesComposer && shell ? (
           <View
             layout={{
@@ -2269,19 +2258,229 @@ function ThreadScreenBody(props?: { readonly inspectorPreview?: ThreadInspectorP
             <ThreadHandoffCard thread={shell} />
           </View>
         ) : (
-          <Composer
+          <ThreadComposerDock
             threadRef={threadRef}
             bottomInset={bottomInset}
             hasMessages={(projection?.messages.length ?? 0) > 0}
             workspaceMissing={missingWorkspace !== null}
+            isCaptain={isCaptain}
+            canOperate={canOperate}
+            approval={approval}
+            userInput={userInput}
             run={composerRun}
-            accessory={composerAccessory}
-            hasBlockingAccessory={approval !== null || missingWorkspace !== null}
+            threadStatusPills={threadStatusPills}
+            bodyAccessory={composerBodyAccessory}
+            onOpenThread={openThread}
           />
         )}
       </KeyboardInset>
     </ThreadInspectorPreviewContext.Provider>
   );
+}
+
+/**
+ * Mounted inside `KeyboardInset` so live keyboard height and safe-area reads drive
+ * `resolveMobileRequestDockPresentation` without re-rendering normal threads.
+ */
+function ThreadComposerDock(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly bottomInset: number;
+  readonly hasMessages: boolean;
+  readonly workspaceMissing: boolean;
+  readonly isCaptain: boolean;
+  readonly canOperate: boolean;
+  readonly approval: Parameters<typeof PendingApprovalCard>[0]["approval"] | null;
+  readonly userInput: NonNullable<Parameters<typeof Composer>[0]["run"]>["userInput"];
+  readonly run: NonNullable<Parameters<typeof Composer>[0]["run"]>;
+  readonly threadStatusPills: React.ReactNode;
+  readonly bodyAccessory: React.ReactNode;
+  readonly onOpenThread: (threadRef: ScopedThreadRef, title: string) => void;
+}) {
+  const { threadRef, approval, userInput, isCaptain } = props;
+  const shownCaptainRequest = useAtomValue(
+    isCaptain && userInput === null
+      ? shownCaptainRequestAtom(threadRef)
+      : NO_SHOWN_CAPTAIN_REQUEST_ATOM,
+  );
+  const childApprovals = useAtomValue(childThreadApprovalsAtom(isCaptain ? null : threadRef));
+  const [collapsedUserInput, setCollapsedUserInput] = useState<{
+    readonly requestId: string;
+    readonly collapsed: boolean;
+  } | null>(null);
+  const activeUserInputId = userInput?.requestId ?? null;
+  const isPendingUserInputCollapsed =
+    activeUserInputId !== null &&
+    collapsedUserInput !== null &&
+    collapsedUserInput.requestId === activeUserInputId &&
+    collapsedUserInput.collapsed;
+  const hasCaptainRequest = shownCaptainRequest.request !== undefined;
+  const hasChildApprovals = childApprovals.length > 0;
+  const hasAnyPendingRequest =
+    approval !== null || activeUserInputId !== null || hasCaptainRequest || hasChildApprovals;
+
+  const { height: screenHeight } = useScreenSize();
+  const topSafeInset = useSafeArea(
+    ...(hasAnyPendingRequest ? DOCK_TOP_SAFE_EDGE : DOCK_NO_SAFE_EDGES),
+  ).top;
+  const keyboardHeight = useKeyboardInsetHeight(hasAnyPendingRequest);
+
+  const dockPresentation = resolveMobileRequestDockPresentation({
+    hasPendingApproval: approval !== null,
+    hasPendingUserInput: activeUserInputId !== null,
+    isPendingUserInputCollapsed,
+    hasCaptainRequest,
+    isCaptainRequestFolded: shownCaptainRequest.folded,
+    hasChildApprovals,
+    isComposerFullscreen: false,
+    viewportHeight: screenHeight,
+    topInset: topSafeInset,
+    keyboardHeight,
+  });
+  const showTraversalPills = !dockPresentation.tuckTraversalControls;
+  const handleUserInputCollapsedChange = useCallback(
+    (collapsed: boolean) => {
+      if (activeUserInputId === null) return;
+      setCollapsedUserInput({ requestId: activeUserInputId, collapsed });
+    },
+    [activeUserInputId],
+  );
+  const accessory = useMemo(
+    () => (
+      <>
+        {showTraversalPills ? props.threadStatusPills : null}
+        {isCaptain ? (
+          // The captain's own question takes the composer's place, so its threads' wait.
+          userInput === null ? (
+            <CaptainRequests
+              threadRef={threadRef}
+              hasTraversalAbove={showTraversalPills}
+              onOpenThread={props.onOpenThread}
+            />
+          ) : null
+        ) : (
+          <ChildThreadApprovals threadRef={threadRef} hasTraversalAbove={showTraversalPills} />
+        )}
+        {props.bodyAccessory}
+        {approval ? (
+          <ScreenBoundScrollContainer aboveCardChrome={showTraversalPills ? 52 : 0}>
+            <PendingApprovalCard
+              key={approval.requestId}
+              threadRef={threadRef}
+              approval={approval}
+              canOperate={props.canOperate}
+            />
+          </ScreenBoundScrollContainer>
+        ) : null}
+      </>
+    ),
+    [
+      approval,
+      isCaptain,
+      props.bodyAccessory,
+      props.canOperate,
+      props.onOpenThread,
+      props.threadStatusPills,
+      showTraversalPills,
+      threadRef,
+      userInput,
+    ],
+  );
+
+  return (
+    <Composer
+      threadRef={threadRef}
+      bottomInset={props.bottomInset}
+      hasMessages={props.hasMessages}
+      workspaceMissing={props.workspaceMissing}
+      run={props.run}
+      accessory={accessory}
+      hasBlockingAccessory={
+        approval !== null || props.workspaceMissing || hasCaptainRequest || hasChildApprovals
+      }
+      showOpaqueTrayBackdrop={dockPresentation.showOpaqueTrayBackdrop}
+      onUserInputCollapsedChange={handleUserInputCollapsedChange}
+    />
+  );
+}
+
+function ThreadProviderSubagentDock(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly shell: EnvironmentThreadShell;
+  readonly contentSides: { readonly left: number; readonly right: number };
+  readonly bottomInset: number;
+  readonly threadStatusPills: React.ReactNode;
+  readonly provider: Parameters<typeof ProviderSubagentBar>[0]["provider"];
+  readonly modelLabel: string;
+  readonly effortLabel: string | null;
+  readonly status: Parameters<typeof ProviderSubagentBar>[0]["status"];
+  readonly inspect: Parameters<typeof ProviderSubagentBar>[0]["inspect"];
+  readonly onOpenParent: (() => void) | null;
+}) {
+  const theme = useTheme();
+  const dockStyles = getRequestDockStyles(theme);
+  const approvals = useAtomValue(childThreadApprovalsAtom(props.threadRef));
+  const hasApprovals = approvals.length > 0;
+  const { height: screenHeight } = useScreenSize();
+  const topSafeInset = useSafeArea(...(hasApprovals ? DOCK_TOP_SAFE_EDGE : DOCK_NO_SAFE_EDGES)).top;
+  const keyboardHeight = useKeyboardInsetHeight(hasApprovals);
+  const dockPresentation = resolveMobileRequestDockPresentation({
+    hasPendingApproval: false,
+    hasPendingUserInput: false,
+    isPendingUserInputCollapsed: false,
+    hasCaptainRequest: false,
+    isCaptainRequestFolded: false,
+    hasChildApprovals: hasApprovals,
+    isComposerFullscreen: false,
+    viewportHeight: screenHeight,
+    topInset: topSafeInset,
+    keyboardHeight,
+  });
+  const showTraversalPills = !dockPresentation.tuckTraversalControls;
+  const trayInnerLayout = useMemo(
+    () => ({
+      paddingLeft: props.contentSides.left + 12,
+      paddingRight: props.contentSides.right + 12,
+      paddingTop: 8,
+      paddingBottom: Platform.OS === "android" && keyboardHeight > 0 ? 0 : props.bottomInset + 8,
+      gap: 6,
+    }),
+    [props.contentSides.left, props.contentSides.right, keyboardHeight, props.bottomInset],
+  );
+  const floatingLayout = useMemo(
+    () => ({
+      position: "absolute" as const,
+      left: props.contentSides.left + 12,
+      right: props.contentSides.right + 12,
+      bottom: props.bottomInset + 8,
+      gap: 6,
+    }),
+    [props.contentSides.left, props.contentSides.right, props.bottomInset],
+  );
+  const content = (
+    <>
+      {showTraversalPills ? props.threadStatusPills : null}
+      <ThreadHandoffCard thread={props.shell} />
+      <ChildThreadApprovals threadRef={props.threadRef} hasTraversalAbove={showTraversalPills} />
+      <ProviderSubagentBar
+        provider={props.provider}
+        modelLabel={props.modelLabel}
+        effortLabel={props.effortLabel}
+        environmentId={props.threadRef.environmentId}
+        status={props.status}
+        inspect={props.inspect}
+        onOpenParent={props.onOpenParent}
+      />
+    </>
+  );
+  if (dockPresentation.showOpaqueTrayBackdrop) {
+    return (
+      <View layout={DOCK_OPAQUE_OUTER_LAYOUT} style={dockStyles.dockTray}>
+        <View layout={DOCK_TOP_BORDER_LAYOUT} style={dockStyles.dockTopBorder} />
+        <View layout={trayInnerLayout}>{content}</View>
+      </View>
+    );
+  }
+  return <View layout={floatingLayout}>{content}</View>;
 }
 
 interface ThreadTimelinePaneProps {

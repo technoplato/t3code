@@ -84,13 +84,21 @@ export function LinkRequestCard(props: {
   readonly environmentId: EnvironmentId;
   readonly projectedItem: OrchestrationV2ProjectedTurnItem;
   readonly iconColor: ColorValue;
+  /** True when rendered inside a unified docked request card that already owns the outer border. */
+  readonly embedded?: boolean;
 }) {
   const m = useMessages();
   const { item, visibility } = props.projectedItem;
   if (item.type !== "link_request") return null;
   const display = linkRequestDisplay(item, visibility, (access) => accessLabel(access, m), m);
   if (display.kind === "pending") {
-    return <PendingLinkRequest environmentId={props.environmentId} item={item} />;
+    return (
+      <PendingLinkRequest
+        environmentId={props.environmentId}
+        item={item}
+        embedded={props.embedded}
+      />
+    );
   }
   const icon: AppSymbolName =
     display.kind === "pending-elsewhere"
@@ -113,6 +121,7 @@ export function LinkRequestCard(props: {
 function PendingLinkRequest(props: {
   readonly environmentId: EnvironmentId;
   readonly item: LinkRequestItem;
+  readonly embedded?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -142,7 +151,13 @@ function PendingLinkRequest(props: {
   };
 
   return (
-    <View className="mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4">
+    <View
+      className={
+        props.embedded
+          ? "gap-3 p-4"
+          : "mb-3 gap-3 rounded-[20px] border border-border bg-card-alt p-4"
+      }
+    >
       <View className="gap-1">
         <Text className="font-t3-bold text-base text-foreground">
           {item.url === undefined
@@ -177,18 +192,12 @@ function PendingLinkRequest(props: {
             fullWidth
           />
           <View className="flex-row justify-end">
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ disabled: declining }}
+            <Button
+              label={gt({ context: "verb, refuses the link request" })`Decline`}
+              tone="text"
               disabled={declining}
-              hitSlop={8}
-              className="px-1 py-1 active:opacity-60 disabled:opacity-50"
               onPress={() => void decline()}
-            >
-              <Text className="font-sans text-xs text-foreground-muted">
-                {gt({ context: "verb, refuses the link request" })`Decline`}
-              </Text>
-            </Pressable>
+            />
           </View>
         </>
       ) : (

@@ -242,6 +242,7 @@ import {
 } from "@t3tools/client-runtime/composer-scaling";
 import { useScreenSize, useThreadContentInsets } from "./embedWidth.ts";
 import { PendingUserInputCard, StopOverlay } from "./RequestCards.tsx";
+import { DOCK_TOP_BORDER_LAYOUT, getRequestDockStyles } from "./requestDockStyles.ts";
 import { useBarLineBeside } from "../../ui/bottomInsets.ts";
 import { useKeyboardInsetHeight } from "../../ui/KeyboardInset.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -637,6 +638,10 @@ export const Composer = memo(function Composer(props: {
   readonly accessory?: React.ReactNode;
   /** Whether `accessory` currently holds a blocking prompt or error that should keep the composer open instead of tucking into an orb. */
   readonly hasBlockingAccessory?: boolean;
+  /** True when pending requests are docked above the composer and need an opaque screen-surface tray down to the bottom edge. */
+  readonly showOpaqueTrayBackdrop?: boolean;
+  /** Reports collapse/expand transitions of standalone PendingUserInputCard so the dock can toggle its opaque tray backdrop. */
+  readonly onUserInputCollapsedChange?: (collapsed: boolean) => void;
   readonly onFocusChange?: (focused: boolean) => void;
   /** Runs on each edit of the message. */
   readonly onEdit?: () => void;
@@ -1704,8 +1709,10 @@ export const Composer = memo(function Composer(props: {
     }
     openAppLink({ kind: "settings", screen: { name: "Voice" } });
   };
+  const dockStyles = getRequestDockStyles(theme);
+  const opaqueTray = props.showOpaqueTrayBackdrop === true && !isFullscreen;
   const topSafeInset = useSafeArea(...(isFullscreen ? TOP_SAFE_EDGE : NO_SAFE_EDGES)).top;
-  const keyboardHeight = useKeyboardInsetHeight(isFullscreen);
+  const keyboardHeight = useKeyboardInsetHeight(isFullscreen || opaqueTray);
   const fullscreenHeight = isFullscreen
     ? resolveMobileFullscreenComposerHeight({
         viewportHeight: screenHeight,
@@ -2162,17 +2169,35 @@ export const Composer = memo(function Composer(props: {
     </>
   );
   const outerLayout = useMemo(
+    () =>
+      opaqueTray
+        ? {
+            position: "absolute" as const,
+            left: 0,
+            right: 0,
+            bottom: 0,
+          }
+        : {
+            position: "absolute" as const,
+            left: sides.left + 12,
+            right: sides.right + 12,
+            bottom: composerBottom,
+            ...(fullscreenHeight !== undefined && fullscreenHeight > 0
+              ? { height: fullscreenHeight, justifyContent: "flex-end" as const }
+              : {}),
+            gap: 6,
+          },
+    [opaqueTray, sides.left, sides.right, composerBottom, fullscreenHeight],
+  );
+  const trayInnerLayout = useMemo(
     () => ({
-      position: "absolute" as const,
-      left: sides.left + 12,
-      right: sides.right + 12,
-      bottom: composerBottom,
-      ...(fullscreenHeight !== undefined && fullscreenHeight > 0
-        ? { height: fullscreenHeight, justifyContent: "flex-end" as const }
-        : {}),
+      paddingLeft: sides.left + 12,
+      paddingRight: sides.right + 12,
+      paddingTop: 8,
+      paddingBottom: Platform.OS === "android" && keyboardHeight > 0 ? 0 : composerBottom,
       gap: 6,
     }),
-    [sides.left, sides.right, composerBottom, fullscreenHeight],
+    [sides.left, sides.right, keyboardHeight, composerBottom],
   );
   const pillContainerLayout = useMemo(
     () => ({
@@ -2247,19 +2272,8 @@ export const Composer = memo(function Composer(props: {
   }, [isHiddenAsOrb]);
 
   if (isHiddenAsOrb) {
-    return (
-      <View
-        ref={(view) => {
-          if (view === null) return;
-          draftLoaders.set(composerKey, { draftKey, replace: showDraft, selection, editor });
-          citationInserters.set(composerKey, (citation) => latestInsertCitation.current(citation));
-          return () => {
-            draftLoaders.delete(composerKey);
-            citationInserters.delete(composerKey);
-          };
-        }}
-        layout={outerLayout}
-      >
+    const orbBody = (
+      <>
         {props.accessory}
         <TandemListenPreviewBar
           state={tandemListenState}
@@ -2337,23 +2351,36 @@ export const Composer = memo(function Composer(props: {
             />
           ) : null}
         </View>
+      </>
+    );
+    return (
+      <View
+        ref={(view) => {
+          if (view === null) return;
+          draftLoaders.set(composerKey, { draftKey, replace: showDraft, selection, editor });
+          citationInserters.set(composerKey, (citation) => latestInsertCitation.current(citation));
+          return () => {
+            draftLoaders.delete(composerKey);
+            citationInserters.delete(composerKey);
+          };
+        }}
+        layout={outerLayout}
+        style={opaqueTray ? dockStyles.dockTray : undefined}
+      >
+        {opaqueTray ? (
+          <>
+            <View layout={DOCK_TOP_BORDER_LAYOUT} style={dockStyles.dockTopBorder} />
+            <View layout={trayInnerLayout}>{orbBody}</View>
+          </>
+        ) : (
+          orbBody
+        )}
       </View>
     );
   }
 
-  return (
-    <View
-      ref={(view) => {
-        if (view === null) return;
-        draftLoaders.set(composerKey, { draftKey, replace: showDraft, selection, editor });
-        citationInserters.set(composerKey, (citation) => latestInsertCitation.current(citation));
-        return () => {
-          draftLoaders.delete(composerKey);
-          citationInserters.delete(composerKey);
-        };
-      }}
-      layout={outerLayout}
-    >
+  const composerBody = (
+    <>
       <ComposerCommandMenu
         threadRef={props.threadRef}
         draftKey={draftKey}
@@ -2384,6 +2411,7 @@ export const Composer = memo(function Composer(props: {
           canOperate={canOperate}
           onStop={onStop}
           composerShowsStop={showStop}
+          onCollapsedChange={props.onUserInputCollapsedChange}
         />
       ) : null}
       {queuedEdit === null ? null : (
@@ -2785,6 +2813,31 @@ export const Composer = memo(function Composer(props: {
           {m(msg("This connection cannot control this task. You can still edit your draft."))}
         </Text>
       ) : null}
+    </>
+  );
+
+  return (
+    <View
+      ref={(view) => {
+        if (view === null) return;
+        draftLoaders.set(composerKey, { draftKey, replace: showDraft, selection, editor });
+        citationInserters.set(composerKey, (citation) => latestInsertCitation.current(citation));
+        return () => {
+          draftLoaders.delete(composerKey);
+          citationInserters.delete(composerKey);
+        };
+      }}
+      layout={outerLayout}
+      style={opaqueTray ? dockStyles.dockTray : undefined}
+    >
+      {opaqueTray ? (
+        <>
+          <View layout={DOCK_TOP_BORDER_LAYOUT} style={dockStyles.dockTopBorder} />
+          <View layout={trayInnerLayout}>{composerBody}</View>
+        </>
+      ) : (
+        composerBody
+      )}
     </View>
   );
 });

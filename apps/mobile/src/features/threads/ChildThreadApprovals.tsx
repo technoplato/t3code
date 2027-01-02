@@ -20,9 +20,11 @@ import { PendingApprovalCard } from "./PendingApprovalCard";
 export function ChildApproval({
   entry,
   staleNote,
+  embedded,
 }: {
   entry: Pick<ChildThreadApproval, "thread" | "approval">;
   staleNote?: string;
+  embedded?: boolean;
 }) {
   const gt = useGT();
   const canRespond = useEnvironmentScope(entry.thread.environmentId, AuthOrchestrationOperateScope);
@@ -33,6 +35,7 @@ export function ChildApproval({
     <View className="gap-2">
       <PendingApprovalCard
         staleNote={staleNote}
+        embedded={embedded}
         environmentId={entry.thread.environmentId}
         canOperateThread={canRespond}
         approval={entry.approval}
@@ -59,7 +62,11 @@ export function ChildApproval({
         <AppText
           accessibilityRole="alert"
           accessibilityLiveRegion="polite"
-          className="font-sans text-sm text-danger-foreground"
+          className={
+            embedded
+              ? "px-4 pb-3 font-sans text-sm text-danger-foreground"
+              : "font-sans text-sm text-danger-foreground"
+          }
         >
           {error}
         </AppText>
@@ -76,11 +83,17 @@ export function ChildThreadApprovals({
   maxHeight: DerivedValue<number>;
 }) {
   const approvals = useAtomValue(childThreadApprovalsAtom(threadRef));
-  const heightStyle = useAnimatedStyle(() => ({ maxHeight: Math.min(320, maxHeight.value / 2) }));
+  const heightStyle = useAnimatedStyle(() => ({ maxHeight: maxHeight.value }));
   if (approvals.length === 0) return null;
   return (
     <Animated.View style={heightStyle} className="overflow-hidden">
-      <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
+      <ScrollView
+        bounces={false}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        style={{ flexShrink: 1 }}
+        contentContainerClassName="gap-2.5 px-3.5 pt-2 pb-1"
+      >
         {approvals.map((entry) => (
           <View
             key={JSON.stringify([
@@ -88,14 +101,16 @@ export function ChildThreadApprovals({
               entry.thread.threadId,
               entry.approval.requestId,
             ])}
-            className="mx-3.5 my-2 gap-2"
+            className="overflow-hidden rounded-[20px] border border-border bg-card-alt"
           >
-            <AppText className="font-t3-bold text-sm text-foreground">
-              <T>
-                Approval from <Var>{entry.title}</Var>
-              </T>
-            </AppText>
-            <ChildApproval entry={entry} />
+            <View className="min-h-11 justify-center border-b border-border-subtle px-4 py-2">
+              <AppText className="font-t3-bold text-sm text-foreground" numberOfLines={2}>
+                <T>
+                  Approval from <Var>{entry.title}</Var>
+                </T>
+              </AppText>
+            </View>
+            <ChildApproval entry={entry} embedded />
           </View>
         ))}
       </ScrollView>

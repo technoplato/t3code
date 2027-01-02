@@ -268,6 +268,10 @@ export interface ThreadComposerProps {
   readonly isFullscreen?: boolean;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
   readonly fullscreenAvailableHeight?: number;
+  /** True when rendered inside ThreadDetailScreen's solid opaque docked request tray. */
+  readonly dockedInOpaqueTray?: boolean;
+  /** True when a docked pending request sits above the composer (prevents auto-hiding as an orb). */
+  readonly hasDockedRequest?: boolean;
   readonly onHeightChange?: (height: number) => void;
   readonly onEditorFocusChange?: (focused: boolean) => void;
 }
@@ -1283,6 +1287,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       voiceInput.state.phase !== "idle" || showDictationLevel || dictationError !== null,
     hasActivePromptOrNotice:
       props.redirectsApproval ||
+      props.hasDockedRequest === true ||
       props.draftControls !== undefined ||
       showsCommandMenu ||
       modelUnavailable ||
@@ -1524,7 +1529,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       {/* Use a plain View: Reanimated Animated.View drops experimental_backgroundImage on Android. */}
       <View
         className={
-          Platform.OS === "android"
+          Platform.OS === "android" || props.dockedInOpaqueTray === true
             ? "hidden"
             : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"
         }

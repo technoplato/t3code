@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
-import { resolveRestingComposerControlsLayout } from "./composerFooterLayout";
+import {
+  resolveRestingComposerControlsLayout,
+  resolveScrollToEndClearance,
+} from "./composerFooterLayout";
 
 describe("progressive composer controls", () => {
   const measurement = {
@@ -25,5 +28,23 @@ describe("progressive composer controls", () => {
         previous = next;
       }
     }
+  });
+});
+
+describe("resolveScrollToEndClearance", () => {
+  it("clears full-width docked request cards above narrow attached banners", () => {
+    const clearance = resolveScrollToEndClearance({
+      overlayHeight: 400,
+      mainSurfaceTop: 720,
+      button: { left: 450, right: 550 },
+      attachments: [
+        // Narrow left-aligned banner that does not overlap the centered jump button.
+        { top: 688, left: 200, right: 400 },
+        // Full-width docked CaptainRequests or ChildThreadApprovals card above the composer.
+        { top: 408, left: 180, right: 820 },
+      ],
+    });
+
+    expect(clearance).toBe(400);
   });
 });

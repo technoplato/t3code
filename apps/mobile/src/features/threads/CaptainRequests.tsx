@@ -11,14 +11,11 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, View, type ColorValue } from "react-native";
-import Animated, {
-  useAnimatedStyle,
-  useDerivedValue,
-  type DerivedValue,
-} from "react-native-reanimated";
+import Animated, { useAnimatedStyle, type DerivedValue } from "react-native-reanimated";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { cn } from "../../lib/cn";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useEnvironmentScope } from "../../state/session";
 import {
@@ -46,7 +43,7 @@ function QuestionBody(props: {
   const canOperate = useEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope);
   const requests = useThreadRequests(thread, { approvals: [], userInputs: [question] });
   return (
-    <View className="shrink gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
+    <View className="min-h-0 shrink gap-2.5 p-4">
       <PendingUserInputBody
         environmentId={thread.environmentId}
         threadId={thread.id}
@@ -91,26 +88,35 @@ function RequestBody(props: {
     );
   }
   return (
-    <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flexShrink: 1 }}>
+    <ScrollView
+      bounces={false}
+      keyboardShouldPersistTaps="handled"
+      nestedScrollEnabled
+      showsVerticalScrollIndicator
+      style={{ flexShrink: 1 }}
+    >
       {request.kind === "approval" ? (
         <ChildApproval
           entry={{ thread: { environmentId, threadId }, approval: request.approval }}
           staleNote={staleNote}
+          embedded
         />
       ) : request.kind === "secret" ? (
         <SecretRequestCard
           environmentId={environmentId}
           projectedItem={captainRequestRow(request)}
           iconColor={iconColor}
+          embedded
         />
       ) : request.kind === "link" ? (
         <LinkRequestCard
           environmentId={environmentId}
           projectedItem={captainRequestRow(request)}
           iconColor={iconColor}
+          embedded
         />
       ) : (
-        <View className="rounded-[20px] border border-border bg-card-alt p-4">
+        <View className="p-4">
           <Text className="font-sans text-sm leading-5 text-foreground">
             {captainRequestText(request, m)}
           </Text>
@@ -133,9 +139,8 @@ function HeaderButton(props: {
       accessibilityLabel={props.label}
       accessibilityState={{ disabled: props.disabled === true, expanded: props.expanded }}
       disabled={props.disabled}
-      hitSlop={4}
       onPress={props.onPress}
-      className="size-9 items-center justify-center active:opacity-60"
+      className="size-11 items-center justify-center active:opacity-60"
     >
       <SymbolView
         name={props.icon}
@@ -174,11 +179,12 @@ function DismissQuestion({
 }
 
 /**
- * Everything a captain's threads need from the user, one at a time above its composer, so nobody
- * has to open a thread to unblock it.
+ * Everything a captain's threads need from the user, one at a time above its composer, unified
+ * with its header inside one opaque card so scrolled chat text never bleeds behind it.
  */
 export function CaptainRequests(props: {
   readonly threadRef: ScopedThreadRef;
+  /** Maximum scrollable height of the expanded request body below the pinned header bar. */
   readonly maxHeight: DerivedValue<number>;
   readonly iconColor: ColorValue;
   readonly onInputFocusChange: InputFocusChange;
@@ -187,9 +193,7 @@ export function CaptainRequests(props: {
   const openThread = useOpenLinkedThread();
   const { maxHeight } = props;
   const requests = useAtomValue(captainRequestsAtom(props.threadRef));
-  // The composer keeps its place below the card, and part of the chat stays readable above it.
-  const cardMaxHeight = useDerivedValue(() => Math.max(160, maxHeight.value - 140));
-  const heightStyle = useAnimatedStyle(() => ({ maxHeight: cardMaxHeight.value }));
+  const heightStyle = useAnimatedStyle(() => ({ maxHeight: maxHeight.value }));
   const { index, request, folded } = useAtomValue(shownCaptainRequestAtom(props.threadRef));
   if (request === undefined) return null;
   const { environmentId, id } = request.thread;
@@ -198,68 +202,80 @@ export function CaptainRequests(props: {
   const pick = (next: number, fold = false) =>
     pickCaptainRequest(appAtomRegistry, props.threadRef, requests[next]!.key, fold);
   return (
-    <View className="mx-3.5 mt-1 mb-2">
-      <View className="min-h-9 flex-row items-center">
-        <Pressable
-          accessibilityRole={own ? "header" : "button"}
-          accessibilityLabel={gt`${{ title }} needs you`}
-          accessibilityHint={own ? undefined : gt`Opens this agent's thread`}
-          disabled={own}
-          className="min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-60"
-          onPress={() => openThread({ environmentId: String(environmentId), threadId: String(id) })}
+    <View className="px-3.5 pt-2 pb-1">
+      <View className="overflow-hidden rounded-[20px] border border-border bg-card-alt">
+        <View
+          className={cn(
+            "min-h-11 flex-row items-center pl-3.5 pr-1",
+            !folded && "border-b border-border-subtle",
+          )}
         >
-          <SymbolView
-            name="questionmark.circle.fill"
-            size={15}
-            tintColorClassName="accent-warning-foreground"
-            type="monochrome"
-          />
-          <Text numberOfLines={1} className="min-w-0 shrink font-t3-bold text-sm text-foreground">
-            {title}
-          </Text>
-        </Pressable>
-        {requests.length > 1 ? (
-          <>
-            <HeaderButton
-              icon="chevron.left"
-              label={gt`Previous request`}
-              disabled={index === 0}
-              onPress={() => pick(index - 1)}
+          <Pressable
+            accessibilityRole={own ? "header" : "button"}
+            accessibilityLabel={gt`${{ title }} needs you`}
+            accessibilityHint={own ? undefined : gt`Opens this agent's thread`}
+            disabled={own}
+            className="min-h-11 min-w-0 flex-1 flex-row items-center gap-2 py-2 active:opacity-60"
+            onPress={() =>
+              openThread({ environmentId: String(environmentId), threadId: String(id) })
+            }
+          >
+            <SymbolView
+              name="questionmark.circle.fill"
+              size={15}
+              tintColorClassName="accent-warning-foreground"
+              type="monochrome"
             />
-            <Text className="font-sans text-sm tabular-nums text-foreground-muted">
-              {gt({
-                context: "position in a list, such as 1 of 3",
-              })`${{ position: String(index + 1) }} of ${{ count: String(requests.length) }}`}
+            <Text
+              numberOfLines={2}
+              className="min-w-0 shrink font-t3-bold text-sm leading-tight text-foreground"
+            >
+              {title}
             </Text>
-            <HeaderButton
-              icon="chevron.right"
-              label={gt`Next request`}
-              disabled={index === requests.length - 1}
-              onPress={() => pick(index + 1)}
-            />
-          </>
-        ) : null}
-        <HeaderButton
-          icon={folded ? "chevron.up" : "chevron.down"}
-          label={folded ? gt`Show the request` : gt`Hide the request`}
-          expanded={!folded}
-          onPress={() => pick(index, !folded)}
-        />
-        {request.kind === "question" && request.question.dismissible ? (
-          <DismissQuestion key={request.key} request={request} />
-        ) : null}
-      </View>
-      {folded ? null : (
-        <Animated.View style={heightStyle} className="overflow-hidden">
-          <RequestBody
-            key={request.key}
-            request={request}
-            maxHeight={cardMaxHeight}
-            iconColor={props.iconColor}
-            onInputFocusChange={props.onInputFocusChange}
+          </Pressable>
+          {requests.length > 1 ? (
+            <>
+              <HeaderButton
+                icon="chevron.left"
+                label={gt`Previous request`}
+                disabled={index === 0}
+                onPress={() => pick(index - 1)}
+              />
+              <Text className="font-sans text-sm tabular-nums text-foreground-muted">
+                {gt({
+                  context: "position in a list, such as 1 of 3",
+                })`${{ position: String(index + 1) }} of ${{ count: String(requests.length) }}`}
+              </Text>
+              <HeaderButton
+                icon="chevron.right"
+                label={gt`Next request`}
+                disabled={index === requests.length - 1}
+                onPress={() => pick(index + 1)}
+              />
+            </>
+          ) : null}
+          <HeaderButton
+            icon={folded ? "chevron.up" : "chevron.down"}
+            label={folded ? gt`Show the request` : gt`Hide the request`}
+            expanded={!folded}
+            onPress={() => pick(index, !folded)}
           />
-        </Animated.View>
-      )}
+          {request.kind === "question" && request.question.dismissible ? (
+            <DismissQuestion key={request.key} request={request} />
+          ) : null}
+        </View>
+        {folded ? null : (
+          <Animated.View style={heightStyle} className="overflow-hidden">
+            <RequestBody
+              key={request.key}
+              request={request}
+              maxHeight={maxHeight}
+              iconColor={props.iconColor}
+              onInputFocusChange={props.onInputFocusChange}
+            />
+          </Animated.View>
+        )}
+      </View>
     </View>
   );
 }

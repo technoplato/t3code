@@ -29,6 +29,8 @@ export interface PendingApprovalCardProps {
   readonly approval: PendingApproval;
   /** What to do about an approval nobody can answer any more. */
   readonly staleNote?: string | undefined;
+  /** True when rendered inside a unified docked request card that already owns the outer border. */
+  readonly embedded?: boolean;
   readonly respondingApprovalId: RuntimeRequestId | null;
   readonly onRespond: (
     requestId: RuntimeRequestId,
@@ -58,7 +60,13 @@ export function PendingApprovalCard(props: PendingApprovalCardProps) {
   const detail =
     !pushHooks && props.approval.detail ? approvalTextParts(props.approval.detail) : null;
   return (
-    <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
+    <View
+      className={
+        props.embedded
+          ? "gap-2.5 p-4"
+          : "gap-2.5 rounded-[20px] border border-border bg-card-alt p-4"
+      }
+    >
       <Text className="font-t3-bold text-2xs tracking-[1.1px] text-foreground-secondary">
         {gt`Approval needed`.toUpperCase()}
       </Text>
