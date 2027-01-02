@@ -690,9 +690,9 @@ describe("v2 thread shell lists", () => {
 
     // Work on a machine out of reach can be over by now.
     registry.set(connectionPhaseAtom(environmentId), "reconnecting");
-    expect(captainRowPreview(registry.get(threadsAtom), []).lines.map(({ title }) => title)).toEqual(
-      ["failed"],
-    );
+    expect(
+      captainRowPreview(registry.get(threadsAtom), []).lines.map(({ title }) => title),
+    ).toEqual(["failed"]);
   });
 
   it("starts a busy captain open and a quiet one folded, each with its own saved toggle", () => {

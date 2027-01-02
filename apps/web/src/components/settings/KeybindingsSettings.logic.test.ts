@@ -479,6 +479,7 @@ describe("KeybindingsSettings.logic", () => {
       `captain.open.${activeCaptainId}`,
       `captain.open.${unavailableId}`,
       `captain.open.${unpromotedId}`,
+      "captain.toggleThreads",
     ]);
     const unboundRow = captainsGroup?.rows.find(
       (row) => row.command === `captain.open.${unboundCaptainId}`,
