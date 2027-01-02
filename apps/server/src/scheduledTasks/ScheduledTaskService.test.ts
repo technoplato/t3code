@@ -2397,7 +2397,7 @@ it.effect(
           threadMode: "fresh_session",
           hidden: false,
         });
-        assert.strictEqual(unhidden.hidden, false);
+        assert.isUndefined(unhidden.hidden);
         assert.isNull(unhidden.threadId);
 
         // Toggling hidden: true on an existing visible-bound task without unbinding is rejected.
