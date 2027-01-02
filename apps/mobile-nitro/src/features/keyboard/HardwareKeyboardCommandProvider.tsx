@@ -154,13 +154,15 @@ export function HardwareKeyboardCommandProvider() {
     const [canToggleSidebarFlag, canToggleInspectorFlag] = splitControlsKey.split(":");
     if (canToggleSidebarFlag === "1") commands.add("toggleSidebar");
     if (canToggleInspectorFlag === "1") commands.add("toggleInspector");
-    if (canFoldCaptain) commands.add("toggleCaptainThreads");
     if (activeThreadRef !== null) {
       commands.add("agents");
       commands.add("files");
       commands.add("terminal");
       commands.add("review");
-      if (activeRoute.name !== "ThreadTerminal") commands.add("copyThreadReference");
+      if (activeRoute.name !== "ThreadTerminal") {
+        commands.add("copyThreadReference");
+        if (canFoldCaptain) commands.add("toggleCaptainThreads");
+      }
     }
     return [...commands];
   }, [

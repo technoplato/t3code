@@ -232,7 +232,8 @@ public final class T3HardwareKeyboardManager {
     if id == "commandPalette" || id == "paletteNext" || id == "palettePrevious"
       || id == "paletteSubmit" || id == "paletteDismiss" || id == "toggleFullscreenComposer"
       || id == "exitFullscreenComposer" || id == "jumpToLastRead"
-      || id == "returnToOrigin" || id == "scrollToEnd" || id.hasPrefix("captain.open."),
+      || id == "returnToOrigin" || id == "scrollToEnd" || id == "toggleCaptainThreads"
+      || id.hasPrefix("captain.open."),
       let input = activeFirstResponder() as? UITextInput,
       input.markedTextRange != nil {
       return false

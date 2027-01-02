@@ -153,7 +153,7 @@ import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesys
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
-import { appAtomRegistry } from "../rpc/atomRegistry";
+import { NO_FOLDABLE_CAPTAIN_ATOM } from "@t3tools/client-runtime/state/captain";
 import { foldableCaptainAtom, threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
@@ -688,6 +688,12 @@ function OpenCommandPaletteDialog(props: {
   const serverConfigs = useServerConfigs();
   const activeThreadServerConfig = serverConfigs.get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
+  );
+  const canFoldCaptain = useAtomValue(
+    activeThread
+      ? foldableCaptainAtom(scopeThreadRef(activeThread.environmentId, activeThread.id))
+      : NO_FOLDABLE_CAPTAIN_ATOM,
+    (captain) => captain !== null,
   );
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
@@ -2130,7 +2136,7 @@ function OpenCommandPaletteDialog(props: {
   if (activeThread !== null) {
     actionItems.push(...currentThreadPalette.items);
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    if (appAtomRegistry.get(foldableCaptainAtom(threadRef)) !== null) {
+    if (canFoldCaptain) {
       actionItems.push({
         kind: "action",
         value: "action:toggle-captain-threads",

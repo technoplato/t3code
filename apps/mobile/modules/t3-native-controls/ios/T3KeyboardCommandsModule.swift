@@ -83,6 +83,7 @@ public final class T3KeyboardCommandsView: ExpoView {
         || id == "jumpToLastRead"
         || id == "returnToOrigin"
         || id == "scrollToEnd"
+        || id == "toggleCaptainThreads"
         || id.hasPrefix("captain.open."),
        let input = window?.t3FirstResponder as? UITextInput,
        input.markedTextRange != nil {

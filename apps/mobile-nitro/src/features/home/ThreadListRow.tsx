@@ -113,10 +113,12 @@ import {
   captainMenuState,
   captainFolded,
   captainFoldText,
+  captainHasThreads,
   captainMoreText,
   captainMoveMenu,
   captainOfMenu,
   captainPreviewLineLabel,
+  captainPreviewText,
   captainRowLine,
   captainRowPreview,
   captainRowStatus,
@@ -309,16 +311,26 @@ const CAPTAIN_STATUS_LAYOUT = {
   gap: 8,
   minHeight: METADATA_LINE_HEIGHT,
 } as const;
-// Padding that the margins take back: a 44 pt target around a 17 pt line.
-const CAPTAIN_BUTTON_LAYOUT = {
-  height: METADATA_LINE_HEIGHT + 28,
-  justifyContent: "center",
-  marginTop: -14,
-  marginBottom: -14,
-  marginLeft: -4,
-  marginRight: -4,
-  paddingLeft: 4,
-  paddingRight: 4,
+const CAPTAIN_CONTROL_LAYOUT = {
+  minWidth: GROUP_ROW_MIN_HEIGHT,
+  minHeight: GROUP_ROW_MIN_HEIGHT,
+  alignItems: "flex-end",
+} as const;
+const CAPTAIN_COUNT_START_LAYOUT = { ...CAPTAIN_CONTROL_LAYOUT, alignItems: "flex-start" } as const;
+// A touch outside a view's parent is lost, so the whole block reaches up over the title, which
+// is two lines high, and the buttons fill that room. None of it covers the lines below.
+const CAPTAIN_REACH = GROUP_ROW_MIN_HEIGHT - METADATA_LINE_HEIGHT;
+const CAPTAIN_REACH_LAYOUT = { marginTop: 4 - CAPTAIN_REACH } as const;
+const CAPTAIN_REACH_INSET_LAYOUT = { ...CAPTAIN_REACH_LAYOUT, paddingLeft: TITLE_INSET } as const;
+const CAPTAIN_REACH_STATUS_LAYOUT = { flex: 1, paddingTop: CAPTAIN_REACH } as const;
+const CAPTAIN_REACH_BADGE_LAYOUT = { ...ROW_CENTER_LAYOUT, marginTop: CAPTAIN_REACH } as const;
+const CAPTAIN_REACH_CONTROL_LAYOUT = {
+  ...CAPTAIN_CONTROL_LAYOUT,
+  paddingTop: CAPTAIN_REACH,
+} as const;
+const CAPTAIN_REACH_COUNT_START_LAYOUT = {
+  ...CAPTAIN_COUNT_START_LAYOUT,
+  paddingTop: CAPTAIN_REACH,
 } as const;
 const CAPTAIN_THREAD_LINE_LAYOUT = {
   flexDirection: "row",
@@ -330,7 +342,11 @@ const CAPTAIN_ASKING_LAYOUT = {
   ...CAPTAIN_THREAD_LINE_LAYOUT,
   minHeight: GROUP_ROW_MIN_HEIGHT,
 } as const;
-const CAPTAIN_PREVIEW_LAYOUT = { paddingTop: 4, paddingBottom: 4, gap: 4 } as const;
+const CAPTAIN_PREVIEW_LAYOUT = {
+  minHeight: GROUP_ROW_MIN_HEIGHT,
+  justifyContent: "center",
+  gap: 4,
+} as const;
 const CAPTAIN_DOT_LAYOUT = { width: 6, height: 6 } as const;
 const CAPTAIN_MORE_LAYOUT = { marginLeft: 14 } as const;
 const HISTORY_ICON_LAYOUT = { marginRight: -4 } as const;
@@ -382,6 +398,8 @@ export interface ThreadRowTone {
   readonly status: string | null;
 }
 
+const captainDot = (background: string) => ({ background, cornerRadius: 3 });
+
 function buildThemeRowStyles(theme: Theme) {
   const screenTone: ThreadRowTone = {
     foreground: theme.foreground,
@@ -419,6 +437,13 @@ function buildThemeRowStyles(theme: Theme) {
     screenTone,
     sidebarTone,
     sidebarSelectedTone,
+    captainDots: {
+      "needs-you": captainDot(theme.warningForeground),
+      working: captainDot(theme.working),
+      waiting: captainDot(theme.muted),
+      failed: captainDot(theme.danger),
+      selected: captainDot(theme.threadSelectedForeground),
+    },
   };
 }
 
@@ -874,23 +899,16 @@ function threadCardProvider(thread: EnvironmentThreadShell, context: CardContext
 
 const SLIM_ISSUES_TOKEN = { id: "issues", form: null, key: "issues" } as const;
 
-const CAPTAIN_LINE_COLOR: Record<CaptainPreviewLine["state"], (theme: Theme) => string> = {
-  "needs-you": (theme) => theme.warningForeground,
-  working: (theme) => theme.working,
-  waiting: (theme) => theme.muted,
-  failed: (theme) => theme.danger,
-};
-
 function renderCaptainThread(
   line: CaptainPreviewLine,
   tone: ThreadRowTone,
   theme: Theme,
   m: MessageResolver,
 ) {
-  const color = tone.status ?? CAPTAIN_LINE_COLOR[line.state](theme);
+  const dot = themeRowStyles(theme).captainDots[tone.status === null ? line.state : "selected"];
   return (
     <>
-      <View layout={CAPTAIN_DOT_LAYOUT} style={{ background: color, cornerRadius: 3 }} />
+      <View layout={CAPTAIN_DOT_LAYOUT} style={dot} />
       <Text
         fontSize={13}
         color={tone.time}
@@ -900,61 +918,92 @@ function renderCaptainThread(
       >
         {line.title}
       </Text>
-      <Text fontSize={13} color={color}>
+      <Text fontSize={13} color={dot.background} numberOfLines={1} iosRenderer="core-text">
         {captainPreviewLineLabel(line, m)}
       </Text>
     </>
   );
 }
 
-/** What stands under a captain's title: its status, its thread count, and its live threads. */
+/**
+ * What stands under a captain's title: its status, its thread count, and its live threads.
+ * `reachesUp` lets its buttons use the title's room; else they take a line of full height.
+ */
 function renderCaptain(
   { thread, context, live }: Pick<ThreadCardProps, "thread" | "context" | "live">,
-  layout: typeof SEARCH_FLUSH_LAYOUT | typeof SEARCH_INSET_LAYOUT,
+  inset: boolean,
+  reachesUp: boolean,
   tone: ThreadRowTone,
   theme: Theme,
   m: MessageResolver,
 ) {
   const line = captainRowLine(thread, context.captainNeeds ?? NO_THREADS, m);
   const { captain } = context;
-  if (line === null && (captain === undefined || captain.preview.total === 0)) return null;
+  const preview =
+    captain !== undefined && captainHasThreads(captain.preview) ? captain.preview : null;
+  if (line === null && preview === null) return null;
   const actions = live?.captain;
   const folded = captain?.folded ?? true;
-  const preview = captain?.preview;
-  const asking = folded
-    ? []
-    : (preview?.lines.filter((thread) => thread.state === "needs-you") ?? []);
-  const others = folded
-    ? []
-    : (preview?.lines.filter((thread) => thread.state !== "needs-you") ?? []);
+  const shown = folded ? [] : (preview?.lines ?? []);
+  const asking = shown.filter((thread) => thread.state === "needs-you");
+  const others = shown.filter((thread) => thread.state !== "needs-you");
   const more = folded ? 0 : (preview?.more ?? 0);
+  const reach = reachesUp && preview !== null;
+  const controlLayout = reach ? CAPTAIN_REACH_CONTROL_LAYOUT : CAPTAIN_CONTROL_LAYOUT;
+  const badgeLayout = reach ? CAPTAIN_REACH_BADGE_LAYOUT : ROW_CENTER_LAYOUT;
+  const count = (layout: typeof controlLayout | typeof CAPTAIN_COUNT_START_LAYOUT) =>
+    preview === null || preview.total === 0 ? null : (
+      <Pressable onPress={() => actions?.onShowAll()} layout={layout}>
+        <Text fontSize={13} color={tone.tertiary} numberOfLines={1}>
+          {captainThreadsText(preview.total, m)}
+        </Text>
+      </Pressable>
+    );
+  const layout = reach
+    ? inset
+      ? CAPTAIN_REACH_INSET_LAYOUT
+      : CAPTAIN_REACH_LAYOUT
+    : inset
+      ? SEARCH_INSET_LAYOUT
+      : SEARCH_FLUSH_LAYOUT;
   return (
     // While threads are being picked there are no actions, and a tap falls through to the row.
     <View layout={layout} isUserInteractionEnabled={actions !== undefined}>
       <View layout={CAPTAIN_STATUS_LAYOUT}>
-        <Text fontSize={13} color={tone.time} numberOfLines={2} layout={FLEX_ONE_LAYOUT}>
-          {line?.text ?? ""}
-        </Text>
+        {line === null ? (
+          <>
+            {count(reach ? CAPTAIN_REACH_COUNT_START_LAYOUT : CAPTAIN_COUNT_START_LAYOUT)}
+            <View layout={FLEX_ONE_LAYOUT} />
+          </>
+        ) : (
+          <View layout={reach ? CAPTAIN_REACH_STATUS_LAYOUT : FLEX_ONE_LAYOUT}>
+            <Text fontSize={13} color={tone.time} numberOfLines={2}>
+              {line.text}
+            </Text>
+          </View>
+        )}
         {line !== null && folded && line.working > 0 ? (
-          <View layout={ROW_CENTER_LAYOUT}>
+          <View layout={badgeLayout}>
             <Icon name="robot" size={12} color={tone.tertiary} />
             <Text fontSize={13} color={tone.tertiary} layout={MARGIN_LEFT_4_LAYOUT}>
               {String(line.working)}
             </Text>
           </View>
         ) : null}
-        {preview === undefined || preview.total === 0 ? null : (
-          <Pressable onPress={() => actions?.onShowAll()} layout={CAPTAIN_BUTTON_LAYOUT}>
-            <Text fontSize={13} color={tone.tertiary}>
-              {captainThreadsText(preview.total, m)}
+        {folded && preview !== null && preview.failed > 0 ? (
+          <View layout={badgeLayout}>
+            <Icon name="exclamationmark.triangle" size={12} color={tone.status ?? theme.danger} />
+            <Text fontSize={13} color={tone.status ?? theme.danger} layout={MARGIN_LEFT_4_LAYOUT}>
+              {String(preview.failed)}
             </Text>
-          </Pressable>
-        )}
-        {preview === undefined || preview.lines.length === 0 ? null : (
+          </View>
+        ) : null}
+        {line === null ? null : count(controlLayout)}
+        {preview === null || preview.lines.length === 0 ? null : (
           <Pressable
-            accessibilityTitle={captainFoldText(folded, m)}
+            accessibilityTitle={captainFoldText(preview, folded, m)}
             onPress={() => actions?.onToggle()}
-            layout={CAPTAIN_BUTTON_LAYOUT}
+            layout={controlLayout}
           >
             <Icon
               name={folded ? "chevron.right" : "chevron.down"}
@@ -973,8 +1022,13 @@ function renderCaptain(
           {renderCaptainThread(thread, tone, theme, m)}
         </Pressable>
       ))}
-      {others.length === 0 && more === 0 ? null : (
-        <Pressable onPress={() => actions?.onShowAll()} layout={CAPTAIN_PREVIEW_LAYOUT}>
+      {preview === null || (others.length === 0 && more === 0) ? null : (
+        <Pressable
+          // Names the whole list, which is what a tap opens.
+          accessibilityTitle={captainPreviewText({ ...preview, lines: others }, false, m)}
+          onPress={() => actions?.onShowAll()}
+          layout={CAPTAIN_PREVIEW_LAYOUT}
+        >
           {others.map((thread) => (
             <View
               key={`${thread.environmentId}:${thread.threadId}`}
@@ -1164,7 +1218,8 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
       error={threadCardError(thread, card.status, theme, tone)}
       belowTitle={
         context.searchMatch === undefined ? (
-          renderCaptain(props, SEARCH_FLUSH_LAYOUT, tone, theme, m)
+          // Any item can stand beside the title in this layout, buttons included.
+          renderCaptain(props, false, false, tone, theme, m)
         ) : (
           <View layout={SEARCH_FLUSH_LAYOUT}>
             <SearchMatchExcerpt
@@ -1332,7 +1387,8 @@ function defaultThreadCard(
       {context.searchMatch === undefined ? (
         renderCaptain(
           props,
-          project === null ? SEARCH_FLUSH_LAYOUT : SEARCH_INSET_LAYOUT,
+          project !== null,
+          !card.showsWoke && live.hostPressure === null,
           tone,
           theme,
           m,
@@ -1516,12 +1572,13 @@ function ThreadListRowView(props: ThreadRowData) {
       : NO_CAPTAIN_WORKERS_ATOM,
   );
   const threadRef = { environmentId: thread.environmentId, threadId: thread.id };
-  const captainCard = Boolean(thread.captain) && variant === "card";
+  const captainCard =
+    Boolean(thread.captain) && variant === "card" && props.context.searchMatch === undefined;
   const captainPreview = captainRowPreview(
     useAtomValue(
       captainCard ? environmentThreadShells.captainThreadsAtom(threadRef) : NO_CAPTAIN_THREADS_ATOM,
     ),
-    captainNeeds,
+    captainCard ? captainNeeds : NO_THREADS,
   );
   const captainIsFolded = captainFolded(
     threadRef,
