@@ -554,8 +554,8 @@ function parseArgs(argv) {
       process.env.T3_TANDEM_VOICE_STATE ?? process.env.T3_SCRIBE_VOICE_STATE ?? DEFAULT_STATE_FILE,
     t3StateDir: process.env.T3_CONTROL_STATE_DIR ?? undefined,
     official: false,
-    inlineMode:
-      process.env.T3_TANDEM_INLINE_MODE ?? process.env.T3_SCRIBE_INLINE_MODE ?? "reply", // reply | runtime-event | both | none
+    // reply | runtime-event | both | none
+    inlineMode: process.env.T3_TANDEM_INLINE_MODE ?? process.env.T3_SCRIBE_INLINE_MODE ?? "reply",
     dryRun: false,
     fromStart: false,
     testText: null,
