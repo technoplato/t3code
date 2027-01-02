@@ -222,7 +222,10 @@ private constructor(
         input?.showSoftInput(editor, InputMethodManager.SHOW_IMPLICIT)
       }
     }
-    editor.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> reportContentSize() }
+    editor.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+      if (right - left != oldRight - oldLeft) editor.reapplyCurrentChips()
+      reportContentSize()
+    }
     editor.setOnKeyListener { _, keyCode, event ->
       if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_ENTER) {
         val submitOnEnter = enterBehavior == "send" || enterBehavior == "submit"

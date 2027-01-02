@@ -669,6 +669,9 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   private var pendingIconUris = Set<String>()
   private var tokensNeedRebuild = false
   private var chipsNeedMeasuredWidth = false
+  private var lastChipLayoutWidth: CGFloat = 0
+  private var hasTruncatedChips = false
+  private var widestChipWidth: CGFloat = 0
   private var hasDeferredForcedRebuild = false
   private var pendingContentOffset: CGPoint?
   private var needsSelectionReveal = false
@@ -839,9 +842,16 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     super.layoutSubviews()
     let previousSize = textView.bounds.size
     textView.frame = bounds
-    if chipsNeedMeasuredWidth, bounds.width > 0 {
-      chipsNeedMeasuredWidth = false
-      applyControlledDocument(force: true)
+    if bounds.width > 0, !tokens.isEmpty {
+      let availableWidth = chipAvailableWidth()
+      let widthChanged = abs(availableWidth - lastChipLayoutWidth) > 0.5
+      let needsChipReflow =
+        chipsNeedMeasuredWidth ||
+        (widthChanged && (hasTruncatedChips || widestChipWidth > availableWidth + 0.5))
+      if needsChipReflow {
+        chipsNeedMeasuredWidth = false
+        applyControlledDocument(force: true)
+      }
     }
     if textView.isScrollEnabled, bounds.width > 0, bounds.height > 0 {
       textView.layoutIfNeeded()
@@ -1225,6 +1235,9 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
   }
 
   private func makeAttributedDocument() -> NSAttributedString {
+    hasTruncatedChips = false
+    widestChipWidth = 0
+    lastChipLayoutWidth = bounds.width > 0 ? chipAvailableWidth() : 0
     let result = NSMutableAttributedString()
     let source = value as NSString
     var cursor = 0
@@ -1319,18 +1332,25 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
     let iconSlot: CGFloat = icon == nil ? 0 : iconSide * 1.25
     let padding: CGFloat = 5
     let height = ceil(font.ascender - font.descender)
-    // A long path would otherwise draw a chip wider than the composer and clip. Cap the label
-    // to the text the editor can actually show and truncate inside it, as Android's
-    // `maximumWidth` does, so the chip always fits the line it sits on.
-    let availableWidth = textView.textContainer.size.width > 0
-      ? textView.textContainer.size.width - textView.textContainer.lineFragmentPadding * 2
-      : (textView.window?.bounds.width ?? bounds.width)
-    if availableWidth <= 0 {
+    // A long path or quote would otherwise draw a chip wider than the composer and clip. Cap
+    // the label to the text the editor can actually show, reserving caret clearance at the
+    // trailing edge, and track truncation so layoutSubviews reflows chips when width changes.
+    let availableWidth = chipAvailableWidth()
+    if bounds.width <= 0 || availableWidth <= 0 {
       chipsNeedMeasuredWidth = true
     }
-    let maximumLabelWidth = max(font.pointSize * 3, availableWidth - padding * 2 - iconSlot)
-    let labelWidth = min(attributedLabel.size().width, maximumLabelWidth)
+    let caretClearance: CGFloat = availableWidth > font.pointSize * 5 ? 8 : 0
+    let maximumLabelWidth = max(
+      font.pointSize * 3,
+      availableWidth - caretClearance - padding * 2 - iconSlot
+    )
+    let naturalLabelWidth = attributedLabel.size().width
+    let labelWidth = min(naturalLabelWidth, maximumLabelWidth)
     let width = ceil(padding * 2 + iconSlot + labelWidth)
+    if naturalLabelWidth > maximumLabelWidth + 0.5 {
+      hasTruncatedChips = true
+    }
+    widestChipWidth = max(widestChipWidth, width)
     let format = UIGraphicsImageRendererFormat.preferred()
     format.opaque = false
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format)
@@ -1346,6 +1366,18 @@ public final class T3ComposerEditorView: ExpoView, UITextViewDelegate, UITextDro
         in: CGRect(x: padding + iconSlot, y: 0, width: labelWidth, height: height)
       )
     }
+  }
+
+  private func chipAvailableWidth() -> CGFloat {
+    let rawWidth: CGFloat
+    if bounds.width > 0 {
+      rawWidth = bounds.width - textView.textContainerInset.left - textView.textContainerInset.right
+    } else if textView.textContainer.size.width > 0 {
+      rawWidth = textView.textContainer.size.width
+    } else {
+      rawWidth = textView.window?.bounds.width ?? 0
+    }
+    return max(0, rawWidth - textView.textContainer.lineFragmentPadding * 2)
   }
 
   private static func tinted(_ image: UIImage, color: UIColor) -> UIImage {

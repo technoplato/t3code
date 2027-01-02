@@ -83,6 +83,22 @@ describe("resolveCompactComposerLayout", () => {
     expect(layout.targetRowHeight).toBe(layout.minimum + 64 + COMPACT_COMPOSER_ATTACHMENT_BOTTOM);
   });
 
+  it("expands above the toolbar for single-line drafts carrying an inline citation", () => {
+    const layout = resolveCompactComposerLayout({
+      lineHeight: 23,
+      inset: 6,
+      valueLength: 140,
+      contentWidth: 112,
+      contentHeight: 23,
+      compactWidth: 117,
+      forceExpanded: true,
+      middleInset: 0,
+    });
+    expect(layout.isExpanded).toBe(true);
+    expect(layout.middleInset).toBe(0);
+    expect(layout.targetRowHeight).toBe(layout.editorHeight + COMPACT_COMPOSER_EXPANDED_BOTTOM);
+  });
+
   it("expands for multi-line text without attachment inset", () => {
     const layout = resolveCompactComposerLayout({
       lineHeight: 22,

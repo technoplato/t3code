@@ -6,6 +6,7 @@ import {
   collectAssistantCitations,
   expandAssistantCitationsForProvider,
   formatAssistantCitationHref,
+  hasAssistantCitation,
   parseAssistantCitationHref,
   serializeAssistantCitation,
   withAssistantCitationComment,
@@ -60,6 +61,8 @@ describe("assistant citation references", () => {
     expect(href).not.toContain("localhost");
     const marker = serializeAssistantCitation(citation);
     const prompt = `About ${marker}, explain this.`;
+    expect(hasAssistantCitation(prompt)).toBe(true);
+    expect(hasAssistantCitation("Plain prompt without quotes")).toBe(false);
     expect(collectAssistantCitations(prompt)).toEqual([
       { citation, source: marker, start: 6, end: 6 + marker.length },
     ]);
@@ -84,6 +87,7 @@ describe("assistant citation references", () => {
     (href) => {
       expect(parseAssistantCitationHref(href)).toBeNull();
       const prompt = `[Assistant quote](${href})`;
+      expect(hasAssistantCitation(prompt)).toBe(false);
       expect(collectAssistantCitations(prompt)).toEqual([]);
       expect(assistantCitationsToPlainText(prompt)).toBe(prompt);
       expect(expandAssistantCitationsForProvider(prompt)).toBe(prompt);

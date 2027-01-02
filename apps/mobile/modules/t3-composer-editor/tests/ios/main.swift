@@ -234,6 +234,38 @@ do {
   check(view.text == "hi ok", "Redo did not cut again: \(view.text)")
 }
 
+// Truncated chips (such as assistant quote citations) reflow when the editor widens from collapsed
+// to expanded or narrows again, while untruncated chips avoid needless rebuilds on widening.
+do {
+  let longLabel = "reopen Tandem's settings page to let it confirm, allow the local VPN prompt"
+  let source = "[Assistant quote](t3-citation://v1/e/t/m?text=quote&start=0&end=5&prefix=&suffix=)"
+  let tokens = #"[{"type":"context","source":"\#(source)","label":"\#(longLabel)","start":0,"end":\#(source.utf16.count)}]"#
+  let view = T3ComposerEditorView()
+  view.frame = CGRect(x: 0, y: 0, width: 117, height: 36)
+  view.layoutIfNeeded()
+  view.setControlledDocumentJson(document("\(source) ", revision: 0, tokensJson: tokens))
+  let narrowWidth = view.chip(at: 0)?.bounds.width ?? 0
+  check(narrowWidth > 0 && narrowWidth <= 110, "Narrow chip must fit with caret clearance: \(narrowWidth)")
+
+  view.frame = CGRect(x: 0, y: 0, width: 260, height: 60)
+  view.layoutSubviews()
+  let expandedWidth = view.chip(at: 0)?.bounds.width ?? 0
+  check(expandedWidth > narrowWidth + 100 && expandedWidth <= 253, "Truncated chip must widen when editor expands: \(expandedWidth)")
+
+  view.frame = CGRect(x: 0, y: 0, width: 140, height: 36)
+  view.layoutSubviews()
+  let shrunkenWidth = view.chip(at: 0)?.bounds.width ?? 0
+  check(shrunkenWidth <= 133 && shrunkenWidth < expandedWidth, "Chip must re-truncate when editor narrows: \(shrunkenWidth)")
+
+  // Short untruncated chip is not rebuilt when the editor widens further.
+  let shortView = makeEditor("@a.ts ", tokensJson: mention("a.ts", at: 0, source: "@a.ts"))
+  let originalChip = shortView.chip(at: 0)
+  check(originalChip != nil, "Short chip did not render")
+  shortView.frame = CGRect(x: 0, y: 0, width: 420, height: 200)
+  shortView.layoutSubviews()
+  check(shortView.chip(at: 0) === originalChip, "Untruncated chip should not rebuild on widening")
+}
+
 print("composer editor tests passed")
 
 private let dropEditor = ComposerTextView()

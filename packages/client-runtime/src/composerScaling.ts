@@ -276,3 +276,85 @@ export function resolveMobileFullscreenComposerHeight(
   const available = Math.max(0, Math.floor(viewport - top - keyboard - bottom - chrome));
   return input.enforceMinHeight ? Math.max(minHeight, available) : available;
 }
+
+const MOBILE_INLINE_FULLSCREEN_TOGGLE_WIDTH = 44;
+// Minimum inline typing slot kept when the single-row pill also carries the fullscreen expand icon.
+const MOBILE_INLINE_MIN_EDITOR_WIDTH_FOR_FULLSCREEN = 160;
+const MOBILE_INLINE_MAX_EDITOR_SHARE = 0.4;
+
+export interface MobileCollapsedComposerInlineLayoutInput {
+  /** Available width of the composer pill itself (after outer margins and external dictation dock). */
+  readonly availableComposerWidth: number;
+  readonly usesLargeControls: boolean;
+  readonly isSpatialVision?: boolean;
+  readonly hasTandemListen: boolean;
+  readonly hasCompactControl: boolean;
+  readonly hasProviderBadge: boolean;
+  readonly hasCompactAttachments: boolean;
+  readonly canShowFullscreenToggle: boolean;
+}
+
+export interface MobileCollapsedComposerInlineLayout {
+  /** Whether the single-row collapsed pill has room for an inline fullscreen expand button without cramping. */
+  readonly showInlineFullscreenToggle: boolean;
+  /**
+   * Minimum width reserved for the inline text slot (`0` when attachments/compaction own the row
+   * or before layout). Never exceeds the remaining space after fixed controls, so trailing icons
+   * and chevrons cannot be crushed or clipped.
+   */
+  readonly editorMinWidth: number;
+  /** Remaining inline width left for the editor slot after fixed controls. */
+  readonly remainingInlineWidth: number;
+}
+
+/**
+ * Shared single-row collapsed mobile composer horizontal budget for `apps/mobile` and
+ * `apps/mobile-nitro`. Prevents trailing controls (model chevron, Tandem Listen, send) from
+ * overflowing or colliding on narrow phones when draft state shrinks the external dictation trigger.
+ */
+export function resolveMobileCollapsedComposerInlineLayout(
+  input: MobileCollapsedComposerInlineLayoutInput,
+): MobileCollapsedComposerInlineLayout {
+  const availableWidth =
+    typeof input.availableComposerWidth === "number" &&
+    Number.isFinite(input.availableComposerWidth) &&
+    input.availableComposerWidth > 0
+      ? input.availableComposerWidth
+      : 0;
+  const isVision = input.isSpatialVision === true;
+  const attachWidth = isVision ? 52 : 44;
+  const actionWidth = isVision ? 52 : input.usesLargeControls ? 62 : 44;
+  const modelWidth = (input.usesLargeControls ? 58 : 50) + (input.hasProviderBadge ? 18 : 0);
+  const tandemListenWidth = input.hasTandemListen ? (isVision ? 52 : 44) : 0;
+  const compactControlWidth = input.hasCompactControl ? (input.usesLargeControls ? 82 : 72) : 0;
+  const rowChromePadding = input.usesLargeControls ? 18 : 4;
+  const baseChromeWidth =
+    attachWidth +
+    actionWidth +
+    modelWidth +
+    tandemListenWidth +
+    compactControlWidth +
+    rowChromePadding;
+
+  const showInlineFullscreenToggle =
+    input.canShowFullscreenToggle &&
+    !input.hasCompactAttachments &&
+    availableWidth >=
+      baseChromeWidth +
+        MOBILE_INLINE_FULLSCREEN_TOGGLE_WIDTH +
+        MOBILE_INLINE_MIN_EDITOR_WIDTH_FOR_FULLSCREEN;
+
+  const totalChromeWidth =
+    baseChromeWidth + (showInlineFullscreenToggle ? MOBILE_INLINE_FULLSCREEN_TOGGLE_WIDTH : 0);
+  const remainingInlineWidth = Math.max(0, Math.floor(availableWidth - totalChromeWidth));
+  const editorMinWidth =
+    availableWidth <= 0 || input.hasCompactAttachments || input.hasCompactControl
+      ? 0
+      : Math.min(Math.floor(availableWidth * MOBILE_INLINE_MAX_EDITOR_SHARE), remainingInlineWidth);
+
+  return {
+    showInlineFullscreenToggle,
+    editorMinWidth,
+    remainingInlineWidth,
+  };
+}
