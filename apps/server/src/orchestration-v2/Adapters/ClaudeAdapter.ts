@@ -69,6 +69,10 @@ import {
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
 import {
+  EMPTY_CLAUDE_LAZY_MCP_OVERRIDES,
+  resolveClaudeAccountLazyMcpOverrides,
+} from "../../provider/lazyMcp.ts";
+import {
   type CanUseTool,
   type ElicitationRequest,
   type ElicitationResult,
@@ -689,15 +693,156 @@ function killClaudeDescendant(row: ClaudeProcessRow) {
 
 const MACOS_APP_BUNDLE_EXECUTABLE = /^\/(?:.+\/)?[^/]+\.app\/Contents\/MacOS\/.+/i;
 const EMPTY_CLAUDE_MARKERS: ReadonlySet<string> = new Set();
+const GIT_GLOBAL_OPTIONS_WITH_VALUE: ReadonlySet<string> = new Set([
+  "-C",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--config-env",
+  "--attr-source",
+]);
+const PS_ENV_ASSIGNMENT = /^[A-Z_][A-Z0-9_]*=/;
+const CLAUDE_FSMONITOR_WRAPPER_SHELLS: ReadonlySet<string> = new Set(["sh", "dash", "bash"]);
+
+function commandBasename(executable: string): string {
+  const normalized = executable.replaceAll("\\", "/");
+  return normalized.slice(normalized.lastIndexOf("/") + 1);
+}
+
+/**
+ * True when `argv` invokes `git ... fsmonitor--daemon` (or `git-fsmonitor--daemon`), skipping
+ * git global options (`-c`, `-C`, `--literal-pathspecs`, etc.) and stopping before trailing
+ * macOS `ps -E` environment assignments. Rejects normal git subcommands such as `git commit -m
+ * "fix fsmonitor--daemon run"` or `git push`.
+ */
+function isGitFsmonitorDaemonArgv(
+  argv: ReadonlyArray<string>,
+  options?: { readonly stripPsEnvTail?: boolean },
+): boolean {
+  if (argv.length === 0) return false;
+  const executable = commandBasename(argv[0]!);
+  if (executable === "git-fsmonitor--daemon") return true;
+  if (executable !== "git") return false;
+  const limit =
+    options?.stripPsEnvTail === true
+      ? (() => {
+          for (let index = 1; index < argv.length; index += 1) {
+            if (argv[index - 1] !== "-c" && PS_ENV_ASSIGNMENT.test(argv[index]!)) {
+              return index;
+            }
+          }
+          return argv.length;
+        })()
+      : argv.length;
+  let index = 1;
+  while (index < limit) {
+    const token = argv[index]!;
+    if (token === "fsmonitor--daemon") {
+      const subcommand = argv[index + 1];
+      return (
+        subcommand === undefined ||
+        subcommand === "run" ||
+        subcommand === "start" ||
+        subcommand.startsWith("-")
+      );
+    }
+    if (token === "-c") {
+      const valueToken = argv[index + 1];
+      index += 2;
+      // On macOS `ps -E`, a `-c key=f() { ... }; f` value (Claude Code's alternateRefsCommand)
+      // is flattened across whitespace tokens; advance through the braced shell function body.
+      if (valueToken !== undefined) {
+        let depth = 0;
+        for (const ch of valueToken) {
+          if (ch === "{") depth += 1;
+          else if (ch === "}") depth = Math.max(0, depth - 1);
+        }
+        if (depth > 0 || (index < limit && argv[index] === "{")) {
+          while (index < limit) {
+            const part = argv[index]!;
+            for (const ch of part) {
+              if (ch === "{") depth += 1;
+              else if (ch === "}") depth = Math.max(0, depth - 1);
+            }
+            index += 1;
+            if (depth === 0) {
+              if (part.endsWith(";") && index < limit && !argv[index]!.startsWith("-")) {
+                index += 1;
+              }
+              break;
+            }
+          }
+        }
+      }
+      continue;
+    }
+    if (GIT_GLOBAL_OPTIONS_WITH_VALUE.has(token)) {
+      index += 2;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      index += 1;
+      continue;
+    }
+    // Reached a non-option git subcommand other than `fsmonitor--daemon`.
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Recognizes Claude Code's internal stdin-EOF `git fsmonitor--daemon` wrapper process group:
+ *   `/bin/sh -c 'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper' sh <git> ... fsmonitor--daemon run`
+ * as well as the `git fsmonitor--daemon` child itself. Supports both macOS space-flattened
+ * `ps -E` words and Linux NUL-delimited `/proc/<pid>/cmdline` argv arrays.
+ */
+export function isClaudeInternalFsmonitorArgv(
+  argv: ReadonlyArray<string>,
+  options?: { readonly stripPsEnvTail?: boolean },
+): boolean {
+  if (argv.length === 0) return false;
+  if (isGitFsmonitorDaemonArgv(argv, options)) return true;
+  const shell = commandBasename(argv[0]!);
+  if (!CLAUDE_FSMONITOR_WRAPPER_SHELLS.has(shell) || argv[1] !== "-c") return false;
+  // Linux `/proc/<pid>/cmdline` keeps the `-c` script intact as argv[2], followed by `$0` (argv[3]).
+  if (options?.stripPsEnvTail !== true) {
+    const script = argv[2];
+    if (
+      script !== undefined &&
+      script.includes("exec 3<&0;") &&
+      script.includes("kill 0") &&
+      argv.length >= 5
+    ) {
+      return isGitFsmonitorDaemonArgv(argv.slice(4));
+    }
+  }
+  // macOS `ps -E -ww -o pid=,command=` flattens argv on whitespace.
+  if (argv[2] !== "exec" || argv[3] !== "3<&0;") return false;
+  let hasKillZero = false;
+  for (let index = 4; index < argv.length - 2; index += 1) {
+    if (argv[index] === "kill" && (argv[index + 1] === "0)" || argv[index + 1] === "0")) {
+      hasKillZero = true;
+    }
+    if (argv[index] === "kill" && argv[index + 1] === "$stopper") {
+      if (!hasKillZero) return false;
+      // argv[index + 2] is the shell's `$0` placeholder (e.g. `sh`); wrapped command starts at +3.
+      return isGitFsmonitorDaemonArgv(argv.slice(index + 3), options);
+    }
+  }
+  return false;
+}
 
 interface ParsedClaudeProcessMarkers {
   readonly markers: ReadonlySet<string>;
   readonly detachedJob: boolean;
+  readonly internalHelper: boolean;
 }
 
 const EMPTY_CLAUDE_PROCESS_MARKERS: ParsedClaudeProcessMarkers = {
   markers: EMPTY_CLAUDE_MARKERS,
   detachedJob: false,
+  internalHelper: false,
 };
 
 function parseMarkedMacOsPsOutput(
@@ -745,14 +890,34 @@ function parseMacOsPsMarkersByPid(
         detachedJob = true;
       }
     }
+    const internalHelper = isClaudeInternalFsmonitorArgv(words, { stripPsEnvTail: true });
     markersByPid.set(
       pid,
-      found === undefined && !detachedJob
+      found === undefined && !detachedJob && !internalHelper
         ? EMPTY_CLAUDE_PROCESS_MARKERS
-        : { markers: found ?? EMPTY_CLAUDE_MARKERS, detachedJob },
+        : { markers: found ?? EMPTY_CLAUDE_MARKERS, detachedJob, internalHelper },
     );
   }
   return markersByPid;
+}
+
+function hasInternalHelperAncestorOrGroup(
+  row: ClaudeProcessRow,
+  byPid: ReadonlyMap<number, ClaudeProcessRow>,
+  isInternalHelperPid: (pid: number) => boolean,
+): boolean {
+  if (row.pgid !== row.pid && isInternalHelperPid(row.pgid)) {
+    return true;
+  }
+  let current: ClaudeProcessRow | undefined = row;
+  const seen = new Set<number>();
+  while (current !== undefined && !seen.has(current.pid)) {
+    if (isInternalHelperPid(current.pid)) return true;
+    seen.add(current.pid);
+    if (current.ppid === 1) break;
+    current = byPid.get(current.ppid);
+  }
+  return false;
 }
 
 function hasDetachedJobAncestor(
@@ -875,6 +1040,7 @@ export function makeClaudeProcessMarkerReader(options: {
   readonly platform: NodeJS.Platform;
   readonly markerPrefix?: string;
   readonly readProcEnviron: (pid: number) => Effect.Effect<string, PlatformError.PlatformError>;
+  readonly readProcCmdline?: (pid: number) => Effect.Effect<string, PlatformError.PlatformError>;
   readonly runMacPsEnv: (
     pids: ReadonlyArray<number>,
   ) => Effect.Effect<ProcessRunner.ProcessRunOutput, ProcessRunner.ProcessRunError>;
@@ -887,9 +1053,26 @@ export function makeClaudeProcessMarkerReader(options: {
       readonly startTimeMicros?: number | undefined;
       readonly markers: ReadonlySet<string>;
       readonly detachedJob: boolean;
+      readonly internalHelper: boolean;
     }
   >();
   const markerReadSemaphore = Semaphore.makeUnsafe(1);
+
+  const isPermanentProcReadError = (error: PlatformError.PlatformError) => {
+    const cause = error.reason.cause;
+    const causeCode =
+      typeof cause === "object" &&
+      cause !== null &&
+      "code" in cause &&
+      typeof cause.code === "string"
+        ? cause.code
+        : undefined;
+    return (
+      error.reason._tag === "NotFound" ||
+      error.reason._tag === "PermissionDenied" ||
+      causeCode === "ESRCH"
+    );
+  };
 
   const prune = (rows: ReadonlyArray<ClaudeProcessRow>) => {
     if (rows.length === 0 || cachedProcessMarkers.size === 0) return;
@@ -911,11 +1094,15 @@ export function makeClaudeProcessMarkerReader(options: {
   ): Effect.Effect<void, ProcessRunner.ProcessRunError | PlatformError.PlatformError> => {
     const pidsWithAncestors: Array<number> = [];
     const seen = new Set<number>();
-    for (const pid of pids) {
+    const pending: Array<number> = [...pids];
+    for (let pid = pending.pop(); pid !== undefined; pid = pending.pop()) {
       let current = rowByPid.get(pid);
       while (current !== undefined && !seen.has(current.pid)) {
         seen.add(current.pid);
         pidsWithAncestors.push(current.pid);
+        if (current.pgid !== current.pid && !seen.has(current.pgid) && rowByPid.has(current.pgid)) {
+          pending.push(current.pgid);
+        }
         if (current.ppid === 1) break;
         current = rowByPid.get(current.ppid);
       }
@@ -938,60 +1125,78 @@ export function makeClaudeProcessMarkerReader(options: {
                 let transientError: PlatformError.PlatformError | undefined;
                 yield* Effect.forEach(
                   missing,
-                  (row) =>
-                    options.readProcEnviron(row.pid).pipe(
-                      Effect.map((environ): ParsedClaudeProcessMarkers => {
-                        let found: Set<string> | undefined;
-                        let detachedJob = false;
-                        for (const entry of environ.split("\0")) {
-                          if (entry.startsWith(markerPrefix)) {
-                            (found ??= new Set()).add(entry);
+                  (row) => {
+                    const readEnviron = options.readProcEnviron(row.pid).pipe(
+                      Effect.map(
+                        (
+                          environ,
+                        ): {
+                          readonly markers: ReadonlySet<string>;
+                          readonly detachedJob: boolean;
+                        } | null => {
+                          let found: Set<string> | undefined;
+                          let detachedJob = false;
+                          for (const entry of environ.split("\0")) {
+                            if (entry.startsWith(markerPrefix)) {
+                              (found ??= new Set()).add(entry);
+                            }
+                            if (entry === AGENT_DETACHED_JOB_OPT_OUT) {
+                              detachedJob = true;
+                            }
                           }
-                          if (entry === AGENT_DETACHED_JOB_OPT_OUT) {
-                            detachedJob = true;
-                          }
-                        }
-                        return found === undefined && !detachedJob
-                          ? EMPTY_CLAUDE_PROCESS_MARKERS
-                          : { markers: found ?? EMPTY_CLAUDE_MARKERS, detachedJob };
-                      }),
+                          return { markers: found ?? EMPTY_CLAUDE_MARKERS, detachedJob };
+                        },
+                      ),
                       Effect.catch((error) => {
                         // Cache only permanent outcomes (exited process, including ESRCH mid-read,
                         // or permanently denied); transient errors (e.g. EMFILE/EAGAIN) must not
                         // poison the cache.
-                        const cause = error.reason.cause;
-                        const causeCode =
-                          typeof cause === "object" &&
-                          cause !== null &&
-                          "code" in cause &&
-                          typeof cause.code === "string"
-                            ? cause.code
-                            : undefined;
-                        if (
-                          error.reason._tag === "NotFound" ||
-                          error.reason._tag === "PermissionDenied" ||
-                          causeCode === "ESRCH"
-                        ) {
-                          return Effect.succeed(EMPTY_CLAUDE_PROCESS_MARKERS);
+                        if (isPermanentProcReadError(error)) {
+                          return Effect.succeed({
+                            markers: EMPTY_CLAUDE_MARKERS,
+                            detachedJob: false,
+                          });
                         }
                         transientError ??= error;
-                        return Effect.succeed(null);
+                        return Effect.succeed<{
+                          readonly markers: ReadonlySet<string>;
+                          readonly detachedJob: boolean;
+                        } | null>(null);
                       }),
-                      Effect.tap((parsed) =>
-                        parsed === null
-                          ? Effect.void
-                          : Effect.sync(() => {
-                              cachedProcessMarkers.set(row.pid, {
-                                startTimeSeconds: row.startTimeSeconds,
-                                ...(row.startTimeMicros === undefined
-                                  ? {}
-                                  : { startTimeMicros: row.startTimeMicros }),
-                                markers: parsed.markers,
-                                detachedJob: parsed.detachedJob,
-                              });
+                    );
+                    const readCmdline =
+                      options.readProcCmdline === undefined
+                        ? Effect.succeed<string | null>("")
+                        : options.readProcCmdline(row.pid).pipe(
+                            Effect.catch((error) => {
+                              if (isPermanentProcReadError(error)) {
+                                return Effect.succeed("");
+                              }
+                              transientError ??= error;
+                              return Effect.succeed<string | null>(null);
                             }),
-                      ),
-                    ),
+                          );
+                    return Effect.all([readEnviron, readCmdline]).pipe(
+                      Effect.tap(([envResult, cmdlineResult]) => {
+                        if (envResult === null || cmdlineResult === null) return Effect.void;
+                        const argv = cmdlineResult.length === 0 ? [] : cmdlineResult.split("\0");
+                        if (argv.length > 0 && argv[argv.length - 1] === "") argv.pop();
+                        const internalHelper =
+                          argv.length > 0 && isClaudeInternalFsmonitorArgv(argv);
+                        return Effect.sync(() => {
+                          cachedProcessMarkers.set(row.pid, {
+                            startTimeSeconds: row.startTimeSeconds,
+                            ...(row.startTimeMicros === undefined
+                              ? {}
+                              : { startTimeMicros: row.startTimeMicros }),
+                            markers: envResult.markers,
+                            detachedJob: envResult.detachedJob,
+                            internalHelper,
+                          });
+                        });
+                      }),
+                    );
+                  },
                   { concurrency: 16, discard: true },
                 );
                 if (transientError !== undefined && readOptions?.ignoreReadErrors !== true) {
@@ -1023,6 +1228,7 @@ export function makeClaudeProcessMarkerReader(options: {
                     : { startTimeMicros: row.startTimeMicros }),
                   markers: entry.markers,
                   detachedJob: entry.detachedJob,
+                  internalHelper: entry.internalHelper,
                 });
               }
             }),
@@ -1043,12 +1249,26 @@ export function makeClaudeProcessMarkerReader(options: {
       return cached.detachedJob;
     };
 
+  // Unreadable/uncached PIDs return false so fail-safe probing never falsely drops a real job.
+  const isInternalHelperPid =
+    (rowByPid: ReadonlyMap<number, ClaudeProcessRow>) => (pid: number) => {
+      const row = rowByPid.get(pid);
+      if (row === undefined) return false;
+      const cached = cachedProcessMarkers.get(pid);
+      return (
+        cached !== undefined && sameClaudeProcessIdentity(cached, row) && cached.internalHelper
+      );
+    };
+
   const readMarked = <E>(
     rows: ReadonlyArray<ClaudeProcessRow>,
     pids: ReadonlyArray<number>,
     marker: string,
     executables: (pids: ReadonlyArray<number>) => Effect.Effect<string, E>,
-    readOptions?: { readonly ignoreReadErrors?: boolean },
+    readOptions?: {
+      readonly ignoreReadErrors?: boolean;
+      readonly excludeInternalHelpers?: boolean;
+    },
   ): Effect.Effect<
     ReadonlyArray<ClaudeProcessRow>,
     ProcessRunner.ProcessRunError | PlatformError.PlatformError | E
@@ -1058,6 +1278,8 @@ export function makeClaudeProcessMarkerReader(options: {
     return populateCache(rowByPid, pids, readOptions).pipe(
       Effect.flatMap(() => {
         const isSparedPid = isDetachedOrUnreadablePid(rowByPid);
+        const isInternalHelper = isInternalHelperPid(rowByPid);
+        const excludeHelpers = readOptions?.excludeInternalHelpers === true;
         const markedPids = new Set<number>();
         for (const pid of pids) {
           const row = rowByPid.get(pid);
@@ -1067,7 +1289,8 @@ export function makeClaudeProcessMarkerReader(options: {
             cached !== undefined &&
             sameClaudeProcessIdentity(cached, row) &&
             cached.markers.has(marker) &&
-            !hasDetachedJobAncestor(row, rowByPid, isSparedPid)
+            !hasDetachedJobAncestor(row, rowByPid, isSparedPid) &&
+            (!excludeHelpers || !hasInternalHelperAncestorOrGroup(row, rowByPid, isInternalHelper))
           ) {
             markedPids.add(pid);
           }
@@ -1082,7 +1305,10 @@ export function makeClaudeProcessMarkerReader(options: {
 
   const filterNotDetached = (
     rows: ReadonlyArray<ClaudeProcessRow>,
-    readOptions?: { readonly ignoreReadErrors?: boolean },
+    readOptions?: {
+      readonly ignoreReadErrors?: boolean;
+      readonly excludeInternalHelpers?: boolean;
+    },
   ): Effect.Effect<
     ReadonlyArray<ClaudeProcessRow>,
     ProcessRunner.ProcessRunError | PlatformError.PlatformError
@@ -1096,7 +1322,13 @@ export function makeClaudeProcessMarkerReader(options: {
     ).pipe(
       Effect.map(() => {
         const isSparedPid = isDetachedOrUnreadablePid(rowByPid);
-        return rows.filter((row) => !hasDetachedJobAncestor(row, rowByPid, isSparedPid));
+        const isInternalHelper = isInternalHelperPid(rowByPid);
+        const excludeHelpers = readOptions?.excludeInternalHelpers === true;
+        return rows.filter(
+          (row) =>
+            !hasDetachedJobAncestor(row, rowByPid, isSparedPid) &&
+            (!excludeHelpers || !hasInternalHelperAncestorOrGroup(row, rowByPid, isInternalHelper)),
+        );
       }),
     );
   };
@@ -2410,6 +2642,7 @@ export const makeClaudeQueryRunner = (
     const processMarkers = makeClaudeProcessMarkerReader({
       platform,
       readProcEnviron: (pid) => fileSystem.readFileString(`/proc/${pid}/environ`),
+      readProcCmdline: (pid) => fileSystem.readFileString(`/proc/${pid}/cmdline`),
       runMacPsEnv: (pids) =>
         processRunner.run({
           command: "ps",
@@ -2527,9 +2760,12 @@ export const makeClaudeQueryRunner = (
       );
       const hasJobs = makeClaudeJobProbe({
         candidates: tracker.jobs,
-        filterTracked: (rows) => processMarkers.filterNotDetached(rows),
+        filterTracked: (rows) =>
+          processMarkers.filterNotDetached(rows, { excludeInternalHelpers: true }),
         selectMarked: (rows, pids) =>
-          processMarkers.readMarked(rows, pids, marker, readExecutables),
+          processMarkers.readMarked(rows, pids, marker, readExecutables, {
+            excludeInternalHelpers: true,
+          }),
         isAnyRunning,
       });
       return {
@@ -2748,6 +2984,7 @@ export const makeClaudeQueryRunner = (
           ? yield* prepareClaudeStdio({
               session,
               options: { ...queryOptions, mcpServers: originalServers },
+              lazyWrappedServerCommands: input.lazyWrappedServerCommands,
               cliMarker: platform !== "win32" ? cliId : undefined,
               routes,
               directory: catalogDirectory,
@@ -8171,6 +8408,94 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       return (yield* readClaudeInChromeDefaultEnabled(accountConfigPath)) !== false;
     },
     Effect.timeoutOrElse({ duration: "250 millis", orElse: () => Effect.succeed(false) }),
+    Effect.provideService(FileSystem.FileSystem, fileSystem),
+    Effect.provideService(Path.Path, path),
+  );
+
+  // Deny unwrapped `.claude.json` stdio commands via `deniedMcpServers` and re-register them via
+  // `lazy-mcp` in SDK `mcpServers` when available, without mutating `.claude.json`.
+  const resolveClaudeLazyUserMcp = Effect.fn("ClaudeAdapter.resolveClaudeLazyUserMcp")(
+    function* (input: {
+      readonly cwd: string | null;
+      readonly environment: NodeJS.ProcessEnv;
+      readonly captain: boolean;
+      readonly managedMcpConfig: boolean;
+      readonly launchArgSettings: ClaudeSdkSettings | undefined;
+      readonly existingMcpServers: ClaudeQueryOptions["mcpServers"] | undefined;
+      readonly disabledAgentMcpServers: ReadonlyArray<string> | undefined;
+    }) {
+      if (input.captain || input.managedMcpConfig) {
+        return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
+      }
+      const launchFlags = parseCliArgs(
+        adapterOptions.settings.launchArgs,
+        claudeLaunchArgParseOptions,
+      ).flags;
+      if (
+        [
+          "strict-mcp-config",
+          "mcp-config",
+          "setting-sources",
+          "bare",
+          "restricted",
+          "safe-mode",
+        ].some((key) => Object.hasOwn(launchFlags, key))
+      ) {
+        return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
+      }
+      if (
+        input.launchArgSettings !== undefined &&
+        (input.launchArgSettings.allowedMcpServers !== undefined ||
+          input.launchArgSettings.deniedMcpServers !== undefined ||
+          input.launchArgSettings.allowManagedMcpServersOnly !== undefined ||
+          input.launchArgSettings.managedMcpServers !== undefined ||
+          input.launchArgSettings.policyHelper !== undefined)
+      ) {
+        return EMPTY_CLAUDE_LAZY_MCP_OVERRIDES;
+      }
+      const readEnv = (name: string) => {
+        if (hostPlatform !== "win32") return input.environment[name];
+        const key = Object.keys(input.environment)
+          .sort()
+          .find((candidate) => candidate.toUpperCase() === name);
+        return key === undefined ? undefined : input.environment[key];
+      };
+      const configDir = readEnv("CLAUDE_CONFIG_DIR")?.trim();
+      const accountConfigPath = configDir
+        ? path.resolve(input.cwd ?? ".", configDir, ".claude.json")
+        : path.join(hostHome, ".claude.json");
+      const existingServerNames = new Set(Object.keys(input.existingMcpServers ?? {}));
+      const existingServerCommands: Array<ReadonlyArray<string>> = [];
+      for (const server of Object.values(input.existingMcpServers ?? {})) {
+        if (
+          typeof server === "object" &&
+          server !== null &&
+          "command" in server &&
+          typeof server.command === "string"
+        ) {
+          const args =
+            "args" in server && Array.isArray(server.args)
+              ? server.args.filter((arg): arg is string => typeof arg === "string")
+              : [];
+          existingServerCommands.push([server.command, ...args]);
+        }
+      }
+      const disabledServerNames = new Set(input.disabledAgentMcpServers ?? []);
+      return yield* resolveClaudeAccountLazyMcpOverrides({
+        accountConfigPath,
+        userHome: hostHome,
+        baseEnv: { ...hostEnvironment, ...input.environment },
+        platform: hostPlatform,
+        cwd: input.cwd,
+        existingServerNames,
+        existingServerCommands,
+        disabledServerNames,
+      });
+    },
+    Effect.timeoutOrElse({
+      duration: "250 millis",
+      orElse: () => Effect.succeed(EMPTY_CLAUDE_LAZY_MCP_OVERRIDES),
+    }),
     Effect.provideService(FileSystem.FileSystem, fileSystem),
     Effect.provideService(Path.Path, path),
   );
@@ -18125,15 +18450,49 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             turnInput.nativeThreadHasTurns ?? turnInput.providerTurnOrdinal > 1;
           const shouldResume =
             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
-          const sdkSettings = withThreadSkillSettings(
-            launchArgSettings === undefined
-              ? undefined
-              : claudeSdkLaunchArgSettings(launchArgSettings),
-            mcpOverrides.sdkSettings,
-          );
           const captain = McpProviderSession.isCaptainSession(mcpSession);
+          const turnEnvironment = {
+            ...adapterOptions.environment,
+            ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
+          };
+          const managedMcpConfig = yield* hasClaudeManagedMcpConfig().pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+          );
+          const lazyUserMcp = yield* resolveClaudeLazyUserMcp({
+            cwd: turnInput.runtimePolicy.cwd,
+            environment: turnEnvironment,
+            captain,
+            managedMcpConfig,
+            launchArgSettings,
+            existingMcpServers: mcpOverrides.mcpServers,
+            disabledAgentMcpServers: mcpSession?.tools?.disabledAgentMcpServers,
+          });
+          const lazyMcpSdkSettings: ClaudeSdkSettings | undefined =
+            lazyUserMcp.deniedServerCommands.length === 0
+              ? undefined
+              : {
+                  deniedMcpServers: lazyUserMcp.deniedServerCommands.map((serverCommand) => ({
+                    serverCommand: [...serverCommand] as [string, ...Array<string>],
+                  })),
+                };
+          const sdkSettings = withThreadSkillSettings(
+            withThreadSkillSettings(
+              launchArgSettings === undefined
+                ? undefined
+                : claudeSdkLaunchArgSettings(launchArgSettings),
+              mcpOverrides.sdkSettings,
+            ),
+            lazyMcpSdkSettings,
+          );
+          const effectiveMcpServers =
+            Object.keys(lazyUserMcp.mcpServers).length === 0
+              ? mcpOverrides.mcpServers
+              : {
+                  ...lazyUserMcp.mcpServers,
+                  ...mcpOverrides.mcpServers,
+                };
           const queryOptions = makeClaudeQueryOptions({
-            agentFeedback: turnInput.agentFeedback ?? "off",
+            agentFeedback: mcpSession === undefined ? "off" : (turnInput.agentFeedback ?? "off"),
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
             nativeThreadId,
@@ -18149,10 +18508,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             promptSuggestions,
             ...(sdkSettings === undefined ? {} : { sdkSettings }),
             environment: claudeQueryEnvironment(
-              {
-                ...adapterOptions.environment,
-                ...ProviderAdapter.runtimePolicyEnvironment(turnInput.runtimePolicy),
-              },
+              turnEnvironment,
               turnInput.appThread,
               turnInput.appThread.lineage.relationshipToParent === "subagent"
                 ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
@@ -18160,18 +18516,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               shouldResume,
             ),
             captain,
-            managedMcpConfig:
-              captain &&
-              (yield* hasClaudeManagedMcpConfig().pipe(
-                Effect.provideService(FileSystem.FileSystem, fileSystem),
-              )),
+            managedMcpConfig: captain && managedMcpConfig,
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
-            ...(mcpOverrides.mcpServers === undefined
-              ? {}
-              : { mcpServers: mcpOverrides.mcpServers }),
+            ...(effectiveMcpServers === undefined ? {} : { mcpServers: effectiveMcpServers }),
             browserToolsAvailable: mcpSession?.capabilities?.has("preview") === true,
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             homeWidgetsAvailable: Option.exists(
@@ -18224,6 +18574,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   providerSessionId: input.providerSessionId,
                   options: queryOptions,
                   mcpSession,
+                  ...(lazyUserMcp.deniedServerCommands.length === 0
+                    ? {}
+                    : { lazyWrappedServerCommands: lazyUserMcp.deniedServerCommands }),
                   ...(canRetryMcp &&
                     stalledMcpServers.size > 0 && {
                       forgetMcpTimeouts: () => stalledMcpServers.clear(),

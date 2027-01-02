@@ -756,6 +756,7 @@ function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
+  readonly maxSettledIdlePinMs?: number;
   readonly maxIdleResidentSessions?: number;
   readonly failEventStream?: boolean;
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
@@ -949,6 +950,9 @@ function layerTest(input: {
     ProviderSessionManager.layerWithOptions({
       ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
       ...(input.maxIdlePinMs === undefined ? {} : { maxIdlePinMs: input.maxIdlePinMs }),
+      ...(input.maxSettledIdlePinMs === undefined
+        ? {}
+        : { maxSettledIdlePinMs: input.maxSettledIdlePinMs }),
       ...(input.maxIdleResidentSessions === undefined
         ? {}
         : { maxIdleResidentSessions: input.maxIdleResidentSessions }),
@@ -3643,6 +3647,242 @@ it.effect(
             hasJobsEndingWithProcess: Ref.get(jobRunning).pipe(
               Effect.tap((running) => Queue.offer(probes, running)),
             ),
+            eventStreamsEnded,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+// regression: #5249 processBound pins must expire after maxSettledIdlePinMs once a thread is settled
+// with zero active runs, live requests, or pendingBackgroundTasks, while unsettled threads stay pinned.
+it.effect(
+  "ProviderSessionManagerV2 bounds processBound idle pinning on settled threads while protecting unsettled threads and pendingBackgroundTasks",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const probes = yield* Queue.unbounded<boolean>();
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "provider-session-manager-settled-process-bound",
+        });
+        const threadId = yield* idAllocator.allocate.thread({
+          fixtureName: "provider-session-manager-settled-process-bound",
+          projectId,
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+          nativeThreadId: "native-settled-bound",
+        });
+        yield* eventSink.write({
+          events: [
+            created,
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: {
+                ...providerThread,
+                pendingBackgroundTasks: [{ taskId: "bg-1", kind: "background_task" }],
+              },
+            },
+          ],
+        });
+        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+
+        const nextIdleCheck = TestClock.adjust("1 minute").pipe(
+          Effect.andThen(
+            Effect.raceFirst(
+              Queue.take(probes).pipe(Effect.as("probed" as const)),
+              Queue.take(eventStreamsEnded).pipe(Effect.as("released" as const)),
+            ),
+          ),
+        );
+
+        // Unsettled thread stays pinned past maxSettledIdlePinMs (2m) and maxIdlePinMs (4m).
+        for (let minute = 0; minute < 5; minute += 1) {
+          assert.equal(yield* nextIdleCheck, "probed");
+        }
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        // Settle the thread while pendingBackgroundTasks is still non-empty -> still protected.
+        const settledAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "thread.settled",
+              threadId,
+              occurredAt: settledAt,
+              payload: {
+                ...created.payload,
+                settledOverride: "settled",
+                settledAt,
+                updatedAt: settledAt,
+              },
+            },
+          ],
+        });
+        for (let minute = 0; minute < 3; minute += 1) {
+          assert.equal(yield* nextIdleCheck, "probed");
+        }
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+
+        // Clear pendingBackgroundTasks and update settledAt to current clock -> defers for
+        // maxSettledIdlePinMs (2m), then expires and releases cleanly.
+        const clearAt = yield* DateTime.now;
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: clearAt,
+              payload: {
+                ...providerThread,
+                pendingBackgroundTasks: [],
+                updatedAt: clearAt,
+              },
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "thread.settled",
+              threadId,
+              occurredAt: clearAt,
+              payload: {
+                ...created.payload,
+                settledOverride: "settled",
+                settledAt: clearAt,
+                updatedAt: clearAt,
+              },
+            },
+          ],
+        });
+        // Minute 1 after clear: still within 2m post-settle window.
+        assert.equal(yield* nextIdleCheck, "probed");
+        assert.isTrue(yield* manager.isLive(providerSessionId));
+        // Minute 2 after clear: hits maxSettledIdlePinMs (2m) and releases.
+        assert.equal(yield* nextIdleCheck, "probed");
+        assert.equal(yield* Queue.take(eventStreamsEnded), providerSessionId);
+        assert.isFalse(yield* manager.isLive(providerSessionId));
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            capabilities: ExclusiveCapabilities,
+            idleTimeoutMs: 60_000,
+            maxIdlePinMs: 4 * 60_000,
+            maxSettledIdlePinMs: 2 * 60_000,
+            hasPendingBackgroundWork: Effect.succeed(false),
+            hasJobsEndingWithProcess: Effect.succeed(true).pipe(
+              Effect.tap((running) => Queue.offer(probes, running)),
+            ),
+            eventStreamsEnded,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+// regression: #5249 LRU eviction reclaims settled sessions whose processBound pin expired past
+// maxSettledIdlePinMs while keeping unsettled dev-server and detached-job sessions resident.
+it.effect(
+  "ProviderSessionManagerV2 LRU-evicts settled sessions whose processBound pin expired while keeping unsettled dev servers pinned",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const eventStreamsEnded = yield* Queue.unbounded<ProviderSessionId>();
+      const listeningThreads = new Set<ThreadId>();
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const start = yield* DateTime.now;
+        const makeSession = Effect.fnUntraced(function* (
+          slug: string,
+          settledAt: DateTime.Utc | null,
+        ) {
+          const threadId = ThreadId.make(`thread-5249-lru-${slug}`);
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now: start });
+          yield* eventSink.write({
+            events: [
+              settledAt === null
+                ? created
+                : {
+                    ...created,
+                    payload: {
+                      ...created.payload,
+                      settledOverride: "settled",
+                      settledAt,
+                    },
+                  },
+            ],
+          });
+          return { threadId, providerSessionId };
+        });
+
+        // Open 2 sessions with listening dev servers: #0 is settled, #1 is active/unsettled.
+        const settledListener = yield* makeSession("settled-listener", start);
+        const activeListener = yield* makeSession("active-listener", null);
+        listeningThreads.add(settledListener.threadId);
+        listeningThreads.add(activeListener.threadId);
+        yield* manager.open({ ...settledListener, modelSelection, runtimePolicy });
+        yield* manager.open({ ...activeListener, modelSelection, runtimePolicy });
+
+        // Advance past maxSettledIdlePinMs (2m) while staying below idleTimeoutMs (30m).
+        yield* TestClock.adjust("3 minutes");
+
+        // Opening 2 more idle sessions exceeds maxIdleResidentSessions=2: settledListener is
+        // reclaimed despite its listening server, while activeListener stays protected.
+        const newerA = yield* makeSession("newer-a", null);
+        const newerB = yield* makeSession("newer-b", null);
+        yield* manager.open({ ...newerA, modelSelection, runtimePolicy });
+        yield* manager.open({ ...newerB, modelSelection, runtimePolicy });
+
+        assert.equal(yield* Queue.take(eventStreamsEnded), settledListener.providerSessionId);
+        assert.isFalse(yield* manager.isLive(settledListener.providerSessionId));
+        assert.isTrue(yield* manager.isLive(activeListener.providerSessionId));
+        assert.isTrue(yield* manager.isLive(newerA.providerSessionId));
+        assert.isTrue(yield* manager.isLive(newerB.providerSessionId));
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            capabilities: ExclusiveCapabilities,
+            canResumeAfterRestart: true,
+            idleTimeoutMs: 30 * 60_000,
+            maxIdlePinMs: 4 * 60_000,
+            maxSettledIdlePinMs: 2 * 60_000,
+            maxIdleResidentSessions: 2,
+            portDiscoveryLayer: PortScanner.layerTestWith({
+              listAgentServerThreadIds: (threadIds) =>
+                Effect.succeed(
+                  new Set([...(threadIds ?? [])].filter((id) => listeningThreads.has(id))),
+                ),
+            }),
             eventStreamsEnded,
           }),
         ),

@@ -180,6 +180,8 @@ export interface ClaudeAgentSdkQueryOpenInput {
   readonly forgetMcpTimeouts?: () => void;
   readonly retryMcpInBackground?: (name: string) => boolean;
   readonly mcpSession?: McpProviderSessionConfig | undefined;
+  /** Original `[command, ...args]` tuples denied only because T3 re-registered them via `lazy-mcp`. */
+  readonly lazyWrappedServerCommands?: ReadonlyArray<ReadonlyArray<string>> | undefined;
   readonly resume?: true;
   /** A helper process beside the thread's agent: Force stop and OOM reports keep the agent's. */
   readonly untracked?: true;

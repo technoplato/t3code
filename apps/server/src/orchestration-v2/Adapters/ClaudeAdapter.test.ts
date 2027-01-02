@@ -1526,6 +1526,131 @@ describe("ClaudeAdapter query policy, launch args, MCP config & redaction", () =
       }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  // regression: #5249 wrap unwrapped account `.claude.json` stdio MCPs (xcode, cua-driver) via
+  // `lazy-mcp` + `deniedMcpServers` `serverCommand` without mutating `.claude.json`.
+  it.effect(
+    "wraps eligible unwrapped .claude.json stdio MCP servers via lazy-mcp and deniedMcpServers without mutating .claude.json",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const platform = yield* HostProcess.Platform;
+        const dir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-claude-lazy-mcp-adapter-",
+        });
+        const configDir = path.join(dir, "claude-account");
+        const lazyMcpPath = path.join(dir, "lazy-mcp");
+        yield* fileSystem.makeDirectory(configDir, { recursive: true });
+        yield* fileSystem.writeFileString(lazyMcpPath, "#!/bin/sh\nexit 0\n");
+        if (platform !== "win32") yield* fileSystem.chmod(lazyMcpPath, 0o755);
+        const accountConfigPath = path.join(configDir, ".claude.json");
+        const rawAccountConfig = JSON.stringify({
+          mcpServers: {
+            xcode: { type: "stdio", command: "xcrun", args: ["mcpbridge"] },
+            "cua-driver": { type: "stdio", command: "/opt/bin/cua-driver", args: ["mcp"] },
+            executor: {
+              type: "stdio",
+              command: lazyMcpPath,
+              args: ["executor", "--", "/opt/bin/executor", "mcp"],
+            },
+            "scribe-wiki": { type: "http", url: "https://wiki.example.com/mcp" },
+          },
+        });
+        yield* fileSystem.writeFileString(accountConfigPath, rawAccountConfig);
+
+        const h = yield* makeClaudeHarness({
+          environment: { CLAUDE_CONFIG_DIR: configDir, T3_LAZY_MCP_PATH: lazyMcpPath },
+        });
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(makeMcpSession(h.threadId));
+        yield* h.startTurn("Check status");
+        const openedInput = h.claude.openedInputs().at(-1);
+        const opened = openedInput?.options;
+        assert.deepEqual(opened?.mcpServers?.xcode, {
+          type: "stdio",
+          command: lazyMcpPath,
+          args: ["xcode", "--", "xcrun", "mcpbridge"],
+        });
+        assert.deepEqual(opened?.mcpServers?.["cua-driver"], {
+          type: "stdio",
+          command: lazyMcpPath,
+          args: ["cua-driver", "--", "/opt/bin/cua-driver", "mcp"],
+        });
+        assert.isUndefined(opened?.mcpServers?.executor);
+        assert.isUndefined(opened?.mcpServers?.["scribe-wiki"]);
+        assert.isDefined(opened?.mcpServers?.["t3-code"]);
+        const settings =
+          typeof opened?.settings === "object" && opened.settings !== null
+            ? opened.settings
+            : undefined;
+        assert.deepEqual(settings?.deniedMcpServers, [
+          { serverCommand: ["xcrun", "mcpbridge"] },
+          { serverCommand: ["/opt/bin/cua-driver", "mcp"] },
+        ]);
+        assert.deepEqual(openedInput?.lazyWrappedServerCommands, [
+          ["xcrun", "mcpbridge"],
+          ["/opt/bin/cua-driver", "mcp"],
+        ]);
+        // `.claude.json` is never mutated on disk.
+        assert.equal(yield* fileSystem.readFileString(accountConfigPath), rawAccountConfig);
+
+        // `prepareClaudeStdio` accepts our lazy-wrapped `serverCommand` denials while still
+        // bailing out on unknown user/enterprise `serverCommand` denials.
+        const stdioRoutes = new StdioRoutes();
+        const catalogDir = path.join(dir, "catalog");
+        const stdioSession = makeMcpSession(h.threadId, {
+          tools: {
+            servers: [
+              {
+                name: "files",
+                transport: { type: "stdio", command: "/bin/sh", args: ["-c", "exit 0"], env: [] },
+              },
+            ],
+            disabledSkills: [],
+            fingerprint: "test",
+          },
+        });
+        const baseStdioOptions = {
+          cwd: dir,
+          env: { HOME: dir, CLAUDE_CONFIG_DIR: configDir },
+          sessionId: "test-session",
+          model: "test",
+          tools: [],
+          permissionMode: "default" as const,
+          mcpServers: { files: { command: "/bin/sh", args: ["-c", "exit 0"] } },
+        };
+        const allowedPrepared = yield* prepareClaudeStdio({
+          session: stdioSession,
+          options: {
+            ...baseStdioOptions,
+            settings: { deniedMcpServers: [{ serverCommand: ["xcrun", "mcpbridge"] }] },
+          },
+          lazyWrappedServerCommands: [["xcrun", "mcpbridge"]],
+          directory: catalogDir,
+          routes: stdioRoutes,
+          unit: undefined,
+          spawn: undefined,
+          pid: () => undefined,
+        });
+        assert.isDefined(allowedPrepared);
+        allowedPrepared?.close();
+
+        const blockedPrepared = yield* prepareClaudeStdio({
+          session: stdioSession,
+          options: {
+            ...baseStdioOptions,
+            settings: { deniedMcpServers: [{ serverCommand: ["xcrun", "mcpbridge"] }] },
+          },
+          lazyWrappedServerCommands: [],
+          directory: catalogDir,
+          routes: stdioRoutes,
+          unit: undefined,
+          spawn: undefined,
+          pid: () => undefined,
+        });
+        assert.isUndefined(blockedPrepared);
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect(
     "resumeThread fails for empty or missing transcripts in this Claude home and accepts saved ones",
     () =>

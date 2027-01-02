@@ -38,6 +38,7 @@ import {
   ClaudeAgentSdkQueryRunner,
   type ClaudeAgentSdkBindings,
   type ClaudeAgentSdkQueryOpenInput,
+  isClaudeInternalFsmonitorArgv,
   layerQueryRunner,
   makeClaudeDescendantPoll,
   makeClaudeJobProbe,
@@ -1537,6 +1538,195 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           assert.strictEqual(readAttempts.get(6002), 1);
           assert.strictEqual(readAttempts.get(6003), 1);
           assert.strictEqual(readAttempts.get(6004), 1);
+        }),
+    );
+
+    // regression: #5249 Claude Code spawns an internal stdin-EOF `git fsmonitor--daemon` wrapper
+    // in its own PGID; it must not pin idle sessions while genuine user detached jobs stay pinned.
+    it.effect(
+      "excludes Claude internal git fsmonitor--daemon wrapper PGIDs from idle job probes on macOS and Linux while preserving real user jobs and stop cleanup",
+      () =>
+        Effect.gen(function* () {
+          const wrapperScript =
+            'exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper';
+          const gitArgs = [
+            "/opt/homebrew/bin/git",
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "core.alternateRefsCommand=f() { git --git-dir=\"$1\" for-each-ref --format='%(objectname)'; }; f",
+            "-c",
+            "submodule.recurse=false",
+            "--literal-pathspecs",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=",
+            "-c",
+            "core.safecrlf=false",
+            "fsmonitor--daemon",
+            "run",
+          ];
+          const fsmonitorShCmd = `/bin/sh -c ${wrapperScript} sh ${gitArgs.join(" ")}`;
+          const fsmonitorGitCmd = `${gitArgs.join(" ")} CLAUDECODE=1 T3CODE_CLAUDE_CLI=cli-1`;
+
+          // Guard against false positives on normal git commands or shell scripts mentioning fsmonitor.
+          assert.isTrue(
+            isClaudeInternalFsmonitorArgv(fsmonitorShCmd.split(/\s+/), { stripPsEnvTail: true }),
+          );
+          assert.isTrue(
+            isClaudeInternalFsmonitorArgv(fsmonitorGitCmd.split(/\s+/), { stripPsEnvTail: true }),
+          );
+          assert.isFalse(
+            isClaudeInternalFsmonitorArgv(
+              ["/opt/homebrew/bin/git", "-C", "/repo", "commit", "-m", "fix fsmonitor--daemon run"],
+              { stripPsEnvTail: true },
+            ),
+          );
+          assert.isFalse(
+            isClaudeInternalFsmonitorArgv(
+              ["/opt/homebrew/bin/git", "push", "origin", "main", "NOTE=fsmonitor--daemon", "run"],
+              { stripPsEnvTail: true },
+            ),
+          );
+          assert.isFalse(
+            isClaudeInternalFsmonitorArgv(["/bin/sh", "-c", "sleep 600"], { stripPsEnvTail: true }),
+          );
+
+          // PGID 8100: Claude fsmonitor wrapper + git + stopper + child; 8200/8300: real user jobs;
+          // 8400: T3CODE_DETACHED_JOB=1 opted-out daemon.
+          const fsmonitorRows = [
+            { pid: 8100, ppid: 9000, pgid: 8100, startTimeSeconds: 10 },
+            { pid: 8101, ppid: 8100, pgid: 8100, startTimeSeconds: 10 },
+            { pid: 8102, ppid: 8100, pgid: 8100, startTimeSeconds: 10 },
+            { pid: 8103, ppid: 8101, pgid: 8100, startTimeSeconds: 11 },
+          ];
+          const userNodeRow = { pid: 8200, ppid: 9000, pgid: 8200, startTimeSeconds: 12 };
+          const userGitRow = { pid: 8300, ppid: 9000, pgid: 8300, startTimeSeconds: 12 };
+          const detachedOptOutRow = { pid: 8400, ppid: 9000, pgid: 8400, startTimeSeconds: 12 };
+          const allRows = [...fsmonitorRows, userNodeRow, userGitRow, detachedOptOutRow];
+
+          // macOS: single `ps -E` call caches markers, detached opt-out, AND internalHelper.
+          let macPsCalls = 0;
+          const macReader = makeClaudeProcessMarkerReader({
+            platform: "darwin",
+            readProcEnviron: () => Effect.succeed(""),
+            runMacPsEnv: () =>
+              Effect.sync(() => {
+                macPsCalls += 1;
+                return psRunOutput(
+                  [
+                    `  8100 ${fsmonitorShCmd}`,
+                    `  8101 ${fsmonitorGitCmd}`,
+                    `  8102 ${fsmonitorShCmd}`,
+                    "  8103 /usr/bin/helper T3CODE_CLAUDE_CLI=cli-1",
+                    "  8200 /usr/local/bin/node server.js T3CODE_CLAUDE_CLI=cli-1",
+                    "  8300 /opt/homebrew/bin/git -C /repo commit -m fix fsmonitor--daemon run T3CODE_CLAUDE_CLI=cli-1",
+                    "  8400 /usr/local/bin/node daemon.js T3CODE_CLAUDE_CLI=cli-1 T3CODE_DETACHED_JOB=1",
+                  ].join("\n"),
+                  0,
+                );
+              }),
+          });
+
+          // Idle probe (`excludeInternalHelpers: true`) ignores fsmonitor PGID + T3CODE_DETACHED_JOB=1,
+          // keeping only real user jobs (8200, 8300).
+          assert.deepStrictEqual(
+            (yield* macReader.filterNotDetached(allRows, { excludeInternalHelpers: true })).map(
+              (row) => row.pid,
+            ),
+            [8200, 8300],
+          );
+          assert.strictEqual(macPsCalls, 1);
+
+          // `stop` cleanup (`excludeInternalHelpers` omitted) still includes fsmonitor leftovers
+          // while sparing T3CODE_DETACHED_JOB=1 (8400), reusing the same cached `ps -E` read.
+          assert.deepStrictEqual(
+            (yield* macReader.filterNotDetached(allRows)).map((row) => row.pid),
+            [8100, 8101, 8102, 8103, 8200, 8300],
+          );
+          assert.strictEqual(macPsCalls, 1);
+
+          // makeClaudeJobProbe returns false when only fsmonitor + opted-out detached jobs exist,
+          // and true as soon as a real user detached job is present.
+          const fsmonitorOnlyProbe = makeClaudeJobProbe({
+            candidates: Effect.succeed({
+              tracked: [...fsmonitorRows, detachedOptOutRow],
+              startedSince: [],
+            }),
+            filterTracked: (rows) =>
+              macReader.filterNotDetached(rows, { excludeInternalHelpers: true }),
+            selectMarked: (rows, pids) =>
+              macReader.readMarked(
+                rows,
+                pids,
+                "T3CODE_CLAUDE_CLI=cli-1",
+                () => Effect.succeed(""),
+                { excludeInternalHelpers: true },
+              ),
+            isAnyRunning: () => Effect.succeed(true),
+          });
+          assert.isFalse(yield* fsmonitorOnlyProbe);
+
+          const withRealJobProbe = makeClaudeJobProbe({
+            candidates: Effect.succeed({
+              tracked: [...fsmonitorRows, userNodeRow],
+              startedSince: [],
+            }),
+            filterTracked: (rows) =>
+              macReader.filterNotDetached(rows, { excludeInternalHelpers: true }),
+            selectMarked: () => Effect.succeed([]),
+            isAnyRunning: () => Effect.succeed(true),
+          });
+          assert.isTrue(yield* withRealJobProbe);
+
+          // Linux: NUL-delimited `/proc/<pid>/cmdline` excludes fsmonitor PGID in both
+          // filterNotDetached and readMarked while preserving real user detached jobs.
+          const linuxEnvs = new Map<number, string>([
+            [8100, "T3CODE_CLAUDE_CLI=cli-1\0"],
+            [8101, "T3CODE_CLAUDE_CLI=cli-1\0"],
+            [8102, "T3CODE_CLAUDE_CLI=cli-1\0"],
+            [8103, "T3CODE_CLAUDE_CLI=cli-1\0"],
+            [8200, "T3CODE_CLAUDE_CLI=cli-1\0"],
+            [8300, "T3CODE_CLAUDE_CLI=cli-1\0"],
+            [8400, "T3CODE_CLAUDE_CLI=cli-1\0T3CODE_DETACHED_JOB=1\0"],
+          ]);
+          const linuxCmdlines = new Map<number, string>([
+            [8100, ["/bin/sh", "-c", wrapperScript, "sh", ...gitArgs].join("\0") + "\0"],
+            [8101, gitArgs.join("\0") + "\0"],
+            [8102, ["/bin/sh", "-c", wrapperScript, "sh", ...gitArgs].join("\0") + "\0"],
+            [8103, "/usr/bin/helper\0"],
+            [8200, "/usr/bin/node\0server.js\0"],
+            [
+              8300,
+              ["/usr/bin/git", "-C", "/repo", "commit", "-m", "fix fsmonitor--daemon run"].join(
+                "\0",
+              ) + "\0",
+            ],
+            [8400, "/usr/bin/node\0daemon.js\0"],
+          ]);
+          const linuxReader = makeClaudeProcessMarkerReader({
+            platform: "linux",
+            readProcEnviron: (pid) => Effect.succeed(linuxEnvs.get(pid) ?? ""),
+            readProcCmdline: (pid) => Effect.succeed(linuxCmdlines.get(pid) ?? ""),
+            runMacPsEnv: () => Effect.succeed(psRunOutput("", 0)),
+          });
+          assert.deepStrictEqual(
+            (yield* linuxReader.filterNotDetached(allRows, { excludeInternalHelpers: true })).map(
+              (row) => row.pid,
+            ),
+            [8200, 8300],
+          );
+          assert.deepStrictEqual(
+            (yield* linuxReader.readMarked(
+              allRows,
+              allRows.map((row) => row.pid),
+              "T3CODE_CLAUDE_CLI=cli-1",
+              () => Effect.succeed(""),
+              { excludeInternalHelpers: true },
+            )).map((row) => row.pid),
+            [8200, 8300],
+          );
         }),
     );
   });
