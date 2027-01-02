@@ -19,7 +19,10 @@ type Grouped = {
 };
 
 /** Captains stand at top level, never nested inside a thread group. */
-export function effectiveThreadGroup(thread: Grouped): ThreadGroup | null {
+export function effectiveThreadGroup<G = ThreadGroup>(thread: {
+  readonly group?: G | null | undefined;
+  readonly captain?: unknown;
+}): G | null {
   return thread.captain != null ? null : (thread.group ?? null);
 }
 

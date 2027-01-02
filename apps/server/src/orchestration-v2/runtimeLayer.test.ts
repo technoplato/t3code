@@ -3889,8 +3889,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       const joiner = (yield* orchestrator.getThreadProjection(joinerId)).thread;
       assert.equal(DateTime.formatIso(joiner.snoozedUntil!), "2099-07-25T09:00:00.000Z");
 
-      // Promoting a grouped thread to captain clears its group, dissolves a 1-member orphan group,
-      // keeps multi-member groups intact, blocks re-grouping a captain, and skips fork grouping.
+      // Promoting a grouped thread to captain clears only the captain's own group (leaving
+      // groupmates untouched so cross-machine and archived group members stay intact), blocks
+      // re-grouping a captain, skips fork grouping, and clears stale groups on legacy captains.
       yield* settings.updateSettings({ captainModeEnabled: true });
       const soloLaunchGroup = { id: "captain-solo-launch", name: "captain voice router" };
       const launcherId = ThreadId.make("lifecycle-captain-launcher");
@@ -3912,7 +3913,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.isNull(
         (yield* orchestrator.getThreadProjection(promotedCaptainId)).thread.group ?? null,
       );
-      assert.isNull((yield* orchestrator.getThreadProjection(launcherId)).thread.group ?? null);
+      assert.deepEqual(
+        (yield* orchestrator.getThreadProjection(launcherId)).thread.group,
+        soloLaunchGroup,
+      );
 
       const multiGroup = { id: "captain-multi-launch", name: "multi launch" };
       const mateAId = ThreadId.make("lifecycle-captain-mate-a");
@@ -4003,7 +4007,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       );
       assert.isNull((yield* orchestrator.getThreadProjection(captainForkId)).thread.group ?? null);
 
-      // Idempotent re-run of thread.captain.set keeps captain & group state unchanged.
+      // Idempotent re-run of thread.captain.set on a clean captain keeps state unchanged.
       yield* orchestrator.dispatch({
         type: "thread.captain.set",
         commandId: CommandId.make("lifecycle-captain-promote-chief-idempotent"),
@@ -4016,144 +4020,97 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
       assert.isNull(idempotentChief.group ?? null);
       assert.deepEqual((yield* orchestrator.getThreadProjection(mateAId)).thread.group, multiGroup);
 
-      // Legacy grouped captain can still be ungrouped via thread.group.set({ group: null }).
-      const legacyCaptainId = ThreadId.make("lifecycle-legacy-grouped-captain");
-      const legacyGroup = { id: "legacy-captain-group", name: "Legacy launcher" };
+      // Helper to seed a legacy captain that still carries a stored group.
       const promotedBase = (yield* orchestrator.getThreadProjection(promotedCaptainId)).thread;
-      yield* (yield* EventSink.EventSinkV2).write({
-        events: [
-          {
-            id: EventId.make("lifecycle-legacy-grouped-captain-created"),
-            type: "thread.created",
-            threadId: legacyCaptainId,
-            occurredAt: yield* DateTime.now,
-            payload: {
-              ...promotedBase,
-              id: legacyCaptainId,
-              lineage: {
-                parentThreadId: null,
-                rootThreadId: legacyCaptainId,
-                relationshipToParent: null,
+      const seedLegacyGroupedCaptain = (id: ThreadId, group: typeof multiGroup) =>
+        Effect.gen(function* () {
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                id: EventId.make(`${id}-created`),
+                type: "thread.created",
+                threadId: id,
+                occurredAt: yield* DateTime.now,
+                payload: {
+                  ...promotedBase,
+                  id,
+                  lineage: {
+                    parentThreadId: null,
+                    rootThreadId: id,
+                    relationshipToParent: null,
+                  },
+                  group,
+                },
               },
-              group: legacyGroup,
-            },
-          },
-        ],
-      });
+            ],
+          });
+        });
+
+      // Legacy grouped captain can be ungrouped via thread.group.set({ group: null }).
+      const legacyUngroupId = ThreadId.make("lifecycle-legacy-grouped-captain");
+      const legacyGroup = { id: "legacy-captain-group", name: "Legacy launcher" };
+      yield* seedLegacyGroupedCaptain(legacyUngroupId, legacyGroup);
       assert.deepEqual(
-        (yield* orchestrator.getThreadProjection(legacyCaptainId)).thread.group,
+        (yield* orchestrator.getThreadProjection(legacyUngroupId)).thread.group,
         legacyGroup,
       );
       yield* orchestrator.dispatch({
         type: "thread.group.set",
         commandId: CommandId.make("lifecycle-legacy-grouped-captain-ungroup"),
-        threadId: legacyCaptainId,
+        threadId: legacyUngroupId,
         group: null,
       });
       assert.isNull(
-        (yield* orchestrator.getThreadProjection(legacyCaptainId)).thread.group ?? null,
+        (yield* orchestrator.getThreadProjection(legacyUngroupId)).thread.group ?? null,
       );
 
-      // Orphan dissolution covers a settled solo groupmate, leaves an archived one untouched,
-      // and ignores hidden delegatedFrom threads in the same group.
-      const settledSoloGroup = { id: "captain-settled-solo", name: "Settled launcher" };
-      const settledLauncherId = ThreadId.make("lifecycle-captain-settled-launcher");
-      const settledCandidateId = ThreadId.make("lifecycle-captain-settled-candidate");
-      for (const id of [settledLauncherId, settledCandidateId]) {
-        yield* orchestrator.dispatch({
-          ...create,
-          commandId: CommandId.make(`${id}-c`),
-          threadId: id,
-          group: settledSoloGroup,
-        });
-      }
-      yield* orchestrator.dispatch({
-        type: "thread.settle",
-        commandId: CommandId.make("lifecycle-captain-settled-launcher-settle"),
-        threadId: settledLauncherId,
-      });
+      // Re-promoting a legacy grouped captain clears its stale group without duplicating notices.
+      const legacyRepromoteId = ThreadId.make("lifecycle-legacy-repromote-captain");
+      yield* seedLegacyGroupedCaptain(legacyRepromoteId, legacyGroup);
       yield* orchestrator.dispatch({
         type: "thread.captain.set",
-        commandId: CommandId.make("lifecycle-captain-settled-promote"),
-        threadId: settledCandidateId,
+        commandId: CommandId.make("lifecycle-legacy-repromote-captain-set"),
+        threadId: legacyRepromoteId,
         captain: true,
       });
-      assert.isNull(
-        (yield* orchestrator.getThreadProjection(settledCandidateId)).thread.group ?? null,
-      );
-      assert.isNull(
-        (yield* orchestrator.getThreadProjection(settledLauncherId)).thread.group ?? null,
-      );
+      const repromotedLegacy = yield* orchestrator.getThreadProjection(legacyRepromoteId);
+      assert.isNotNull(repromotedLegacy.thread.captain);
+      assert.isUndefined(repromotedLegacy.thread.captain?.kindChangedAt);
+      assert.isNull(repromotedLegacy.thread.group ?? null);
+      assert.equal(repromotedLegacy.turnItems.length, 0);
 
-      const archivedSoloGroup = { id: "captain-archived-solo", name: "Archived launcher" };
-      const archivedLauncherId = ThreadId.make("lifecycle-captain-archived-launcher");
-      const archivedCandidateId = ThreadId.make("lifecycle-captain-archived-candidate");
-      for (const id of [archivedLauncherId, archivedCandidateId]) {
-        yield* orchestrator.dispatch({
-          ...create,
-          commandId: CommandId.make(`${id}-c`),
-          threadId: id,
-          group: archivedSoloGroup,
-        });
-      }
-      yield* orchestrator.dispatch({
-        type: "thread.archive",
-        commandId: CommandId.make("lifecycle-captain-archived-launcher-archive"),
-        threadId: archivedLauncherId,
-      });
+      // Demoting a legacy grouped captain also clears its stale group instead of re-nesting it.
+      const legacyDemoteId = ThreadId.make("lifecycle-legacy-demote-captain");
+      yield* seedLegacyGroupedCaptain(legacyDemoteId, legacyGroup);
       yield* orchestrator.dispatch({
         type: "thread.captain.set",
-        commandId: CommandId.make("lifecycle-captain-archived-promote"),
-        threadId: archivedCandidateId,
-        captain: true,
+        commandId: CommandId.make("lifecycle-legacy-demote-captain-set"),
+        threadId: legacyDemoteId,
+        captain: false,
       });
-      assert.isNull(
-        (yield* orchestrator.getThreadProjection(archivedCandidateId)).thread.group ?? null,
-      );
-      assert.deepEqual(
-        (yield* orchestrator.getThreadProjection(archivedLauncherId)).thread.group,
-        archivedSoloGroup,
-      );
+      const demotedLegacy = (yield* orchestrator.getThreadProjection(legacyDemoteId)).thread;
+      assert.isNull(demotedLegacy.captain ?? null);
+      assert.isNull(demotedLegacy.group ?? null);
 
-      const delegatedSoloGroup = { id: "captain-delegated-solo", name: "Delegated launcher" };
-      const delegatedLauncherId = ThreadId.make("lifecycle-captain-delegated-launcher");
-      const delegatedCandidateId = ThreadId.make("lifecycle-captain-delegated-candidate");
-      const hiddenDelegatedId = ThreadId.make("lifecycle-captain-hidden-delegated");
-      for (const id of [delegatedLauncherId, delegatedCandidateId]) {
-        yield* orchestrator.dispatch({
-          ...create,
-          commandId: CommandId.make(`${id}-c`),
-          threadId: id,
-          group: delegatedSoloGroup,
-        });
-      }
+      // An awake legacy grouped captain in a snoozed group does not block snooze-on-join.
+      const legacySnoozeCaptainId = ThreadId.make("lifecycle-legacy-snooze-captain");
+      yield* seedLegacyGroupedCaptain(legacySnoozeCaptainId, sleepers);
+      const sleeperJoiner2Id = ThreadId.make("lifecycle-joiner-with-legacy-captain");
       yield* orchestrator.dispatch({
         ...create,
-        commandId: CommandId.make("lifecycle-captain-hidden-delegated-c"),
-        threadId: hiddenDelegatedId,
-        group: delegatedSoloGroup,
-        linkOrigin: { sessionId: "peer-1", label: "Peer", access: "full-access" },
-        delegatedFrom: {
-          environmentId: EnvironmentId.make("env-remote"),
-          threadId: delegatedLauncherId,
-          title: "Remote parent",
-        },
+        commandId: CommandId.make("lifecycle-joiner-with-legacy-captain-c"),
+        threadId: sleeperJoiner2Id,
       });
       yield* orchestrator.dispatch({
-        type: "thread.captain.set",
-        commandId: CommandId.make("lifecycle-captain-delegated-promote"),
-        threadId: delegatedCandidateId,
-        captain: true,
+        type: "thread.group.set",
+        commandId: CommandId.make("lifecycle-joiner-with-legacy-captain-g"),
+        threadId: sleeperJoiner2Id,
+        group: sleepers,
       });
-      assert.isNull(
-        (yield* orchestrator.getThreadProjection(delegatedCandidateId)).thread.group ?? null,
-      );
-      assert.isNull(
-        (yield* orchestrator.getThreadProjection(delegatedLauncherId)).thread.group ?? null,
-      );
+      const sleeperJoiner2 = (yield* orchestrator.getThreadProjection(sleeperJoiner2Id)).thread;
+      assert.equal(DateTime.formatIso(sleeperJoiner2.snoozedUntil!), "2099-07-25T09:00:00.000Z");
 
-      // Promoting a grouped subagent (with subagentId < parentId) is refused cleanly without
-      // acquiring dual parent-child locks or altering the parent's group.
+      // Promoting a grouped subagent is refused cleanly without altering the parent's group.
       const subagentParentGroup = { id: "captain-subagent-parent", name: "Parent group" };
       const zParentId = ThreadId.make("z-lifecycle-grouped-parent");
       const aSubagentId = ThreadId.make("a-lifecycle-grouped-subagent");

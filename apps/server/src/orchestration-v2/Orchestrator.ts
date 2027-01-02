@@ -62,7 +62,6 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
-  isListedThreadLineage,
   sameThreadGroup,
   ORCHESTRATION_V2_HANDOFF_BLOCKING_RUN_STATUSES,
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
@@ -2674,24 +2673,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     projectionStore
       .findThread(threadId)
       .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
-
-  /**
-   * If removing `threadId` from `groupId` leaves a single live thread eligible to share that group,
-   * returns that thread's id so the 1-member orphan group can be dissolved atomically.
-   */
-  const findSoloGroupmateId = Effect.fnUntraced(function* (threadId: ThreadId, groupId: string) {
-    const snapshot = yield* projectionStore.getShellSnapshot({
-      location: "active",
-      groupId,
-    });
-    let soloId: ThreadId | null = null;
-    for (const member of snapshot.threads) {
-      if (member.id === threadId || !canShareGroup(member)) continue;
-      if (soloId !== null) return null;
-      soloId = member.id;
-    }
-    return soloId;
-  });
 
   /** Side chats live inside their parent, so deleting or archiving the parent takes them too. */
   const liveSideChatIds = Effect.fn("Orchestrator.liveSideChatIds")(
@@ -6218,6 +6199,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     if (command.type === "thread.unarchive" && thread.captain?.kind === "chief") {
       yield* ensureNoOtherActiveChief(command, thread.id);
     }
+    let captainRoleChanged = false;
     if (command.type === "thread.captain.set") {
       const refuse = (cause: string) =>
         new OrchestratorDispatchError({
@@ -6244,7 +6226,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (targetKind === "chief") {
         yield* ensureNoOtherActiveChief(command, thread.id);
       }
-      if (currentKind === targetKind) return;
+      captainRoleChanged = currentKind !== targetKind;
+      if (!captainRoleChanged && !(command.captain && thread.group != null)) return;
     }
     if (command.type === "thread.group.set") {
       // Older clients drop the icon, so the membership check reads only id and name.
@@ -6633,8 +6616,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const toolOverridesChanged =
       command.type === "thread.tool-overrides.set" &&
       !threadToolOverridesEqual(command.toolOverrides, thread.toolOverrides);
-    // A captain's session has its own tools, so a change replaces the session like a tool switch.
-    const toolsChanged = toolOverridesChanged || command.type === "thread.captain.set";
+    // A captain's session has its own tools, so a role change replaces the session like a tool switch.
+    const toolsChanged = toolOverridesChanged || captainRoleChanged;
     const needsProviderState =
       toolsChanged ||
       command.type === "thread.runtime-mode.set" ||
@@ -6868,13 +6851,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       thread.settledAt === null &&
       (thread.snoozedUntil == null || DateTime.isLessThanOrEqualTo(thread.snoozedUntil, now))
     ) {
-      // Only listed members count: older subagents still carry their parent's group, and
-      // nothing snoozes them, a side chat or a workflow step.
+      // Only groupable members count: older subagents or legacy captains can still carry a group,
+      // and nothing snoozes them, a side chat or a workflow step.
       const members = (yield* projectionStore
         .getShellSnapshot({ location: "active", unsettledOnly: true, groupId: command.group.id })
-        .pipe(mapDispatchError(command))).threads.filter((member) =>
-        isListedThreadLineage(member.lineage),
-      );
+        .pipe(mapDispatchError(command))).threads.filter(canShareGroup);
       const nowMs = DateTime.toEpochMillis(now);
       // As the client shows it: a wait marked for the user after the snooze wakes the member.
       const asleep = (member: (typeof members)[number]) =>
@@ -7067,12 +7048,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
         case "thread.captain.set": {
+          if (!captainRoleChanged) {
+            return { ...thread, group: null };
+          }
           const nowIso = DateTime.formatIso(now);
           if (!command.captain) {
             return {
               ...thread,
               captain: null,
               captainEndedAt: nowIso,
+              group: null,
               updatedAt: now,
             };
           }
@@ -7652,6 +7637,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.group.set":
           return "thread.tags-updated" as const;
         case "thread.captain.set":
+          return captainRoleChanged
+            ? ("thread.tool-overrides-updated" as const)
+            : ("thread.tags-updated" as const);
         case "thread.tool-overrides.set":
           return "thread.tool-overrides-updated" as const;
         case "thread.mark-unread":
@@ -7696,7 +7684,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // Archiving ends the guest share, so its waiting files go too.
     yield* releaseGuestAttachments(command, thread.guestShare, updatedThread.guestShare, effects);
 
-    if (command.type === "thread.captain.set") {
+    if (command.type === "thread.captain.set" && captainRoleChanged) {
       yield* emit(
         events,
         command,
@@ -21561,9 +21549,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       }
       case "thread.captain.set": {
-        const previousGroupId = command.captain
-          ? ((yield* findThread(command.threadId))?.group?.id ?? null)
-          : null;
         if (!command.captain) {
           const givenBack = yield* giveBackTakenOverThreads(command, cascadeIds, events);
           runFieldUpdates = yield* dropCaptainTasks(
@@ -21574,40 +21559,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
         }
         yield* dispatchThreadMutation(command, events, effects);
-        if (command.captain && previousGroupId !== null && cascadeIds.length === 1) {
-          const promotedEvent = (yield* Ref.get(events)).find(
-            (event) =>
-              event.type === "thread.tool-overrides-updated" && event.threadId === command.threadId,
-          );
-          const soloId = cascadeIds[0]!;
-          if (promotedEvent !== undefined) {
-            const currentSoloId = yield* findSoloGroupmateId(
-              command.threadId,
-              previousGroupId,
-            ).pipe(mapDispatchError(command));
-            if (currentSoloId === soloId) {
-              const solo = yield* findThread(soloId);
-              if (
-                solo !== null &&
-                solo.deletedAt === null &&
-                solo.archivedAt === null &&
-                canShareGroup(solo) &&
-                solo.group?.id === previousGroupId
-              ) {
-                yield* emit(
-                  events,
-                  command,
-                )({
-                  type: "thread.tags-updated",
-                  threadId: solo.id,
-                  providerInstanceId: solo.providerInstanceId,
-                  occurredAt: promotedEvent.occurredAt,
-                  payload: { ...solo, group: null },
-                });
-              }
-            }
-          }
-        }
         if (!command.captain) {
           // The next captain it becomes must not hear of threads that left with this role.
           const untold = yield* readUntoldMoves(projectionStore, command.threadId).pipe(
@@ -22695,48 +22646,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (command.type === "thread.captain.set" && !command.captain)
     ) {
       return yield* threadDispatch.withDeletionLock(dispatchWithFamily);
-    }
-    if (command.type === "thread.captain.set" && command.captain) {
-      const promote = Effect.gen(function* () {
-        const thread = yield* findThread(command.threadId);
-        // Any ineligible thread is refused under its single lock so a subagent or side chat
-        // never acquires a dual lock against its parent and inverts parent-first lock order.
-        if (
-          thread === null ||
-          !canBeCaptain(thread) ||
-          thread.archivedAt !== null ||
-          thread.deletedAt !== null
-        ) {
-          return yield* dispatch;
-        }
-        return yield* threadDispatch.withDeletionLock(
-          Effect.gen(function* () {
-            const current = yield* findThread(command.threadId);
-            if (
-              current === null ||
-              !canBeCaptain(current) ||
-              current.archivedAt !== null ||
-              current.deletedAt !== null ||
-              current.group == null
-            ) {
-              return yield* dispatch;
-            }
-            const soloId = yield* findSoloGroupmateId(command.threadId, current.group.id).pipe(
-              Effect.mapError(
-                (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
-              ),
-            );
-            if (soloId === null) return yield* dispatch;
-            const [firstId, secondId] =
-              command.threadId < soloId ? [command.threadId, soloId] : [soloId, command.threadId];
-            return yield* threadDispatch.withLock(
-              firstId,
-              threadDispatch.withLock(secondId, dispatchWithReceiptEffect(command, [soloId])),
-            );
-          }),
-        );
-      });
-      return yield* claimsChiefSlot ? chiefCaptainLock.withLock("chief", promote) : promote;
     }
     if (command.type === "thread.captain.assign") {
       const { captainThreadId, threadId } = command;
