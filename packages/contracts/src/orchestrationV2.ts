@@ -5225,6 +5225,8 @@ export const OrchestrationV2SubscribeThreadInput = Schema.Struct({
   acceptPrunedOffWindowMessages: Schema.optionalKey(Schema.Boolean),
   /** The client draws history gaps, so a bounded snapshot may carry `historyGapCursor`. */
   acceptHistoryGap: Schema.optionalKey(Schema.Boolean),
+  /** The client shows a captain's conversation, so a bounded snapshot may carry `captainConversation`. */
+  acceptCaptainView: Schema.optionalKey(Schema.Boolean),
 });
 export type OrchestrationV2SubscribeThreadInput = typeof OrchestrationV2SubscribeThreadInput.Type;
 
@@ -5242,6 +5244,11 @@ export const OrchestrationV2ThreadDetailSnapshot = Schema.Struct({
    * between them, newest first; `historyCursor` loads the rows before the prompt.
    */
   historyGapCursor: Schema.optionalKey(TrimmedNonEmptyString),
+  /**
+   * Set only for clients that accept it, on a captain: the window and the pages behind
+   * `historyCursor` leave out work the captain's conversation hides, except the newest rows.
+   */
+  captainConversation: Schema.optionalKey(Schema.Literal(true)),
 });
 export type OrchestrationV2ThreadDetailSnapshot = typeof OrchestrationV2ThreadDetailSnapshot.Type;
 
@@ -5255,6 +5262,7 @@ export const OrchestrationV2ThreadBoundedSnapshot = withRecordIdTable(
     hasMoreHistory: Schema.Boolean,
     latestLocalTurnOrdinal: Schema.NullOr(NonNegativeInt),
     historyGapCursor: Schema.optionalKey(TrimmedNonEmptyString),
+    captainConversation: Schema.optionalKey(Schema.Literal(true)),
     /**
      * Set only for clients that opted in: `projection.turnItems` omits the items
      * of local visible rows, which lead the full list. Clients must restore them
@@ -5392,6 +5400,7 @@ export const OrchestrationV2ThreadStreamItem = withRecordIdTable(
       hasMoreHistory: Schema.optionalKey(Schema.Boolean),
       latestLocalTurnOrdinal: Schema.optionalKey(Schema.NullOr(NonNegativeInt)),
       historyGapCursor: Schema.optionalKey(TrimmedNonEmptyString),
+      captainConversation: Schema.optionalKey(Schema.Literal(true)),
       turnItemsOmitLocalVisible: Schema.optionalKey(Schema.Literal(true)),
       /** For linked thread views that opt in to reusing an unchanged snapshot. */
       snapshotHash: Schema.optionalKey(Schema.String),

@@ -1602,6 +1602,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
       readonly acceptCompactItemBodies?: boolean;
       readonly acceptPrunedOffWindowMessages?: boolean;
       readonly acceptHistoryGap?: boolean;
+      readonly acceptCaptainView?: boolean;
     },
     preloadAdapter?: ProviderRegistry.ProviderRegistry["Service"]["preloadAdapter"],
   ) {
@@ -1706,6 +1707,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
                   : false,
               pruneOffWindowMessages,
               detachPrompt: input.acceptHistoryGap === true,
+              captainConversation: input.acceptCaptainView === true,
               userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
             })
           : threadManagement.getThreadSnapshot(input.threadId)
@@ -2542,6 +2544,7 @@ export const layerServerConfigWsRpc = (options: {
           shellOlderSettled: true,
           threadResumeCompletionMarker: true,
           threadSnapshotPagination: true,
+          captainConversationHistory: true,
           threadFind: true,
           threadFindProgressive: true,
           threadFindServerSkills: true,

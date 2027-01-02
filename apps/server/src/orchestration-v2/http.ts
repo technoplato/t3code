@@ -182,6 +182,7 @@ export const layer = HttpApiBuilder.group(
         deferWork: boolean | DeferredWorkMode = false,
         pruneOffWindowMessages = false,
         detachPrompt = false,
+        captainConversation = false,
       ) {
         return yield* threadManagement
           .getThreadSnapshotWindow(threadId, {
@@ -189,6 +190,7 @@ export const layer = HttpApiBuilder.group(
             deferWork,
             pruneOffWindowMessages,
             detachPrompt,
+            captainConversation,
             userTurnLimit:
               anchorItemId === undefined
                 ? THREAD_HISTORY_PAGE_POLICY.maxUserTurns
@@ -295,12 +297,14 @@ export const layer = HttpApiBuilder.group(
             deferWork ? (args.query.deferTurns === "1" ? "turn" : true) : false,
             pruneOffWindowMessages,
             args.query.historyGap === "1",
+            args.query.captainConversation === "1",
           ).pipe(traceLocalHandlerWork);
           const bounded = buildBoundedThreadProjection({
             projection: snapshot.projection,
             snapshotSequence: snapshot.snapshotSequence,
             pruneOffWindowMessages,
             detachedPrompt: snapshot.detachedPrompt,
+            captainWindow: snapshot.captainWindow,
           });
           const payload = {
             snapshotSequence: snapshot.snapshotSequence,
@@ -331,6 +335,7 @@ export const layer = HttpApiBuilder.group(
             "t3.perf.encode_ms": encodeMs,
             "t3.perf.defer_turns": deferWork && args.query.deferTurns === "1",
             "t3.perf.history_gap": args.query.historyGap === "1",
+            "t3.perf.captain_conversation": bounded.captainConversation === true,
             "t3.perf.has_more_history": bounded.hasMoreHistory,
           });
           if (etagHit) {

@@ -10,6 +10,7 @@ export type ThreadSnapshotHistoryMeta = {
   readonly hasMoreHistory: boolean;
   readonly latestLocalTurnOrdinal?: number | null;
   readonly historyGapCursor?: string;
+  readonly captainConversation?: true;
 };
 
 export type ThreadSnapshotLoadResult =
@@ -25,6 +26,8 @@ export type ThreadSnapshotLoadOptions = {
   readonly deferTurns?: boolean;
   /** Ask for `historyGapCursor`; see `TimelineHistoryGaps`. */
   readonly historyGap?: boolean;
+  /** False for a captain whose hidden work the user asked to see. */
+  readonly captainConversation?: boolean;
 };
 
 export class ThreadSnapshotLoader extends Context.Service<

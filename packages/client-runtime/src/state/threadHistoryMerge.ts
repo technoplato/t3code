@@ -40,6 +40,8 @@ export type ThreadHistoryMeta = {
   readonly latestLocalTurnOrdinal: number | null;
   /** In timeline order. Only a thread of its own rows has any: their ordinals place a page. */
   readonly gaps?: ReadonlyArray<ThreadHistoryGap>;
+  /** Only a captain's conversation is loaded; rows it hides can be missing anywhere. */
+  readonly captainConversation?: true;
 };
 
 export function oldestHistorySeam(
@@ -674,6 +676,7 @@ export function applyHistoryPageMeta(
     expanded: true,
     latestLocalTurnOrdinal: current.latestLocalTurnOrdinal,
     ...(current.gaps === undefined ? {} : { gaps: current.gaps }),
+    ...(current.captainConversation === true ? { captainConversation: true as const } : {}),
   };
 }
 
@@ -776,6 +779,7 @@ export function applyHistoryRangeMeta(
     expanded: true,
     latestLocalTurnOrdinal: current.latestLocalTurnOrdinal,
     ...(gaps.length === 0 ? {} : { gaps }),
+    ...(current.captainConversation === true ? { captainConversation: true as const } : {}),
   };
 }
 

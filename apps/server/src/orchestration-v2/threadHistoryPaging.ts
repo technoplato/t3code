@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
+import { isFromBeforeCaptain, isShownByCaptain } from "@t3tools/shared/captainConversation";
 import {
   findTerminalTurnFoldAssistantIndex,
   selectRetainedTurnFoldAssistantIds,
@@ -64,7 +65,7 @@ export function isConversationHistoryItem(item: Pick<OrchestrationV2TurnItem, "t
  * them until the entry arrives. Its pages are bounded by size alone, since each extra
  * page is a round trip that reads the thread again.
  */
-const THREAD_HISTORY_JUMP_PAGE_POLICY = {
+export const THREAD_HISTORY_JUMP_PAGE_POLICY = {
   maxRawTurns: Number.POSITIVE_INFINITY,
   maxItems: 4_000,
   maxEncodedBytes: 8 * 1_048_576,
@@ -108,6 +109,8 @@ const ThreadHistoryCursorPayloadSchema = Schema.Struct({
   inclusive: Schema.optionalKey(Schema.Boolean),
   dt: Schema.optionalKey(Schema.Boolean),
   ds: Schema.optionalKey(Schema.Boolean),
+  /** The page is of a captain's conversation; see `CaptainWindow`. */
+  cc: Schema.optionalKey(Schema.Boolean),
 });
 
 export type ThreadHistoryCursorPayload = typeof ThreadHistoryCursorPayloadSchema.Type;
@@ -183,6 +186,18 @@ export type BoundedProjectionResult = {
   readonly latestLocalTurnOrdinal: number | null;
   /** Loads the rows between a detached prompt and the window after it. */
   readonly historyGapCursor?: string;
+  readonly captainConversation?: true;
+};
+
+/** How a captain's history is bounded, so that a page is never all work its conversation hides. */
+export type CaptainWindow = {
+  readonly promotedAtMs: number;
+  /** One with little work since its promotion keeps the raw window, which folds the work before it. */
+  readonly rows: "raw" | "conversation";
+  /** What lies before `conversation` rows: more of them, or only rows the thread inherited. */
+  readonly earlier?: "conversation" | "inherited" | undefined;
+  /** Set when the window leads with inherited rows: the cursor before them, if more are left. */
+  readonly inheritedCursor?: string | null | undefined;
 };
 
 /** The newest user turn's prompt, read apart from a window that starts after it. */
@@ -257,6 +272,7 @@ export function encodeThreadHistoryCursor(input: {
   readonly inclusive?: boolean;
   readonly deferredTurn?: boolean;
   readonly deferredSubagents?: boolean | undefined;
+  readonly captainConversation?: boolean;
 }): string {
   return encodeCursorPayload({
     v: 1,
@@ -270,6 +286,7 @@ export function encodeThreadHistoryCursor(input: {
     ...(input.deferredTurn && input.deferredSubagents !== undefined
       ? { ds: input.deferredSubagents }
       : {}),
+    ...(input.captainConversation ? { cc: true } : {}),
   });
 }
 
@@ -1046,6 +1063,75 @@ export function selectRecentTimelineWindow(input: {
   });
 }
 
+/**
+ * Rows from before the promotion are all shown, so an ordinary cursor pages and folds them. With only
+ * inherited rows left it would step back through hidden local ones, so those stay with the captain's.
+ */
+function captainHistoryCursor(
+  oldest: OrchestrationV2ProjectedTurnItem,
+  snapshotSequence: number,
+  { earlier, promotedAtMs }: CaptainWindow,
+): string {
+  return encodeThreadHistoryCursor({
+    snapshotSequence,
+    sourceThreadId: oldest.sourceThreadId,
+    sourceItemId: oldest.sourceItemId,
+    position: oldest.position,
+    ordinal: oldest.visibility === "local" ? oldest.item.ordinal : undefined,
+    captainConversation:
+      oldest.visibility === "local" &&
+      (earlier === "inherited" || !isFromBeforeCaptain(oldest.item, promotedAtMs)),
+  });
+}
+
+/**
+ * The newest `items` that fit the byte budget; the reader already bounded their number. Rows the
+ * conversation shows come first, and the hidden ones around them share what is left.
+ */
+export function selectCaptainConversationPage(input: {
+  readonly items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  readonly snapshotSequence: number;
+  readonly maxEncodedBytes: number;
+  readonly rowEncodedBytes?: ((row: OrchestrationV2ProjectedTurnItem) => number) | undefined;
+  readonly captainWindow: CaptainWindow;
+}): Pick<SelectTimelinePageResult, "items" | "nextCursor" | "hasMoreHistory"> {
+  const { captainWindow, snapshotSequence } = input;
+  const rowBytes = input.rowEncodedBytes ?? projectedRowEncodedBytes;
+  const isShown = (row: OrchestrationV2ProjectedTurnItem) =>
+    isShownByCaptain(row.item, captainWindow.promotedAtMs);
+  const kept = new Set<OrchestrationV2ProjectedTurnItem>();
+  let bytesLeft = input.maxEncodedBytes;
+  let start = 0;
+  let oldestShown: OrchestrationV2ProjectedTurnItem | undefined;
+  for (const row of input.items.toReversed()) {
+    if (!isShown(row)) continue;
+    const bytes = rowBytes(row);
+    if (oldestShown !== undefined && bytes > bytesLeft) {
+      start = input.items.indexOf(oldestShown);
+      break;
+    }
+    bytesLeft -= bytes;
+    kept.add(row);
+    oldestShown = row;
+  }
+  for (const row of input.items.slice(start).toReversed()) {
+    if (kept.has(row)) continue;
+    const bytes = rowBytes(row);
+    if (kept.size > 0 && bytes > bytesLeft) continue;
+    bytesLeft -= bytes;
+    kept.add(row);
+  }
+  const items = input.items.filter((row) => kept.has(row));
+  const oldest = oldestShown ?? items[0];
+  const nextCursor =
+    start === 0 && captainWindow.inheritedCursor !== undefined
+      ? captainWindow.inheritedCursor
+      : oldest !== undefined && (start > 0 || captainWindow.earlier !== undefined)
+        ? captainHistoryCursor(oldest, snapshotSequence, captainWindow)
+        : null;
+  return { items: renumberPositions(items), nextCursor, hasMoreHistory: nextCursor !== null };
+}
+
 export function findCursorEndIndex(
   items: ReadonlyArray<HistoryRow>,
   cursor: ThreadHistoryCursorPayload,
@@ -1430,6 +1516,7 @@ export function buildBoundedThreadProjection(input: {
   readonly pruneOffWindowMessages?: boolean | undefined;
   /** Leads the window when the window has no user turn of its own. */
   readonly detachedPrompt?: DetachedPrompt | undefined;
+  readonly captainWindow?: CaptainWindow | undefined;
 }): BoundedProjectionResult {
   const policy = input.policy ?? THREAD_HISTORY_PAGE_POLICY;
   const threadId = input.projection.thread.id;
@@ -1509,13 +1596,39 @@ export function buildBoundedThreadProjection(input: {
     withPrompt.items.reduce((total, row) => total + rowEncodedBytes(row), 0) + promptBytes <=
       windowBudget;
   const recent = promptFits || promptRow === undefined ? withPrompt : selectRecent(windowBudget);
-  const window = withDetachedPrompt(
+  const { captainWindow } = input;
+  const ordinaryWindow = withDetachedPrompt(
     recent,
     promptFits ? input.detachedPrompt : undefined,
     promptRow,
     threadId,
     input.snapshotSequence,
   );
+  const ordinaryOldest = ordinaryWindow.items[0];
+  const window =
+    captainWindow === undefined
+      ? ordinaryWindow
+      : captainWindow.rows === "conversation"
+        ? {
+            ...selectCaptainConversationPage({
+              items: controlProjection.visibleTurnItems,
+              snapshotSequence: input.snapshotSequence,
+              maxEncodedBytes: windowBudget,
+              rowEncodedBytes,
+              captainWindow,
+            }),
+            gapCursor: undefined,
+          }
+        : ordinaryWindow.nextCursor === null || ordinaryOldest === undefined
+          ? ordinaryWindow
+          : {
+              ...ordinaryWindow,
+              nextCursor: captainHistoryCursor(
+                ordinaryOldest,
+                input.snapshotSequence,
+                captainWindow,
+              ),
+            };
   const visibleTurnItems = renumberPositions(window.items);
   const windowTurnItems = localTurnItemsForVisibleWindow(controlProjection, visibleTurnItems);
   const dependencyTurnItems = retainedInterruptRequestTurnItems(
@@ -1584,6 +1697,7 @@ export function buildBoundedThreadProjection(input: {
     hasMoreHistory: window.hasMoreHistory,
     latestLocalTurnOrdinal,
     ...(window.gapCursor === undefined ? {} : { historyGapCursor: window.gapCursor }),
+    ...(captainWindow === undefined ? {} : { captainConversation: true as const }),
   };
 }
 

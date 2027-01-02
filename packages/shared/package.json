@@ -63,6 +63,7 @@
     "./toolActivity": "./src/toolActivity.ts",
     "./terminalOutput": "./src/terminalOutput.ts",
     "./notebookOutput": "./src/notebookOutput.ts",
+    "./captainConversation": "./src/captainConversation.ts",
     "./toolOutput": "./src/toolOutput.ts",
     "./appLinks": "./src/appLinks.ts",
     "./htmlRender": "./src/htmlRender.ts",
