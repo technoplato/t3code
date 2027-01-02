@@ -153,6 +153,59 @@ it("never copies parent interactionMode gold-standard onto a subagent child thre
   assert.strictEqual(child.interactionMode, "default");
 });
 
+it("propagates hidden lineage from a hidden parent to delegated children and grandchildren", () => {
+  const hiddenParent: OrchestrationV2AppThread = {
+    ...makeParentThread(),
+    lineage: {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: makeParentThread().id,
+      hidden: true,
+    },
+  };
+  const child = makeSubagentChildThread({
+    parentThread: hiddenParent,
+    childThreadId: ThreadId.make("thread:hidden-child"),
+    parentNodeId: NodeId.make("node:hidden-child"),
+    activeProviderThreadId: null,
+    providerInstanceId: parentProviderInstanceId,
+    modelSelection: parentModelSelection,
+    title: "Hidden child",
+    now: childCreatedAt,
+    createdBy: "agent",
+    creationSource: "mcp",
+  });
+  const grandchild = makeSubagentChildThread({
+    parentThread: child,
+    childThreadId: ThreadId.make("thread:hidden-grandchild"),
+    parentNodeId: NodeId.make("node:hidden-grandchild"),
+    activeProviderThreadId: null,
+    providerInstanceId: parentProviderInstanceId,
+    modelSelection: parentModelSelection,
+    title: "Hidden grandchild",
+    now: childCreatedAt,
+    createdBy: "agent",
+    creationSource: "mcp",
+  });
+  assert.strictEqual(child.lineage.hidden, true);
+  assert.strictEqual(grandchild.lineage.hidden, true);
+  assert.strictEqual(grandchild.lineage.rootThreadId, hiddenParent.id);
+
+  const visibleChild = makeSubagentChildThread({
+    parentThread: makeParentThread(),
+    childThreadId: ThreadId.make("thread:visible-child"),
+    parentNodeId: NodeId.make("node:visible-child"),
+    activeProviderThreadId: null,
+    providerInstanceId: parentProviderInstanceId,
+    modelSelection: parentModelSelection,
+    title: "Visible child",
+    now: childCreatedAt,
+    createdBy: "agent",
+    creationSource: "mcp",
+  });
+  assert.isUndefined(visibleChild.lineage.hidden);
+});
+
 it("truncates long subagent titles at a grapheme boundary", () => {
   const title = subagentThreadTitle({
     parentTitle: "Parent",

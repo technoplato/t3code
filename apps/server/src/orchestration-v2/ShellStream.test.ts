@@ -542,7 +542,41 @@ describe("omitOlderSettledShells", () => {
           });
         // "late-step" is newer than the 25th listed thread, but not among the 25 newest settled.
         const steps = [step("new-step", 0), step("late-step", 2.35), step("old-step", 30)];
-        const all = [...newest, ...steps, old, moved, remoteParent, remoteChildParent, idleChild];
+        const hiddenRoot = row("hidden-root", 0, {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: ThreadId.make("hidden-root"),
+            hidden: true,
+          },
+          settledOverride: null,
+          settledAt: null,
+        });
+        const hiddenChild = shellFixture({
+          id: ThreadId.make("hidden-child"),
+          projectId: ProjectId.make("project-a"),
+          lineage: {
+            parentThreadId: ThreadId.make("hidden-root"),
+            relationshipToParent: "subagent",
+            rootThreadId: ThreadId.make("hidden-root"),
+            hidden: true,
+          },
+          status: "running",
+          activityRunStatus: "running",
+          settledOverride: null,
+          settledAt: null,
+        });
+        const all = [
+          ...newest,
+          ...steps,
+          hiddenRoot,
+          hiddenChild,
+          old,
+          moved,
+          remoteParent,
+          remoteChildParent,
+          idleChild,
+        ];
         const { snapshot } = yield* loadSubscriberShellSnapshot({
           sql,
           listShellIndex: Effect.succeed(
@@ -550,7 +584,7 @@ describe("omitOlderSettledShells", () => {
               ...thread,
               pinnedAt: null,
               snoozedUntil: null,
-              mayBeLive: false,
+              mayBeLive: thread.id === "hidden-root" || thread.id === "hidden-child",
               hasRemoteTasks: thread.id.startsWith("remote-"),
             })),
           ),
@@ -577,6 +611,18 @@ describe("omitOlderSettledShells", () => {
         expect(snapshot.olderSettled?.counts).toEqual([{ projectId: "project-a", count: 3 }]);
         // Trimming full shells, as the HTTP snapshot does, keeps the same rows.
         expect(omit(all).threads.map((thread) => thread.id)).toContain("thread:import:moved");
+        // Live shell deltas for a hidden thread never emit thread.updated to clients.
+        expect(
+          shellStreamItemFromThreadShell({
+            stored: { sequence: 99, event: { threadId: hiddenRoot.id } },
+            shell: hiddenRoot,
+          }),
+        ).toEqual({
+          kind: "thread.removed",
+          sequence: 99,
+          location: "active",
+          threadId: hiddenRoot.id,
+        });
       }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
   );
 });

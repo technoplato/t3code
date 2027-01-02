@@ -98,6 +98,7 @@ export function makeSubagentChildThread(input: {
       parentThreadId: input.parentThread.id,
       relationshipToParent: "subagent",
       rootThreadId: input.parentThread.lineage.rootThreadId,
+      ...(input.parentThread.lineage.hidden === true ? { hidden: true } : {}),
     },
     forkedFrom: {
       type: "node",

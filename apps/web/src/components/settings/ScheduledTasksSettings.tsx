@@ -252,6 +252,7 @@ const EMPTY_DRAFT: DraftState = {
   runtimeMode: "full-access",
   interactionMode: "default",
   gateScript: "",
+  hidden: false,
   signatureEnabled: false,
   ...WEBHOOK_SIGNATURE_DEFAULTS,
   signatureSecret: "",
@@ -1058,6 +1059,11 @@ function ScheduledTaskRow({
               gt`Not scheduled`
             )}
           </span>
+          {task.hidden === true ? (
+            <Badge variant="outline">
+              {gt({ context: "scheduled task visibility badge" })`Hidden`}
+            </Badge>
+          ) : null}
           {runStatus === "queued" ? (
             <Badge variant="outline">{gt({ context: "scheduled task run status" })`Queued`}</Badge>
           ) : runStatus !== "never" ? (
@@ -1715,6 +1721,9 @@ function ScheduledTaskEditorForm({
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
   const offersGateScripts =
     environment?.serverConfig?.environment.capabilities.scheduledTaskGateScripts === true;
+  const offersHidden =
+    environment?.serverConfig?.environment.capabilities.scheduledTaskHidden === true ||
+    task?.hidden === true;
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
   const tasksQuery = useEnvironmentQuery(
@@ -1936,6 +1945,7 @@ function ScheduledTaskEditorForm({
         draft.runtimeMode,
       interactionMode: draft.interactionMode,
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
+      ...(offersHidden ? { hidden: draft.hidden } : {}),
       creationSource: "web",
     };
     // Lock before React renders, and keep successful creates locked until the form closes.
@@ -2067,7 +2077,16 @@ function ScheduledTaskEditorForm({
             threadMode={draft.threadMode}
             // Without thread modes there is no way back to a new thread each run, so stay read-only.
             disabled={saving || !connected || !offersThreadModes}
-            onSelect={(threadId) => setDraft((current) => ({ ...current, threadId }))}
+            onSelect={(threadId) =>
+              setDraft((current) => ({
+                ...current,
+                threadId,
+                ...(threadId !== "" &&
+                !(session.task?.hidden === true && threadId === session.task.threadId)
+                  ? { hidden: false }
+                  : {}),
+              }))
+            }
             onThreadModeChange={
               offersThreadModes
                 ? (threadMode) =>
@@ -2639,6 +2658,27 @@ function ScheduledTaskEditorForm({
               <p className="text-xs text-muted-foreground">
                 <T>Runs before each scheduled run. The agent starts only if it exits 0.</T>
               </p>
+            </div>
+          ) : null}
+
+          {offersHidden && (draft.threadId === "" || session.task?.hidden === true) ? (
+            <div className="flex items-center justify-between gap-4">
+              <div className="min-w-0 space-y-1">
+                <Label htmlFor="scheduled-task-hidden">
+                  <T>Run hidden</T>
+                </Label>
+                <p id="scheduled-task-hidden-description" className="text-sm text-muted-foreground">
+                  <T>
+                    Runs in the background without appearing in your thread list or sending alerts.
+                  </T>
+                </p>
+              </div>
+              <Switch
+                id="scheduled-task-hidden"
+                aria-describedby="scheduled-task-hidden-description"
+                checked={draft.hidden}
+                onCheckedChange={(hidden) => setDraft((current) => ({ ...current, hidden }))}
+              />
             </div>
           ) : null}
 

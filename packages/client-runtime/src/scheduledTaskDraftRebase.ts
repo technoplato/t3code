@@ -118,6 +118,7 @@ type MobileTaskDraft = {
   readonly runtimeMode: unknown;
   readonly sendMode: unknown;
   readonly gateScript: unknown;
+  readonly hidden: unknown;
   readonly modelSelection: unknown;
   readonly modelSelectionIsExplicit: unknown;
   readonly projectId: unknown;
@@ -144,6 +145,7 @@ export function rebaseMobileScheduledTaskDraft<T extends MobileTaskDraft>(
         ["runtimeMode"],
         ["sendMode"],
         ["gateScript"],
+        ["hidden"],
         ["modelSelection", "modelSelectionIsExplicit"],
       ],
       destination: ["projectId", "threadId", "threadMode"],

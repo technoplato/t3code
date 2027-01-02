@@ -16,8 +16,10 @@ import {
 } from "./baseSchemas.ts";
 import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
 import {
+  isListedThreadLineage,
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
+  OrchestrationV2AppThreadLineage,
   OrchestrationV2CheckpointScopeJson,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
@@ -889,5 +891,20 @@ describe("checkpoint scope and turn diff repository paths", () => {
     expect(() => decodeScopeJson({ ...scope, cwd: " ", repositoryPath: "/tmp/repo" })).toThrow();
     expect(() => decodeScopeJson({ ...scope, cwd: "/tmp/repo", repositoryPath: "\t" })).toThrow();
     expect(() => decodeRepoDiff({ ...repoDiff, repositoryPath: " " })).toThrow();
+  });
+});
+
+describe("isListedThreadLineage", () => {
+  const decodeLineage = Schema.decodeUnknownSync(OrchestrationV2AppThreadLineage);
+
+  it("excludes hidden threads while keeping ordinary top-level threads listed", () => {
+    const base = {
+      parentThreadId: null,
+      relationshipToParent: null,
+      rootThreadId: ThreadId.make("thread-1"),
+    };
+    expect(isListedThreadLineage(decodeLineage(base))).toBe(true);
+    expect(isListedThreadLineage(decodeLineage({ ...base, hidden: false }))).toBe(true);
+    expect(isListedThreadLineage(decodeLineage({ ...base, hidden: true }))).toBe(false);
   });
 });

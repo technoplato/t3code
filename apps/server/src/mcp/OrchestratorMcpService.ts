@@ -424,6 +424,7 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     freshSession: scheduledTaskThreadMode(task) === "fresh_session",
     // A fresh-session or new-thread task always queues; the stored mode returns with `continue`.
     sendMode: scheduledTaskEffectiveSendMode(task),
+    ...(task.hidden === true ? { hidden: true } : {}),
     schedule: task.schedule,
     nextRunAt: task.nextRunAt,
     lastRunStatus:
@@ -1293,6 +1294,7 @@ function listItemFromShell(
     waitingForInput: shell.pendingRuntimeRequest !== null,
     parentThreadId: shell.lineage.parentThreadId,
     relationshipToParent: shell.lineage.relationshipToParent,
+    ...(shell.lineage.hidden === true ? { hidden: true } : {}),
     ...orchestratorMcpThreadReadOnly(shell),
     ...orchestratorMcpThreadMovedTo(shell),
     ...(shell.delegatedFrom == null ? {} : { delegatedFrom: shell.delegatedFrom }),
@@ -1493,6 +1495,7 @@ function threadDetail(
     worktreePath: projection.thread.worktreePath,
     parentThreadId: projection.thread.lineage.parentThreadId,
     relationshipToParent: projection.thread.lineage.relationshipToParent,
+    ...(projection.thread.lineage.hidden === true ? { hidden: true } : {}),
     ...orchestratorMcpThreadReadOnly(projection.thread),
     ...orchestratorMcpThreadMovedTo(projection.thread),
     ...(projection.thread.delegatedFrom == null
@@ -3374,9 +3377,16 @@ const make = Effect.gen(function* () {
       const projectId = yield* resolveProjectTarget(scope, parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
+      const parentIsVisible = parent !== undefined && parent.thread.lineage.hidden !== true;
+      if (input.hidden === true && input.bindToCurrentThread === true && parentIsVisible) {
+        return yield* failure(
+          "invalid_request",
+          "Hidden scheduled tasks cannot bind to a visible thread. Omit bindToCurrentThread or set bindToCurrentThread: false.",
+        );
+      }
       const bindToCurrentThread =
         input.bindToCurrentThread ??
-        (parent !== undefined && parent.thread.projectId === projectId);
+        (parent !== undefined && parent.thread.projectId === projectId && input.hidden !== true);
       if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
         return yield* failure(
           "invalid_request",
@@ -3418,6 +3428,7 @@ const make = Effect.gen(function* () {
         runtimeMode: limits.runtimeMode,
         interactionMode: limits.interactionMode,
         ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+        ...(input.hidden === undefined ? {} : { hidden: input.hidden }),
         createdBy: "agent",
         creationSource: "mcp",
         ...(createdFrom === undefined ? {} : { createdFrom }),
@@ -3489,6 +3500,18 @@ const make = Effect.gen(function* () {
               : "bindToCurrentThread binds to this thread, which belongs to a different project.",
           );
         }
+        const effectiveHidden = input.hidden ?? existing.hidden === true;
+        if (
+          effectiveHidden &&
+          input.bindToCurrentThread === true &&
+          parent !== undefined &&
+          parent.thread.lineage.hidden !== true
+        ) {
+          return yield* failure(
+            "invalid_request",
+            "Hidden scheduled tasks cannot bind to a visible thread. Omit bindToCurrentThread or set bindToCurrentThread: false.",
+          );
+        }
         // A save keeps a bound thread unless the task goes back to new threads, so this pair
         // would leave runs in the old thread.
         if (
@@ -3536,6 +3559,7 @@ const make = Effect.gen(function* () {
           workspaceStrategy,
           // Omitted keeps the stored mode, which may be one only Settings offers.
           ...(input.sendMode === undefined ? {} : { sendMode: input.sendMode }),
+          ...(input.hidden === undefined ? {} : { hidden: input.hidden }),
           modelSelection: existing.modelSelection,
           runtimeMode: existing.runtimeMode,
           interactionMode: existing.interactionMode,
@@ -4944,6 +4968,7 @@ const make = Effect.gen(function* () {
       const cursor = input.cursor ?? 0;
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
       const excludeLocalSubagents = input.excludeLocalSubagents === true;
+      const includeHidden = input.includeHidden === true;
       const canPageFromIndex =
         threadId === undefined &&
         input.includeSubagents !== false &&
@@ -4978,6 +5003,7 @@ const make = Effect.gen(function* () {
             cursor,
             limit,
             excludeLocalSubagents,
+            includeHidden,
           });
           return {
             total: listing.total,
@@ -4991,6 +5017,7 @@ const make = Effect.gen(function* () {
           projectId: projectId ?? undefined,
           includeSubagents: input.includeSubagents !== false,
           excludeLocalSubagents,
+          includeHidden,
           archived,
           // The index can rule out inactive threads. Shells still determine the exact status.
           liveCandidatesOnly,

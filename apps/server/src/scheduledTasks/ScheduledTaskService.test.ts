@@ -2276,3 +2276,115 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect(
+  "persists hidden tasks, launches hidden threads, rejects visible thread binding, and keeps hidden thread bindings editable",
+  () =>
+    Effect.gen(function* () {
+      const launchedInputs = yield* Ref.make<Array<ThreadLaunchService.ThreadLaunchInput>>([]);
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:hidden-tasks");
+      const visibleThreadId = ThreadId.make("thread:visible-target");
+      const hiddenThreadId = ThreadId.make("thread:hidden-target");
+      const layer = makeScheduledTaskServiceLayer({
+        sql,
+        scheduler: { register: () => Effect.void },
+        decorateLaunch: (real) => ({
+          ...real,
+          launch: (input) =>
+            Ref.update(launchedInputs, (all) => [...all, input]).pipe(
+              Effect.as(makeStubLaunchResult(hiddenThreadId, input)),
+            ),
+        }),
+      });
+      yield* Effect.gen(function* () {
+        yield* seedThread(visibleThreadId, projectId);
+        yield* seedThread(hiddenThreadId, projectId, {
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: hiddenThreadId,
+            hidden: true,
+          },
+        });
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const baseInput: ScheduledTaskUpsertInput = {
+          title: "Night Sweep",
+          prompt: "Audit all captains quietly.",
+          enabled: true,
+          schedule: { type: "fixed_time", timeOfDay: "02:00" },
+          projectId,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        };
+
+        // Binding a hidden task to an existing visible thread must fail clearly.
+        const rejectedVisible = yield* service
+          .upsert({
+            ...baseInput,
+            id: ScheduledTaskId.make("task:hidden-bound-visible"),
+            threadId: visibleThreadId,
+            threadMode: "continue",
+            hidden: true,
+          })
+          .pipe(Effect.flip);
+        assert.isTrue(isScheduledTaskError(rejectedVisible));
+        assert.include(rejectedVisible.message.toLowerCase(), "visible thread");
+
+        // An unbound hidden task saves, launches with hidden: true, and stays inspectable in list().
+        const { task: created } = yield* service.upsert({
+          ...baseInput,
+          id: ScheduledTaskId.make("task:night-sweep"),
+          threadMode: "fresh_session",
+          hidden: true,
+        });
+        assert.strictEqual(created.hidden, true);
+        const listed = yield* service.list();
+        assert.strictEqual(
+          listed.tasks.find((entry) => entry.id === created.id)?.hidden,
+          true,
+        );
+
+        yield* service.runNow({ id: created.id });
+        const launches = yield* Ref.get(launchedInputs);
+        assert.strictEqual(launches.length, 1);
+        assert.strictEqual(launches[0]?.hidden, true);
+
+        // Once bound to its own hidden thread, subsequent edits succeed cleanly.
+        const { task: edited } = yield* service.upsert({
+          ...baseInput,
+          id: created.id,
+          requireExisting: true,
+          title: "Night Sweep v2",
+          threadId: hiddenThreadId,
+          threadMode: "fresh_session",
+          hidden: true,
+        });
+        assert.strictEqual(edited.title, "Night Sweep v2");
+        assert.strictEqual(edited.hidden, true);
+        assert.strictEqual(edited.threadId, hiddenThreadId);
+
+        // Toggling hidden: true on an existing visible-bound task without unbinding is rejected.
+        const { task: visibleBound } = yield* service.upsert({
+          ...baseInput,
+          id: ScheduledTaskId.make("task:visible-bound"),
+          threadId: visibleThreadId,
+          threadMode: "continue",
+        });
+        const rejectedToggle = yield* service
+          .upsert({
+            ...baseInput,
+            id: visibleBound.id,
+            requireExisting: true,
+            threadId: visibleThreadId,
+            threadMode: "continue",
+            hidden: true,
+          })
+          .pipe(Effect.flip);
+        assert.isTrue(isScheduledTaskError(rejectedToggle));
+        assert.include(rejectedToggle.message.toLowerCase(), "visible thread");
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

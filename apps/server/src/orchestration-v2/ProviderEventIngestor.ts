@@ -729,6 +729,7 @@ export const layer: Layer.Layer<
                             lineage: {
                               ...offered.lineage,
                               rootThreadId: parent.lineage.rootThreadId,
+                              ...(parent.lineage.hidden === true ? { hidden: true } : {}),
                             },
                           }
                       : {

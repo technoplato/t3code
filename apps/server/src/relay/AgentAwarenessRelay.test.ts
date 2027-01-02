@@ -1325,3 +1325,36 @@ it.effect("catches up after startup without polling after success", () =>
     assert.equal(publications[1]?.state?.threadId, THREAD_ID);
   }),
 );
+
+it.effect("drops hidden threads and hidden subagents without publishing to the relay", () =>
+  Effect.gen(function* () {
+    const hiddenRoot = ThreadId.make("thread-hidden-relay");
+    const hiddenChild = ThreadId.make("thread-hidden-relay-child");
+    const { relay, publications } = yield* makeTestRelay({
+      catchUpThreads: [
+        shell({
+          id: hiddenRoot,
+          lineage: {
+            rootThreadId: hiddenRoot,
+            parentThreadId: null,
+            relationshipToParent: null,
+            hidden: true,
+          },
+        }),
+        shell({
+          id: hiddenChild,
+          lineage: {
+            rootThreadId: hiddenRoot,
+            parentThreadId: hiddenRoot,
+            relationshipToParent: "subagent",
+            hidden: true,
+          },
+        }),
+      ],
+    });
+    yield* relay.start();
+    yield* TestClock.adjust("1 second");
+    yield* relay.drain;
+    assert.deepStrictEqual(publications, []);
+  }),
+);

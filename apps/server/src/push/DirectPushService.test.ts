@@ -1137,6 +1137,75 @@ describe("DirectPushService", () => {
   );
 
   it.effect(
+    "suppresses push alerts and Live Activities for hidden threads and their subagents",
+    () =>
+      withTmpDir((tmpDir) =>
+        Effect.gen(function* () {
+          const hiddenRoot = ThreadId.make("thread-hidden-root");
+          const hiddenChild = ThreadId.make("thread-hidden-child");
+          const hiddenWaitingChild: OrchestrationV2ThreadShell = {
+            ...question(hiddenChild),
+            creationSource: "mcp",
+            activityRunStatus: "running",
+            lineage: {
+              rootThreadId: hiddenRoot,
+              parentThreadId: hiddenRoot,
+              relationshipToParent: "subagent",
+              hidden: true,
+            },
+          };
+          const hiddenRunningRoot = makeShell({
+            id: hiddenRoot,
+            ...RUNNING,
+            lineage: {
+              rootThreadId: hiddenRoot,
+              parentThreadId: null,
+              relationshipToParent: null,
+              hidden: true,
+            },
+            pendingRuntimeRequest: {
+              id: "req-hidden" as never,
+              kind: "command",
+              createdAt: T2,
+              blocking: true,
+            },
+          });
+          const { loads, sent } = yield* burst({
+            tmpDir,
+            shells: new Map<ThreadId, OrchestrationV2ThreadShell>([
+              [THREAD_A, makeShell({ id: THREAD_A, ...RUNNING })],
+              [hiddenRoot, hiddenRunningRoot],
+              [
+                hiddenChild,
+                {
+                  ...hiddenWaitingChild,
+                  pendingRuntimeRequest: {
+                    ...hiddenWaitingChild.pendingRuntimeRequest!,
+                    userOnly: true,
+                  },
+                },
+              ],
+            ]),
+            events: [hiddenRoot, hiddenChild, THREAD_A],
+          });
+          const panel = loads.findLast((load) => load.kind === "panel");
+          assert.sameMembers([...(panel?.ids ?? [])], [THREAD_A]);
+          assert.isEmpty(sent.filter((push) => push.pushType === "alert"));
+          const shown = sent.findLast((push) => push.pushType === "liveactivity")!.payload.aps as {
+            readonly "content-state": { readonly props: string };
+          };
+          const { activities } = JSON.parse(shown["content-state"].props) as {
+            readonly activities: ReadonlyArray<{ readonly threadId: string }>;
+          };
+          assert.deepStrictEqual(
+            activities.map((row) => row.threadId),
+            [THREAD_A],
+          );
+        }),
+      ),
+  );
+
+  it.effect(
     "ignores streaming turn-item.updated deltas and todo_list plan updates while observing state-changing turn items",
     () =>
       withTmpDir((tmpDir) =>

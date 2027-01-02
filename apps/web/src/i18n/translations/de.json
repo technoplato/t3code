@@ -14072,5 +14072,8 @@
   "d5bca7e6f5971a0d": [["count", "plural", { "=1": "Übergeben,", "other": [["count"], " übergeben,"] }]],
   "7c25781fb54f6d63": [["count", "plural", { "=1": "Zurückgenommen,", "other": [["count"], " zurückgenommen,"] }]],
   "40bd74cc95beb06e": "Der Thread konnte nicht vom Captain zurückgenommen werden",
-  "5aabe752b834d77e": "Der Thread konnte nicht an den Captain übergeben werden"
+  "5aabe752b834d77e": "Der Thread konnte nicht an den Captain übergeben werden",
+  "0ef9a88e1f67f289": "Versteckt",
+  "83cec5d45f1ef383": "Versteckt ausführen",
+  "2ff4077cf94619a7": "Wird im Hintergrund ausgeführt, ohne in deiner Thread-Liste zu erscheinen oder Benachrichtigungen zu senden."
 }

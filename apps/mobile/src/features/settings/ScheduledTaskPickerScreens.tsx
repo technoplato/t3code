@@ -256,7 +256,17 @@ export function ScheduledTaskThreadPickerRouteScreen() {
               if (item.id !== threadId) {
                 setEditor((current) =>
                   current
-                    ? { ...current, draft: { ...current.draft, threadId: item.id } }
+                    ? {
+                        ...current,
+                        draft: {
+                          ...current.draft,
+                          threadId: item.id,
+                          ...(current.draft.task?.hidden === true &&
+                          item.id === current.draft.task.threadId
+                            ? {}
+                            : { hidden: false }),
+                        },
+                      }
                     : current,
                 );
               }

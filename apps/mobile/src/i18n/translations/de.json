@@ -9058,5 +9058,10 @@
   "883a983b7d95bde8": "Führt diesen Thread",
   "62231e7cc643ba4d": "Normalen Thread starten",
   "b164cc32c7c39093": "Captain-Modus",
-  "14dc0e2fd88eb0f5": "Ein Captain führt andere Threads für dich und schreibt dir nur, wenn es wichtig ist. Gib in einem Thread /captain ein oder halte einen gedrückt und wähle „Zum Captain machen“."
+  "14dc0e2fd88eb0f5": "Ein Captain führt andere Threads für dich und schreibt dir nur, wenn es wichtig ist. Gib in einem Thread /captain ein oder halte einen gedrückt und wähle „Zum Captain machen“.",
+  "0ef9a88e1f67f289": "Versteckt",
+  "cd7b5178b113ae01": "Versteckt ausführen",
+  "826cd4c0cc0f9236": "Wird im Hintergrund ausgeführt, ohne in deiner Thread-Liste zu erscheinen oder Benachrichtigungen zu senden.",
+  "83cec5d45f1ef383": "Versteckt ausführen",
+  "2ff4077cf94619a7": "Wird im Hintergrund ausgeführt, ohne in deiner Thread-Liste zu erscheinen oder Benachrichtigungen zu senden."
 }

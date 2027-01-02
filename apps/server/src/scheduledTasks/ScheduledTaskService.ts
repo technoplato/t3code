@@ -298,6 +298,7 @@ interface ScheduledTaskRow {
   readonly pending_outcome_message_id: MessageId | null;
   readonly run_count: number;
   readonly gate_script: string | null;
+  readonly hidden: number;
   readonly webhook_token: string | null;
   readonly webhook_secret: string | null;
 }
@@ -534,6 +535,7 @@ const decodeRow = Effect.fnUntraced(
         : { lastRunInProgress: true }),
       runCount: row.run_count,
       ...(row.gate_script === null ? {} : { gateScript: row.gate_script }),
+      ...(row.hidden === 1 ? { hidden: true } : {}),
       ...(webhook === undefined ? {} : { webhook }),
     });
   },
@@ -692,6 +694,7 @@ export const layer = Layer.effect(
         pending_outcome_message_id,
         run_count,
         gate_script,
+        hidden,
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
@@ -739,6 +742,7 @@ export const layer = Layer.effect(
         pending_outcome_message_id,
         run_count,
         gate_script,
+        hidden,
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
@@ -847,6 +851,7 @@ export const layer = Layer.effect(
           last_run_error,
           run_count,
           gate_script,
+          hidden,
           webhook_token,
           webhook_secret
         )
@@ -875,6 +880,7 @@ export const layer = Layer.effect(
           ${task.lastRunError},
           ${task.runCount},
           ${task.gateScript ?? null},
+          ${task.hidden === true ? 1 : 0},
           ${webhook.token},
           ${webhook.secret}
         WHERE ${requireExisting ? 0 : 1} = 1
@@ -900,6 +906,7 @@ export const layer = Layer.effect(
           runtime_mode = excluded.runtime_mode,
           interaction_mode = excluded.interaction_mode,
           gate_script = excluded.gate_script,
+          hidden = excluded.hidden,
           updated_at = excluded.updated_at,
           -- Keep a next_run_at that a finishing run moved during this save, unless
           -- another edit changed the schedule or enabled state meanwhile.
@@ -1922,6 +1929,7 @@ export const layer = Layer.effect(
                       },
                       createdBy: active.createdBy,
                       creationSource: active.creationSource,
+                      ...(active.hidden === true ? { hidden: true } : {}),
                     }),
                   ),
                   Effect.map((launched) => launched.threadId),
@@ -2458,7 +2466,12 @@ export const layer = Layer.effect(
       );
 
     const requireDestinationThread = Effect.fn("ScheduledTaskService.requireDestinationThread")(
-      function* (threadId: ThreadId, projectId: ProjectId, taskId: ScheduledTaskId) {
+      function* (
+        threadId: ThreadId,
+        projectId: ProjectId,
+        taskId: ScheduledTaskId,
+        requireHidden = false,
+      ) {
         const thread = yield* threadManagement
           .getThreadShell(threadId)
           .pipe(
@@ -2477,6 +2490,12 @@ export const layer = Layer.effect(
         }
         if (thread.projectId !== projectId) {
           return yield* taskError("That thread belongs to a different project.", { taskId });
+        }
+        if (requireHidden && thread.lineage.hidden !== true) {
+          return yield* taskError(
+            "Hidden scheduled tasks cannot be bound to a visible thread. Use a new thread or unbind the destination thread first.",
+            { taskId },
+          );
         }
       },
     );
@@ -2513,8 +2532,30 @@ export const layer = Layer.effect(
       // An unchanged destination is not validated (it may be archived). Inherit the
       // binding at commit time so a concurrent unbind cannot restore the old thread.
       const threadId = input.threadId === initial?.threadId ? null : (input.threadId ?? null);
+      const effectiveHidden = input.hidden === undefined ? initial?.hidden === true : input.hidden;
+      const effectiveThreadMode = resolveThreadMode(input, initial);
       if (threadId !== null && input.threadMode !== "new_thread") {
-        yield* requireDestinationThread(threadId, input.projectId, id);
+        yield* requireDestinationThread(threadId, input.projectId, id, effectiveHidden);
+      } else if (
+        effectiveHidden &&
+        effectiveThreadMode !== "new_thread" &&
+        input.unbindThread !== true &&
+        initial?.threadId != null &&
+        initial.projectId === input.projectId
+      ) {
+        const existingDestination = yield* threadManagement
+          .getThreadShell(initial.threadId)
+          .pipe(
+            Effect.mapError((cause) =>
+              taskError("Could not read the destination thread.", { taskId: id, cause }),
+            ),
+          );
+        if (existingDestination !== null && existingDestination.lineage.hidden !== true) {
+          return yield* taskError(
+            "Hidden scheduled tasks cannot be bound to a visible thread. Use a new thread or unbind the destination thread first.",
+            { taskId: id },
+          );
+        }
       }
       const workspaceStrategy = yield* resolveWorkspaceStrategy(
         input.projectId,
@@ -2650,6 +2691,21 @@ export const layer = Layer.effect(
       }
       const gateScript =
         input.gateScript === undefined ? existingTask?.gateScript : input.gateScript;
+      const hidden = input.hidden === undefined ? existingTask?.hidden === true : input.hidden;
+      if (hidden && threadId !== null && threadId !== input.threadId && threadId !== initial?.threadId) {
+        const [destRow] = yield* sql<{ readonly is_hidden: number | null }>`
+          SELECT CASE WHEN json_valid(payload_json)
+            THEN json_extract(payload_json, '$.lineage.hidden') END AS is_hidden
+          FROM orchestration_v2_projection_threads
+          WHERE thread_id = ${threadId}
+        `;
+        if (destRow !== undefined && destRow.is_hidden !== 1) {
+          return yield* taskError(
+            "Hidden scheduled tasks cannot be bound to a visible thread. Use a new thread or unbind the destination thread first.",
+            { taskId: id },
+          );
+        }
+      }
       const { createdFrom } = existingTask ?? initial ?? input;
       const task: ScheduledTask = {
         id,
@@ -2681,6 +2737,7 @@ export const layer = Layer.effect(
         ...(existingTask?.lastRunInProgress === true ? { lastRunInProgress: true } : {}),
         runCount: existingTask?.runCount ?? 0,
         ...(gateScript == null ? {} : { gateScript }),
+        ...(hidden ? { hidden: true } : {}),
       };
       yield* saveTask(
         task,

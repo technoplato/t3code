@@ -360,6 +360,9 @@ export function ScheduledTaskThreadScreen() {
                         // A live update can switch the task to a new thread each run while this is open.
                         threadMode:
                           current.threadMode === "new_thread" ? "continue" : current.threadMode,
+                        ...(current.task?.hidden === true && row.id === current.task.threadId
+                          ? {}
+                          : { hidden: false }),
                       }));
                     }
                     navigation.goBack();

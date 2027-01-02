@@ -13284,5 +13284,8 @@
   "d5bca7e6f5971a0d": [["count", "plural", { "=1": "Moved,", "other": ["Moved ", ["count"], ","] }]],
   "7c25781fb54f6d63": [["count", "plural", { "=1": "Removed,", "other": ["Removed ", ["count"], ","] }]],
   "40bd74cc95beb06e": "Could not remove the thread from the captain",
-  "5aabe752b834d77e": "Could not move the thread to the captain"
+  "5aabe752b834d77e": "Could not move the thread to the captain",
+  "0ef9a88e1f67f289": "Hidden",
+  "83cec5d45f1ef383": "Run hidden",
+  "2ff4077cf94619a7": "Runs in the background without appearing in your thread list or sending alerts."
 }

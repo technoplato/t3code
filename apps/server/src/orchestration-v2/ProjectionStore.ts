@@ -914,6 +914,7 @@ export interface ActiveThreadPageQuery {
   readonly cursor: number;
   readonly limit: number;
   readonly excludeLocalSubagents?: boolean;
+  readonly includeHidden?: boolean;
 }
 
 export interface ActiveThreadPage {
@@ -2032,6 +2033,7 @@ const shellIndexLineage = (row: {
   readonly root_thread_id: string;
   readonly side_chat: number | null;
   readonly workflow_step: number | null;
+  readonly hidden: number | null;
 }): OrchestrationV2ThreadShell["lineage"] => ({
   parentThreadId: row.parent_thread_id === null ? null : ThreadId.make(row.parent_thread_id),
   relationshipToParent:
@@ -2041,6 +2043,7 @@ const shellIndexLineage = (row: {
   rootThreadId: ThreadId.make(row.root_thread_id),
   ...(row.side_chat === null ? {} : { sideChat: row.side_chat === 1 }),
   ...(row.workflow_step === null ? {} : { workflowStep: row.workflow_step === 1 }),
+  ...(row.hidden === null ? {} : { hidden: row.hidden === 1 }),
 });
 
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -14888,6 +14891,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       AND ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
       AND ${indexedField("$.lineage.sideChat")} IS NOT 1
       AND ${indexedField("$.lineage.workflowStep")} IS NOT 1
+      AND ${indexedField("$.lineage.hidden")} IS NOT 1
     `;
 
     const getAgentAwarenessSnapshot = Effect.fn("ProjectionStore.getAgentAwarenessSnapshot")(
@@ -14913,6 +14917,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   INDEXED BY orchestration_v2_projection_threads_active_shell_idx
                 WHERE t.deleted_at IS NULL
                   AND t.archived_at IS NULL
+                  AND ${indexedField("$.lineage.hidden")} IS NOT 1
                   AND (
                     (
                       (
@@ -14942,6 +14947,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 FROM orchestration_v2_projection_threads t
                 WHERE t.deleted_at IS NULL
                   AND t.archived_at IS NULL
+                  AND ${indexedField("$.lineage.hidden")} IS NOT 1
                   AND ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
                   AND ${indexedField("$.lineage.sideChat")} = 1
                   AND t.thread_id IN (
@@ -15138,6 +15144,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly root_thread_id: string;
         readonly side_chat: number | null;
         readonly workflow_step: number | null;
+        readonly hidden: number | null;
         readonly delegated_from_environment_id: string | null;
         readonly delegated_from_thread_id: string | null;
         readonly delegated_from_title: string | null;
@@ -15158,6 +15165,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${indexedField("$.lineage.rootThreadId")} AS root_thread_id,
           ${indexedField("$.lineage.sideChat")} AS side_chat,
           ${indexedField("$.lineage.workflowStep")} AS workflow_step,
+          ${indexedField("$.lineage.hidden")} AS hidden,
           ${indexedField("$.delegatedFrom.environmentId")} AS delegated_from_environment_id,
           ${indexedField("$.delegatedFrom.threadId")} AS delegated_from_thread_id,
           ${indexedField("$.delegatedFrom.title")} AS delegated_from_title,
@@ -15219,7 +15227,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const listActiveThreadPage: ProjectionStoreV2Shape["listActiveThreadPage"] = Effect.fn(
       "ProjectionStore.listActiveThreadPage",
-    )(function* ({ projectId, archived, cursor, limit, excludeLocalSubagents }) {
+    )(function* ({ projectId, archived, cursor, limit, excludeLocalSubagents, includeHidden }) {
       // The project index stores archive and lineage fields but lacks updated_at.
       // Materialize the candidates so the count and page share the timestamp lookups.
       const source = archived
@@ -15237,6 +15245,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT t.thread_id, t.updated_at FROM orchestration_v2_projection_threads t ${source}
           AND ${indexedField("$.lineage.sideChat")} IS NOT 1
           AND ${indexedField("$.lineage.workflowStep")} IS NOT 1
+          ${includeHidden ? sql`` : sql`AND ${indexedField("$.lineage.hidden")} IS NOT 1`}
           ${
             excludeLocalSubagents
               ? sql`AND ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'`
@@ -15333,6 +15342,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly root_thread_id: string;
         readonly side_chat: number | null;
         readonly workflow_step: number | null;
+        readonly hidden: number | null;
         readonly delegated_from_environment_id: string | null;
         readonly delegated_from_thread_id: string | null;
         readonly delegated_from_title: string | null;
@@ -15355,6 +15365,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           ${indexedField("$.lineage.rootThreadId")} AS root_thread_id,
           ${indexedField("$.lineage.sideChat")} AS side_chat,
           ${indexedField("$.lineage.workflowStep")} AS workflow_step,
+          ${indexedField("$.lineage.hidden")} AS hidden,
           ${indexedField("$.delegatedFrom.environmentId")} AS delegated_from_environment_id,
           ${indexedField("$.delegatedFrom.threadId")} AS delegated_from_thread_id,
           ${indexedField("$.delegatedFrom.title")} AS delegated_from_title,
@@ -15676,6 +15687,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND ${field("$.lineage.relationshipToParent")} IS NOT 'subagent'
           AND ${field("$.lineage.sideChat")} IS NOT 1
           AND ${field("$.lineage.workflowStep")} IS NOT 1
+          AND ${field("$.lineage.hidden")} IS NOT 1
           AND ${field("$.settledOverride")} = 'settled'
           ${projectIds === undefined ? sql`` : sql`AND t.project_id IN ${sql.in(projectIds)}`}
       `;

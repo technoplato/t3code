@@ -13558,5 +13558,8 @@
   "d5bca7e6f5971a0d": [["count", "plural", { "=1": "Flyttad,", "other": ["Flyttade ", ["count"], ","] }]],
   "7c25781fb54f6d63": [["count", "plural", { "=1": "Borttagen,", "other": ["Borttagna ", ["count"], ","] }]],
   "40bd74cc95beb06e": "Det gick inte att ta bort tråden från kaptenen",
-  "5aabe752b834d77e": "Det gick inte att flytta tråden till kaptenen"
+  "5aabe752b834d77e": "Det gick inte att flytta tråden till kaptenen",
+  "0ef9a88e1f67f289": "Dold",
+  "83cec5d45f1ef383": "Kör dold",
+  "2ff4077cf94619a7": "Körs i bakgrunden utan att visas i din trådlista eller skicka aviseringar."
 }

@@ -8918,5 +8918,10 @@
   "883a983b7d95bde8": "Dirige ce fil",
   "62231e7cc643ba4d": "Démarrer un fil ordinaire",
   "b164cc32c7c39093": "Mode capitaine",
-  "14dc0e2fd88eb0f5": "Un capitaine dirige d’autres fils pour vous et ne vous écrit que quand c’est important. Saisissez /captain dans un fil, ou appuyez longuement sur un fil et choisissez Nommer capitaine."
+  "14dc0e2fd88eb0f5": "Un capitaine dirige d’autres fils pour vous et ne vous écrit que quand c’est important. Saisissez /captain dans un fil, ou appuyez longuement sur un fil et choisissez Nommer capitaine.",
+  "0ef9a88e1f67f289": "Masquée",
+  "cd7b5178b113ae01": "Exécuter masquée",
+  "826cd4c0cc0f9236": "S’exécute en arrière-plan sans apparaître dans votre liste de conversations ni envoyer d’alertes.",
+  "83cec5d45f1ef383": "Exécuter masquée",
+  "2ff4077cf94619a7": "S’exécute en arrière-plan sans apparaître dans votre liste de conversations ni envoyer d’alertes."
 }

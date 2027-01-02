@@ -797,6 +797,8 @@ function TaskForm({
     draft.task?.schedule.type === "once";
   const offersThreadModes = config?.environment.capabilities.scheduledTaskThreadModes === true;
   const offersGateScripts = config?.environment.capabilities.scheduledTaskGateScripts === true;
+  const offersHidden =
+    config?.environment.capabilities.scheduledTaskHidden === true || draft.task?.hidden === true;
   const save = async () => {
     const current = readEditor();
     if (!current || current.environmentId !== environmentId) return;
@@ -905,6 +907,7 @@ function TaskForm({
         clampManagedRuntimeMode(config?.managedPolicy, draft.runtimeMode) ?? draft.runtimeMode,
       interactionMode: draft.task?.interactionMode ?? "default",
       ...(offersGateScripts ? { gateScript: draft.gateScript.trim() || null } : {}),
+      ...(offersHidden ? { hidden: draft.hidden } : {}),
       creationSource: draft.task?.creationSource ?? "mobile",
     };
     submissionPending.current = true;
@@ -1501,6 +1504,25 @@ function TaskForm({
               </Text>
             </>
           ) : null}
+          {offersHidden && (draft.threadId === null || draft.task?.hidden === true) ? (
+            <>
+              <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
+                <Text textRole="body" className="min-w-0 flex-1 text-foreground">
+                  <T>Run hidden</T>
+                </Text>
+                <ThemedSwitch
+                  accessibilityLabel={gt`Run hidden`}
+                  value={draft.hidden}
+                  onValueChange={(hidden) => setDraft((current) => ({ ...current, hidden }))}
+                />
+              </View>
+              <Text className="px-4 pb-3 text-sm text-foreground-muted">
+                <T>
+                  Runs in the background without appearing in your thread list or sending alerts.
+                </T>
+              </Text>
+            </>
+          ) : null}
           <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
             <Text textRole="body" className="min-w-0 flex-1 text-foreground">
               {gt({ context: "switch label, whether the task runs" })`Enabled`}
@@ -1739,9 +1761,18 @@ function EnvironmentTasks({
               }}
               className="min-w-0 flex-1 gap-1 active:opacity-70"
             >
-              <Text textRole="body" className="text-foreground" numberOfLines={1}>
-                {task.title}
-              </Text>
+              <View className="flex-row items-center gap-2">
+                <Text textRole="body" className="min-w-0 shrink text-foreground" numberOfLines={1}>
+                  {task.title}
+                </Text>
+                {task.hidden === true ? (
+                  <View className="shrink-0 rounded-full border border-border bg-subtle px-2 py-0.5">
+                    <Text className="text-xs font-t3-medium text-foreground-muted">
+                      {gt({ context: "scheduled task visibility badge" })`Hidden`}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
               <Text className="text-sm text-foreground-muted" numberOfLines={2}>
                 {!task.enabled
                   ? gt`${{ schedule: describeSchedule(task, tasks.data?.timeZone, m, locale) }} · Paused`

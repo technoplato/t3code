@@ -226,6 +226,9 @@ function evaluateDirectPushThread(input: {
   if (shell === null || shell.deletedAt !== null || shell.archivedAt !== null) {
     return existingAlert ? { action: "clear" } : { action: "none" };
   }
+  if (shell.lineage.hidden === true) {
+    return existingAlert ? { action: "clear" } : { action: "none" };
+  }
   if (!isListedThreadLineage(shell.lineage)) {
     const wait = input.topLevelShell === null ? null : delegatedUserWait(shell);
     if (wait === null || input.topLevelShell === null) {
@@ -583,6 +586,7 @@ function collectPendingSubagentRequestsByTopLevelThread(
 
   for (const shell of shells) {
     if (shell.archivedAt !== null || shell.deletedAt !== null) continue;
+    if (shell.lineage.hidden === true) continue;
     if (subagentUserWait(shell) === null) continue;
     const requestId = shell.pendingRuntimeRequest?.id;
     if (!requestId) continue;
@@ -630,11 +634,13 @@ function liveActivityThreadIds(
   const byId = new Map(index.map((entry) => [entry.id, entry]));
   const ids = new Set<ThreadId>();
   for (const entry of index) {
+    if (entry.lineage.hidden === true) continue;
     const hasActionablePlan =
       entry.hasActionableProposedPlan === true && entry.settledOverride !== "settled";
     if (!entry.mayBeLive && !hasActionablePlan && !trackedThreadIds.has(entry.id)) continue;
     let current: ActiveShellIndexEntry | undefined = entry;
     while (current !== undefined && !ids.has(current.id)) {
+      if (current.lineage.hidden === true) break;
       ids.add(current.id);
       const parentId: ThreadId | null = isListedThreadLineage(current.lineage)
         ? null
@@ -1413,6 +1419,7 @@ export const makeWithOptions = Effect.fn("DirectPushService.makeWithOptions")(fu
     const seen = new Set<ThreadId>([child.id]);
     let current: OrchestrationV2ThreadShell | null = child;
     while (current !== null && !isListedThreadLineage(current.lineage)) {
+      if (current.lineage.hidden === true) return null;
       const parentId: ThreadId | null = current.lineage.parentThreadId;
       if (parentId === null || seen.has(parentId)) return null;
       seen.add(parentId);
