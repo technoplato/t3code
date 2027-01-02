@@ -132,6 +132,8 @@
       },
       "locked": true
     },
+    "tandemListenAutoSend": { "value": false, "locked": true },
+    "tandemListenEnabled": { "value": false, "locked": true },
     "textGenerationModelSelection": {
       "value": {
         "instanceId": "codex",
