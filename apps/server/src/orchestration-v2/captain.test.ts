@@ -77,7 +77,7 @@ describe("captain", () => {
     ).toBe(`[T3 Code: ${PROMOTED_PROMPT}]`);
   });
 
-  it("formats 4-way withCaptainNote across direct user, own subagent (Scribe Tail), Chief sender, and peer captain", () => {
+  it("formats 4-way withCaptainNote across direct user, own subagent (Tandem Tail), Chief sender, and peer captain", () => {
     const userMsg = {
       id: MessageId.make("m-user"),
       role: "user" as const,
@@ -120,7 +120,7 @@ describe("captain", () => {
     expect(userToChief).toContain("you are the chief of captains");
     expect(userToChief).toContain("exact verbatim words");
 
-    // 2. Own subagent (e.g. Scribe Tail Hydrogen child) -> Chief & Project Captain: NOT peer captain!
+    // 2. Own subagent (e.g. Tandem Tail Hydrogen child) -> Chief & Project Captain: NOT peer captain!
     const subagentToChief = withCaptainNote(subagentMsg.text, subagentMsg, {
       captainKind: "chief",
       isOwnSubagentSender: true,
@@ -161,7 +161,7 @@ describe("captain", () => {
     expect(peerToChief).toContain("Synthesize verified outcomes");
     expect(peerToChief).toContain('never send empty "got it" or "thanks" replies');
 
-    // 5. External non-captain agent thread (e.g. Scribe Voice Triage / voice router) -> Chief:
+    // 5. External non-captain agent thread (e.g. Tandem Voice Triage / voice router) -> Chief:
     // framed as voice/external dispatch (forward verbatim words + links, never reply back to sender thread).
     const voiceRouterMsg = {
       id: MessageId.make("m-voice-router"),

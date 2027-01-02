@@ -894,7 +894,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
   );
 
   it.effect(
-    "S11 (N5): user source pins only human messages, refreshes later messages, reads real Scribe lines, and requires ownerRef on handed_off ideas",
+    "S11 (N5): user source pins only human messages, refreshes later messages, reads real Tandem lines, and requires ownerRef on handed_off ideas",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -1004,7 +1004,7 @@ describe("GoldStandardRunner — Real Runner Exploit & Hardening Suite (N1–N15
 
         yield* service.understand(SCOPE, { runId: "s11-source" });
 
-        // Evaluate MUST refresh source and show judges "Also do D!" + real Scribe lines, NOT the agent spoof
+        // Evaluate MUST refresh source and show judges "Also do D!" + real Tandem lines, NOT the agent spoof
         const evaluated = yield* service.evaluate(SCOPE, {
           runId: "s11-source",
           cellId: "cell:root",

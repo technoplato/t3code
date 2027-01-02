@@ -1006,7 +1006,7 @@ export const makeGoldStandardService = Effect.fn("GoldStandardService.make")(fun
   };
 
   /**
-   * Refreshes pinned human user messages (and any new Scribe slices) before every step (N5),
+   * Refreshes pinned human user messages (and any new Tandem slices) before every step (N5),
    * reopening previously verified cells cleanly when Michael adds new words (T7).
    */
   const refreshRunSource = Effect.fn("GoldStandardService.refreshRunSource")(function* (

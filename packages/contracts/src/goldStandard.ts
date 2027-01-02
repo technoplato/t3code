@@ -212,7 +212,7 @@ export const GoldStandardSourceMessage = Schema.Struct({
 });
 export type GoldStandardSourceMessage = typeof GoldStandardSourceMessage.Type;
 
-/** Caller reference requesting server-verified lines from Scribe's recording mirror. */
+/** Caller reference requesting server-verified lines from Tandem's recording mirror. */
 export const GoldStandardRecordingRef = Schema.Struct({
   recordingId: TrimmedNonEmptyString,
   lineStart: Schema.optional(NonNegativeInt),
@@ -220,7 +220,7 @@ export const GoldStandardRecordingRef = Schema.Struct({
 });
 export type GoldStandardRecordingRef = typeof GoldStandardRecordingRef.Type;
 
-/** Server-verified Scribe recording slice loaded directly from the mirror on disk. */
+/** Server-verified Tandem recording slice loaded directly from the mirror on disk. */
 export const GoldStandardRecordingSlice = Schema.Struct({
   recordingId: TrimmedNonEmptyString,
   lineStart: Schema.optional(NonNegativeInt),

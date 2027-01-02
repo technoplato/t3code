@@ -20,7 +20,7 @@ export interface ProjectThemeOption {
 
 const THEME_SEARCH_ALIASES: Readonly<Record<string, ReadonlyArray<string>>> = {
   "black-flag": ["black-flag", "black flag", "obsidian", "chrome"],
-  scribe: ["scribe", "gilded plum", "plum", "gold", "umber"],
+  scribe: ["tandem", "scribe", "gilded plum", "plum", "gold", "umber"],
   "t3-code": ["t3-code", "t3 code", "standard", "stock"],
 };
 

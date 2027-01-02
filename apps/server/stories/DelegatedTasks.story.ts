@@ -1055,7 +1055,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
       const parent = Thread.ref("silent-watcher-parent");
       const child = Thread.ref("silent-watcher-child");
       return silentStory(
-        Story.runningTurn(parent, "start silent scribe tail"),
+        Story.runningTurn(parent, "start silent tandem tail"),
         Story.when(
           Thread.delegate(parent, "watch speech silently", {
             as: child,
@@ -1079,7 +1079,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
 
         // Silent speech batch follow-ups never spawn new parent subagent tasks or wake parent.
         Story.when(
-          Thread.send(child, "[scribe-tail batch] filler 1", {
+          Thread.send(child, "[tandem-tail batch] filler 1", {
             createdBy: "agent",
             creationSource: "mcp",
             senderThreadId: parent,
@@ -1092,7 +1092,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
 
         // Even a non-silent follow-up to a completionWake=never child stays silent on the parent.
         Story.when(
-          Thread.send(child, "[scribe-tail batch] filler 2", {
+          Thread.send(child, "[tandem-tail batch] filler 2", {
             createdBy: "agent",
             creationSource: "mcp",
             senderThreadId: parent,
@@ -1111,7 +1111,7 @@ describe("Regressions: Delegated Completion & Restart Recovery", () => {
 
         // An explicit actionable send from the child still wakes the parent once.
         Story.when(
-          Thread.send(parent, "[Scribe Live Tail · Ask] Fix the backdrop", {
+          Thread.send(parent, "[Tandem Live Tail · Ask] Fix the backdrop", {
             createdBy: "agent",
             creationSource: "mcp",
             senderThreadId: child,

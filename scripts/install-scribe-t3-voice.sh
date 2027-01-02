@@ -1,6 +1,6 @@
 #!/bin/bash
-# Manages the LaunchAgent that bridges Scribe live voice commands to T3 Code (Custom)
-# and records triggered commands inline in Scribe.
+# Manages the LaunchAgent that bridges Tandem (formerly Scribe) live voice commands to T3 Code (Custom)
+# and records triggered commands inline in Tandem.
 #
 #   scripts/install-scribe-t3-voice.sh --install
 #   scripts/install-scribe-t3-voice.sh --status | --restart | --uninstall
@@ -14,7 +14,7 @@ LOG_DIR="$HOME/Library/Logs/T3Code"
 LOG_FILE="$LOG_DIR/scribe-t3-voice.log"
 DOMAIN="gui/$(id -u)"
 NODE_BIN="$(command -v node)"
-INLINE_MODE="${T3_SCRIBE_INLINE_MODE:-reply}"
+INLINE_MODE="${T3_TANDEM_INLINE_MODE:-${T3_SCRIBE_INLINE_MODE:-reply}}"
 ACTION="dry-run"
 
 while [ $# -gt 0 ]; do
@@ -49,6 +49,8 @@ plist() {
   <dict>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin</string>
+    <key>TANDEM_AGENT</key>
+    <string>t3-voice</string>
     <key>SCRIBE_AGENT</key>
     <string>t3-voice</string>
   </dict>
@@ -88,6 +90,7 @@ case "$ACTION" in
     chmod +x "$WATCHER" "$SCRIPT_DIR/t3-control.mjs"
     mkdir -p "$HOME/.local/bin" "$LOG_DIR" "$(dirname "$PLIST")"
     ln -sf "$SCRIPT_DIR/t3-control.mjs" "$HOME/.local/bin/t3-ctl"
+    ln -sf "$WATCHER" "$HOME/.local/bin/tandem-t3-voice"
     ln -sf "$WATCHER" "$HOME/.local/bin/scribe-t3-voice"
     plist > "$PLIST.tmp" && mv "$PLIST.tmp" "$PLIST"
     plutil -lint "$PLIST" >/dev/null

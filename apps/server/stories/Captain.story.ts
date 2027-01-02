@@ -841,7 +841,7 @@ describe("Spec: Captains", () => {
     );
 
     it.effect(
-      "distinguishes own Scribe Tail subagent wakes from Chief dispatches on turn start and steer (Landmine 5)",
+      "distinguishes own Tandem Tail subagent wakes from Chief dispatches on turn start and steer (Landmine 5)",
       () => {
         const chief = Thread.ref("chief-router");
         const tailChild = Thread.ref("scribe-tail-child");
@@ -857,7 +857,7 @@ describe("Spec: Captains", () => {
           Story.when(Thread.create(projectCap, { title: "captain scribe", captain: true })),
           Story.when(Thread.send(chief, "start listening")),
           Story.turnStarts(chief, /You are the chief of captains/),
-          Story.when(Thread.delegate(chief, "Scribe Live Tail filter", { as: tailChild })),
+          Story.when(Thread.delegate(chief, "Tandem Live Tail filter", { as: tailChild })),
           Story.turnStarts(tailChild),
           Story.emit(
             Provider.turnItem(chief, {
@@ -871,7 +871,7 @@ describe("Spec: Captains", () => {
           ),
           Story.emit(Provider.turnCompleted(chief)),
 
-          // Own Scribe Tail child wakes Chief via t3_thread_send: classified as own subagent, NOT peer captain!
+          // Own Tandem Tail child wakes Chief via t3_thread_send: classified as own subagent, NOT peer captain!
           Story.when(
             Thread.send(chief, '[rec:638] #210-229 🎩: "make karaoke mode draggable"', {
               createdBy: "agent",

@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Spawns the local scribe tail process and coalesces speech batches on wall-clock timers.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date, effecttsgo/global-timers -- Spawns the local tandem/scribe tail process and coalesces speech batches on wall-clock timers.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -31,26 +31,26 @@ const MAX_CHILD_WAIT_SLICES = 4;
 
 export const SCRIBE_TAIL_HELP_GUIDE = `# t3_scribe_tail: Progressive Disclosure Guide
 
-Zero-spam live Scribe recording watcher for ALL T3 providers (Anthropic, Antigravity, Codex, Pi).
+Zero-spam live Tandem (formerly Scribe) recording watcher for ALL T3 providers (Anthropic, Antigravity, Codex, Pi).
 
 ## How it works (0 tokens while quiet, zero ack spam in Thread A)
-1. \`com.scribe.mirror\` deterministically writes finalized segments to \`~/Scribe/current/events.jsonl\` (0 tokens).
-2. T3's local server spawns one OS child process (\`scribe tail --lines 0 --json\`), burning 0 LLM calls while nobody is speaking.
+1. Tandem's mirror (\`com.scribe.mirror\`) deterministically writes finalized segments to \`~/Scribe/current/events.jsonl\` (0 tokens).
+2. T3's local server spawns one OS child process (\`tandem app read tail --lines 0 --json\`, falling back to \`scribe tail --lines 0 --json\`), burning 0 LLM calls while nobody is speaking.
 3. Only when new speech lands (coalesced over a 4 s pause and single-flight drained while the watcher is busy), T3 sends a **silent** batch to a dedicated non-waking child subagent thread running **Gemini 4 Hydrogen** (\`${DEFAULT_SCRIBE_TAIL_MODEL}\` minimum, never Flash).
-4. All tailing, filtering, and \`ack\` replies stay silently inside that child thread (zero \`Scribe Tail ack\` timeline cards, zero \`delegated tasks finished\` wakes, zero empty \`…\` turns in Thread A). The child wakes Thread A via \`t3_thread_send\` only when something genuinely matters.
+4. All tailing, filtering, and \`ack\` replies stay silently inside that child thread (zero \`Tandem Tail ack\` timeline cards, zero \`delegated tasks finished\` wakes, zero empty \`…\` turns in Thread A). The child wakes Thread A via \`t3_thread_send\` only when something genuinely matters.
 
 ## Actions
 - \`start\`: Start watching (optional \`context\`, \`flags\`, \`logTo\`, \`recording\`: \`"current" | "all" | "<number|id>"\`, \`heartbeatSeconds\`, \`model\`).
   Omit \`context\` to let the subagent follow along, infer what Michael wants, and adapt dynamically.
-  \`recording: "all"\` tails every live Scribe recording across devices (at most one active \`"all"\` watcher per server).
+  \`recording: "all"\` tails every live Tandem recording across devices (at most one active \`"all"\` watcher per server).
   \`heartbeatSeconds\` defaults to \`0\` (off) so active speech never sends unsolicited heartbeat pings.
 - \`update\`: Dynamically adapt \`context\`, \`flags\` (topics/keywords to flag), \`logTo\` (e.g. \`issues:#3238\`, \`handoff\`, \`decisions\`), or \`heartbeatSeconds\` mid-recording without restarting.
 - \`status\`: Inspect active watcher, child thread link, model, flags, log destinations, and batch count.
-- \`stop\`: Kill the local \`scribe tail\` process and cancel the child subagent.
+- \`stop\`: Kill the local tail process and cancel the child subagent.
 - \`help\`: Return this guide.
 
 ## Common things Michael asks for while tailing
-- Filing/updating Scribe issues (\`issues\`) with verbatim quotes + \`--said R:A-B\`
+- Filing/updating Tandem issues (\`issues\`) with verbatim quotes + \`--said R:A-B\`
 - Flagging specific topics or decisions as they come up in conversation
 - Running quick background research/lookups without interrupting the main conversation
 - Passive riffing on software architecture, DEA/Foldkit, or UI ideas
@@ -166,8 +166,25 @@ export interface ScribeTailDependencies {
   readonly batchMaxWaitMs?: number;
 }
 
+function defaultTandemBin(): string {
+  return NodePath.join(NodeOS.homedir(), ".local", "bin", "tandem");
+}
+
 function defaultScribeBin(): string {
   return NodePath.join(NodeOS.homedir(), "Scribe", "bin", "scribe");
+}
+
+function isTandemCliBin(binPath: string): boolean {
+  return NodePath.basename(binPath).toLowerCase() === "tandem";
+}
+
+function tailSubcommandPrefix(binPath: string): ReadonlyArray<string> {
+  return isTandemCliBin(binPath) ? ["app", "read", "tail"] : ["tail"];
+}
+
+function resolveDefaultTailBin(): string {
+  const tandemBin = defaultTandemBin();
+  return NodeFS.existsSync(tandemBin) ? tandemBin : defaultScribeBin();
 }
 
 const MAX_STDERR_CHARS = 4_096;
@@ -249,7 +266,7 @@ function defaultSyncCliContext(
 ): void {
   if (!NodeFS.existsSync(scribeBin)) return;
   const args = [
-    "tail",
+    ...tailSubcommandPrefix(scribeBin),
     "context",
     "set",
     "--name",
@@ -319,13 +336,13 @@ export function buildScribeTailSubagentPrompt(input: {
       ? "ONLY for asks, flagged topics, decisions, bugs, tasks, developing conceptual/architectural threads, or the explicitly requested active heartbeat."
       : "ONLY for genuine asks, flagged topics, decisions, bugs, tasks, or actionable feedback relevant to the parent thread. Never send periodic heartbeats or 'still listening' pings.";
   const watchingLine = isAllRecordings
-    ? "- T3's local backend is already running a 0-token `scribe tail --recording all` process across all live Scribe recordings (each speech line carries `[rec:<id>]`)."
-    : "- T3's local backend is already running a 0-token `scribe tail` process watching `~/Scribe/current/events.jsonl` (or the requested recording).";
+    ? "- T3's local backend is already running a 0-token `tandem app read tail --recording all` (or legacy `scribe tail --recording all`) process across all live Tandem recordings (each speech line carries `[rec:<id>]`)."
+    : "- T3's local backend is already running a 0-token `tandem app read tail` (or legacy `scribe tail`) process watching `~/Scribe/current/events.jsonl` (or the requested recording).";
   const citationRule = isAllRecordings
     ? "2. Every update sent to the parent thread MUST include: verbatim quote, speaker, recording ID + segment `[rec:<id>] #A–#B`, and timestamp/age."
     : "2. Every update sent to the parent thread MUST include: verbatim quote, speaker, segment `#A–#B` (plus recording ID when tagged), and timestamp/age.";
   const lines = [
-    `You are the dedicated Scribe Live Tail silent filter subagent for parent thread \`${input.parentThreadId}\` (recording: \`${input.recording}\`).`,
+    `You are the dedicated Tandem Live Tail silent filter subagent for parent thread \`${input.parentThreadId}\` (recording: \`${input.recording}\`).`,
     "",
     "How speech reaches you (0 tokens while quiet, silent in Thread A):",
     watchingLine,
@@ -340,7 +357,7 @@ export function buildScribeTailSubagentPrompt(input: {
     "Current adaptive context:",
     `- Focus/context: ${input.state.context ?? "(adaptive default: follow along, infer what Michael wants done, and adapt dynamically as he describes what he wants)"}`,
     `- Dynamic flags to highlight: ${input.state.flags.length > 0 ? input.state.flags.join(", ") : "(none yet; add dynamically if Michael says to watch/flag something)"}`,
-    `- Logging destinations: ${input.state.logTo.length > 0 ? input.state.logTo.join(", ") : "(none set; use standard Scribe issues/decisions when asked)"}`,
+    `- Logging destinations: ${input.state.logTo.length > 0 ? input.state.logTo.join(", ") : "(none set; use standard Tandem issues/decisions when asked)"}`,
     heartbeatLine,
     "",
     "Rules:",
@@ -349,7 +366,7 @@ export function buildScribeTailSubagentPrompt(input: {
     "3. Dynamic adaptation & standing rules: if Michael speaks a new standing rule, behavioral transform, watch/flag topic, verbosity change, or logging destination aloud (e.g., 'translate all my asks into Pig Latin before doing them', 'flag dark mode', 'log decisions to #3238'), immediately persist it via `t3_scribe_tail({ action: \"update\", threadId: \"" +
       input.parentThreadId +
       '", context: "...", flags: [...], logTo: [...] })`, AND explicitly carry any active standing rule/transform inside every wake message sent to the parent thread so the parent executes under that rule.',
-    '4. Progressive disclosure: call `t3_scribe_tail({ action: "help" })` or `/Users/blackflag/Scribe/bin/scribe tail guide` if you need full examples or logging conventions.',
+    '4. Progressive disclosure: call `t3_scribe_tail({ action: "help" })` or `/Users/blackflag/.local/bin/tandem app read tail guide` (legacy: `/Users/blackflag/Scribe/bin/scribe tail guide`) if you need full examples or logging conventions.',
   ];
   return lines.join("\n");
 }
@@ -411,7 +428,7 @@ export function formatSpeechBatchMessage(
     return `${recTag}${idx} ${time} ${speaker}${record.text ?? ""}`.trim();
   });
   const header = [
-    `[scribe-tail batch · ${records.length} line${records.length === 1 ? "" : "s"}${options?.recording === "all" ? " · recording:all" : ""}]`,
+    `[tandem-tail batch · ${records.length} line${records.length === 1 ? "" : "s"}${options?.recording === "all" ? " · recording:all" : ""}]`,
     ...(state.context ? [`Active context/rules: ${state.context}`] : []),
     ...(state.flags.length > 0 ? [`Active flags: ${state.flags.join(", ")}`] : []),
     ...(state.logTo.length > 0 ? [`Log targets: ${state.logTo.join(", ")}`] : []),
@@ -554,8 +571,8 @@ export function parseTailStreamLine(raw: string): ScribeTailRecord | null {
 function formatTailExitMessage(recording: string, code: number | null, stderr: string): string {
   const detail = stderr.trim();
   return detail.length > 0
-    ? `Scribe tail process for recording "${recording}" exited early (code ${code ?? "unknown"}): ${detail}`
-    : `Scribe tail process for recording "${recording}" exited early (code ${code ?? "unknown"}).`;
+    ? `Tandem tail process for recording "${recording}" exited early (code ${code ?? "unknown"}): ${detail}`
+    : `Tandem tail process for recording "${recording}" exited early (code ${code ?? "unknown"}).`;
 }
 
 function dedupeList(items: ReadonlyArray<string> | undefined): ReadonlyArray<string> {
@@ -581,7 +598,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
     ThreadManagementService.ThreadManagementService,
   );
 
-  const scribeBin = deps.scribeBin ?? defaultScribeBin();
+  const scribeBin = deps.scribeBin ?? resolveDefaultTailBin();
   const spawnTail = deps.spawnTail ?? defaultSpawnTail;
   const syncCliContext = deps.syncCliContext ?? defaultSyncCliContext;
   const batchQuietMs = deps.batchQuietMs ?? DEFAULT_BATCH_QUIET_MS;
@@ -791,7 +808,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
         if (otherAllOwner !== undefined) {
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
-            message: `Another thread ("${otherAllOwner}") already has an active Scribe tail watcher with recording "all". Stop that watcher first or pass a specific recording.`,
+            message: `Another thread ("${otherAllOwner}") already has an active Tandem tail watcher with recording "all". Stop that watcher first or pass a specific recording.`,
           });
         }
       }
@@ -802,7 +819,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
         yield* orchestrator
           .cancelTask(existing.scope, {
             taskId: existing.taskId,
-            reason: "Restarting Scribe live tail watcher",
+            reason: "Restarting Tandem live tail watcher",
           })
           .pipe(Effect.ignore);
       }
@@ -841,7 +858,14 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
         const contextName = `t3-${String(threadId).slice(0, 12)}`;
         syncCliContext(scribeBin, contextName, state);
 
-        const tailArgs = ["tail", "--recording", recording, "--lines", "0", "--json"];
+        const tailArgs = [
+          ...tailSubcommandPrefix(scribeBin),
+          "--recording",
+          recording,
+          "--lines",
+          "0",
+          "--json",
+        ];
         const tailProcess = spawnTail(scribeBin, tailArgs);
         proc = tailProcess;
         let capturedStderr = "";
@@ -882,7 +906,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
               orchestrator
                 .cancelTask(active.scope, {
                   taskId: active.taskId,
-                  reason: "Scribe tail process exited",
+                  reason: "Tandem tail process exited",
                 })
                 .pipe(Effect.ignore),
             );
@@ -909,7 +933,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
         }
 
         const delegated = yield* orchestrator.delegateTask(scope, {
-          title: `Scribe Tail (${recording})`,
+          title: `Tandem Tail (${recording})`,
           task: buildScribeTailSubagentPrompt({ parentThreadId: threadId, recording, state }),
           mode: "async",
           silent: true,
@@ -929,7 +953,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
           yield* orchestrator
             .cancelTask(scope, {
               taskId: delegated.taskId,
-              reason: "Scribe tail process exited during startup",
+              reason: "Tandem tail process exited during startup",
             })
             .pipe(Effect.ignore);
           const msg = formatTailExitMessage(
@@ -949,7 +973,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
           tailProcess.kill();
           return yield* new OrchestratorMcpFailure({
             code: "orchestration_error",
-            message: "Delegated Scribe tail subagent did not return a childThreadId.",
+            message: "Delegated Tandem tail subagent did not return a childThreadId.",
           });
         }
         const childThreadLink = delegated.link ?? String(childThreadId);
@@ -1100,7 +1124,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
       if (!watcher) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
-          message: `No active Scribe tail watcher on thread "${threadId}". Call action "start" first.`,
+          message: `No active Tandem tail watcher on thread "${threadId}". Call action "start" first.`,
         });
       }
       const nextState: ScribeTailAdaptiveState = {
@@ -1123,7 +1147,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
           mode: "auto",
           silent: true,
           message: [
-            "[scribe-tail adaptive context updated]",
+            "[tandem-tail adaptive context updated]",
             `- Focus/context: ${nextState.context ?? "(adaptive default)"}`,
             `- Flags: ${nextState.flags.length > 0 ? nextState.flags.join(", ") : "(none)"}`,
             `- Log targets: ${nextState.logTo.length > 0 ? nextState.logTo.join(", ") : "(none)"}`,
@@ -1155,7 +1179,7 @@ export const make = Effect.fn("ScribeTailService.make")(function* (
       yield* orchestrator
         .cancelTask(scope, {
           taskId: watcher.taskId,
-          reason: "Stopped Scribe live tail watcher",
+          reason: "Stopped Tandem live tail watcher",
         })
         .pipe(Effect.ignore);
       return { stopped: true, threadId, childThreadId: watcher.childThreadId };

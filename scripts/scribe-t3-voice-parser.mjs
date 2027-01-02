@@ -61,7 +61,7 @@ function parseSmallCount(token) {
 }
 
 /**
- * Speaker filter matching Scribe's `isHis` + excluding known other named speakers.
+ * Speaker filter matching Tandem's `isHis` + excluding known other named speakers.
  * Accepts self speaker label from meta.json (e.g. "🧢"), generic "speaker N" labels,
  * or blank speaker labels; rejects system audio, broadcasts, replays, and named others
  * like "Mrs Rachel" or "Mr Aaron".
