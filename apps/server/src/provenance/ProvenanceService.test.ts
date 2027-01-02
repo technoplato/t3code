@@ -183,22 +183,14 @@ describe("ProvenanceService", () => {
               })}
             )
           `;
-        yield* seedThread(
-          rootId,
-          "chief",
-          "user",
-          "2027-01-02T01:00:00.000Z",
-          null,
-          { promotedAt: "2027-01-02T01:00:00.000Z", kind: "chief" },
-        );
-        yield* seedThread(
-          captainId,
-          "captain t3",
-          "user",
-          "2027-01-02T01:05:00.000Z",
-          rootId,
-          { promotedAt: "2027-01-02T01:05:00.000Z", kind: "project" },
-        );
+        yield* seedThread(rootId, "chief", "user", "2027-01-02T01:00:00.000Z", null, {
+          promotedAt: "2027-01-02T01:00:00.000Z",
+          kind: "chief",
+        });
+        yield* seedThread(captainId, "captain t3", "user", "2027-01-02T01:05:00.000Z", rootId, {
+          promotedAt: "2027-01-02T01:05:00.000Z",
+          kind: "project",
+        });
         yield* seedThread(
           workerId,
           "Implement #5090",
@@ -320,9 +312,7 @@ describe("ProvenanceService", () => {
           recorded!.promptText,
           "Track end-to-end provenance across all providers.",
         );
-        assert.isFalse(
-          recorded!.prompts.some((p) => p.text.includes("Future unrelated request")),
-        );
+        assert.isFalse(recorded!.prompts.some((p) => p.text.includes("Future unrelated request")));
         // Tandem matched the 01:15:00Z prompt moment, NOT the 01:40:00Z worker completion chatter!
         assert.strictEqual(recorded!.tandemMoments.length, 1);
         assert.include(recorded!.tandemMoments[0]!.excerpt, "trace back to the recording");
@@ -339,7 +329,7 @@ describe("ProvenanceService", () => {
 
         // Now explicitly opt into `t3.provenance.notes = local` and verify local-only Git Notes.
         yield* git(repoDir, ["config", "--local", "t3.provenance.notes", "local"]);
-        yield* fs.writeFileString(path.join(repoDir, "app.ts"), 'export const v = 2;\n');
+        yield* fs.writeFileString(path.join(repoDir, "app.ts"), "export const v = 2;\n");
         yield* git(repoDir, ["add", "app.ts"]);
         yield* git(repoDir, ["commit", "-m", "feat: local note"]);
         const localSha = (yield* git(repoDir, ["rev-parse", "HEAD"])).stdout.trim();

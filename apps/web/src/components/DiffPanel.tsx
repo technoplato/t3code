@@ -1160,37 +1160,6 @@ export default function DiffPanel({
     }
   }, [collapseScopeKey, selectedFilePath, selectedFileRevealRequestId, revealDiffFile]);
 
-  const primaryProvenanceCwd = diffPathRepositoryRoot ?? activeCwd;
-  const primaryProvenancePaths = Array.from(
-    new Set(
-      codeViewFiles.flatMap(({ filePath }) => {
-        const repositoryFile = repositoryFileTarget(filePath);
-        const targetCwd = repositoryFile?.cwd ?? primaryProvenanceCwd;
-        if (targetCwd !== primaryProvenanceCwd) return [];
-        const targetPath = repositoryFile?.path ?? filePath;
-        return targetPath.length > 0 ? [targetPath] : [];
-      }),
-    ),
-  )
-    .toSorted()
-    .slice(0, 500);
-  const provenanceFilesQuery = useEnvironmentQuery(
-    visible &&
-      canReadFiles &&
-      activeThread != null &&
-      primaryProvenanceCwd !== undefined &&
-      primaryProvenancePaths.length > 0
-      ? provenanceEnvironment.files({
-          environmentId: activeThread.environmentId,
-          input: {
-            cwd: primaryProvenanceCwd,
-            relativePaths: primaryProvenancePaths,
-          },
-        })
-      : null,
-  );
-  const provenanceFileSet = new Set(provenanceFilesQuery.data?.paths ?? []);
-
   // A tracked repository's file is named from the thread's folder; on disk it belongs to the
   // repository's own folder, which may sit outside the thread's.
   const repositoryFileTarget = (filePath: string) => {
@@ -1225,6 +1194,36 @@ export default function DiffPanel({
       )?.cwd,
     };
   };
+  const primaryProvenanceCwd = diffPathRepositoryRoot ?? activeCwd;
+  const primaryProvenancePaths = Array.from(
+    new Set(
+      codeViewFiles.flatMap(({ filePath }) => {
+        const repositoryFile = repositoryFileTarget(filePath);
+        const targetCwd = repositoryFile?.cwd ?? primaryProvenanceCwd;
+        if (targetCwd !== primaryProvenanceCwd) return [];
+        const targetPath = repositoryFile?.path ?? filePath;
+        return targetPath.length > 0 ? [targetPath] : [];
+      }),
+    ),
+  )
+    .toSorted()
+    .slice(0, 500);
+  const provenanceFilesQuery = useEnvironmentQuery(
+    visible &&
+      canReadFiles &&
+      activeThread != null &&
+      primaryProvenanceCwd !== undefined &&
+      primaryProvenancePaths.length > 0
+      ? provenanceEnvironment.files({
+          environmentId: activeThread.environmentId,
+          input: {
+            cwd: primaryProvenanceCwd,
+            relativePaths: primaryProvenancePaths,
+          },
+        })
+      : null,
+  );
+  const provenanceFileSet = new Set(provenanceFilesQuery.data?.paths ?? []);
   // Only uncommitted and branch changes end at the working tree, the one version that can be shown.
   const workingTreeImagePath = (filePath: string) => {
     if (
@@ -2170,7 +2169,8 @@ export default function DiffPanel({
                       const path = resolveFileDiffPath(fileDiff);
                       const state = fileStates.get(path);
                       const repositoryFile = repositoryFileTarget(path);
-                      const provenanceCwd = repositoryFile?.cwd ?? diffPathRepositoryRoot ?? activeCwd;
+                      const provenanceCwd =
+                        repositoryFile?.cwd ?? diffPathRepositoryRoot ?? activeCwd;
                       const provenancePath = repositoryFile?.path ?? path;
                       const hasProvenance =
                         canReadFiles &&

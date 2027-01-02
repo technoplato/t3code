@@ -390,17 +390,14 @@ export function ThreadReviewScreen(props?: { readonly inspector?: ThreadReviewIn
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
   const [visibleFileId, setVisibleFileId] = useState<string | null>(null);
   const [debouncedVisibleFileId, setDebouncedVisibleFileId] = useState<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces scroll-driven visibleFileId so rapid scrolling never fires per-file provenance RPCs
   useEffect(() => {
-    if (visibleFileId === null) {
-      setDebouncedVisibleFileId(null);
-      return;
-    }
+    if (visibleFileId === null) return;
     const timer = setTimeout(() => setDebouncedVisibleFileId(visibleFileId), 250);
     return () => clearTimeout(timer);
   }, [visibleFileId]);
+  const settledVisibleFileId = visibleFileId === null ? null : debouncedVisibleFileId;
   const [provenanceOpen, setProvenanceOpen] = useState(false);
-  const activeFileId = debouncedVisibleFileId ?? selectedFileId;
+  const activeFileId = settledVisibleFileId ?? selectedFileId;
   const activeReviewFile =
     (activeFileId !== null ? data.files.find((file) => file.id === activeFileId) : undefined) ??
     data.files[0];

@@ -63,7 +63,10 @@ export function normalizeRepoRelativePath(value: string): string {
   return normalized;
 }
 
-function readQuotedToken(text: string, start: number): { readonly token: string; readonly end: number } {
+function readQuotedToken(
+  text: string,
+  start: number,
+): { readonly token: string; readonly end: number } {
   let end = start + 1;
   while (end < text.length) {
     if (text[end] === "\\" && end + 1 < text.length) {
@@ -155,11 +158,8 @@ function parseBinaryFilesLine(line: string): string | null {
 }
 
 /**
- * Parses `git diff --unified=0` / `git diff-tree -p --unified=0` output into
- * merged, sorted Agent-Trace-compatible `{ path, startLine, endLine }` spans.
- * Deleted, binary, or mode-only files without added lines emit a file-level `{ startLine: 0, endLine: 0 }` span.
- * Deletions inside a still-existing file anchor at `Math.max(1, newStart)` so deleting line 1
- * never produces a wildcard `0-0` span.
+ * Parses `git diff --unified=0` into merged, sorted `{ path, startLine, endLine }` spans.
+ * Deleted/binary/mode-only files emit `0-0`; in-file deletions anchor at `Math.max(1, newStart)`.
  */
 export function parseUnifiedZeroDiffSpans(diffOutput: string): ReadonlyArray<Span> {
   if (diffOutput.trim().length === 0) return [];

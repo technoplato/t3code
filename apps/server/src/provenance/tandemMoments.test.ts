@@ -165,14 +165,15 @@ describe("tandemMoments", () => {
       const lines: string[] = [];
       const pad = "x".repeat(220);
       for (let sec = 10; sec <= 3200; sec += 1) {
+        const isTarget = sec === 600 || sec === 3190;
         lines.push(
           JSON.stringify({
             id: `seg-${sec}`,
             start: sec,
             atMs: recStartMs + sec * 1000,
             isFinal: true,
-            speaker: 18,
-            speakerLabel: "🎩",
+            speaker: isTarget ? 18 : 59,
+            speakerLabel: isTarget ? "🎩" : "🍏",
             text:
               sec === 600
                 ? "Historical middle prompt speech."
@@ -192,10 +193,7 @@ describe("tandemMoments", () => {
         recordingsDir: recordingsRoot,
       });
       assert.isAtLeast(tailMoments.length, 1);
-      assert.include(
-        tailMoments.map((m) => m.excerpt).join(" "),
-        "Fresh tail prompt speech.",
-      );
+      assert.include(tailMoments.map((m) => m.excerpt).join(" "), "Fresh tail prompt speech.");
 
       const middleMoments = yield* findTandemMoments({
         windowStartMs: recStartMs + 602_000,

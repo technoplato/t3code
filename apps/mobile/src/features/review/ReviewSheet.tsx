@@ -643,20 +643,21 @@ export function ReviewSheet(props: ReviewSheetProps) {
   const [debouncedVisibleFileId, setDebouncedVisibleFileId] = useState<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- debounces scroll-driven visibleFileId so rapid scrolling never fires per-file provenance RPCs
   useEffect(() => {
-    if (visibleFileId === null) {
-      setDebouncedVisibleFileId(null);
-      return;
-    }
+    if (visibleFileId === null) return;
     const timer = setTimeout(() => setDebouncedVisibleFileId(visibleFileId), 250);
     return () => clearTimeout(timer);
   }, [visibleFileId]);
+  const settledVisibleFileId = visibleFileId === null ? null : debouncedVisibleFileId;
   const [provenanceOpen, setProvenanceOpen] = useState(false);
   const activeReviewFile =
-    (debouncedVisibleFileId !== null
-      ? nativeReviewDiffData.files.find((file) => file.id === debouncedVisibleFileId)
+    (settledVisibleFileId !== null
+      ? nativeReviewDiffData.files.find((file) => file.id === settledVisibleFileId)
       : undefined) ?? nativeReviewDiffData.files[0];
   const provenanceQuery = useEnvironmentQuery(
-    isEnvironmentReady && canReadFiles && selectedThreadCwd !== null && activeReviewFile !== undefined
+    isEnvironmentReady &&
+      canReadFiles &&
+      selectedThreadCwd !== null &&
+      activeReviewFile !== undefined
       ? provenanceEnvironment.lookup({
           environmentId,
           input: { cwd: selectedThreadCwd, relativePath: activeReviewFile.path, limit: 12 },

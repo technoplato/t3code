@@ -95,13 +95,13 @@ export function FileProvenanceSheet(props: {
                 description={
                   entry.kind === "commit" && entry.commitSubject ? entry.commitSubject : undefined
                 }
-                onPress={rootTarget ? () => openThread(rootTarget, rootTitle) : undefined}
+                {...(rootTarget ? { onPress: () => openThread(rootTarget, rootTitle) } : {})}
               />
               {hasSeparateWorker ? (
                 <ListRow
                   icon="bubble.left"
                   label={gt`Worker thread`}
-                  onPress={workerTarget ? () => openThread(workerTarget, null) : undefined}
+                  {...(workerTarget ? { onPress: () => openThread(workerTarget, null) } : {})}
                 />
               ) : null}
               {safeMoments.map(({ moment, safeUrl, key }) => (

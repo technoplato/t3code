@@ -99,9 +99,9 @@ describe("client-runtime provenance helpers", () => {
   });
 
   it("strictly validates https:// external URLs and produces unique moment keys", () => {
-    expect(
-      safeProvenanceExternalUrl("https://og.pisspoursoftware.xyz/recording/1?t=42"),
-    ).toBe("https://og.pisspoursoftware.xyz/recording/1?t=42");
+    expect(safeProvenanceExternalUrl("https://og.pisspoursoftware.xyz/recording/1?t=42")).toBe(
+      "https://og.pisspoursoftware.xyz/recording/1?t=42",
+    );
     expect(safeProvenanceExternalUrl("javascript:alert(1)")).toBeNull();
     expect(safeProvenanceExternalUrl("http://og.pisspoursoftware.xyz/recording/1")).toBeNull();
     expect(safeProvenanceExternalUrl("file:///etc/passwd")).toBeNull();

@@ -1,8 +1,8 @@
-import * as NodeFs from "node:fs/promises";
 import type { Moment } from "@t3tools/contracts/provenance";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
@@ -17,6 +17,7 @@ const MOMENT_CLUSTER_GAP_SEC = 18;
 const MAX_TRANSCRIPT_READ_BYTES = 512 * 1024;
 const BINARY_SEARCH_PROBE_BYTES = 64 * 1024;
 const MAX_BINARY_SEARCH_PROBES = 8;
+const FILE_READ_CHUNK_BYTES = 65_536;
 
 const RecordingMetaSchema = Schema.Struct({
   id: Schema.String,
@@ -123,7 +124,11 @@ function extractLineTimestampMs(
   return parseTimestampMs(line.atMs, line.at) ?? Math.round(recStartMs + startSec * 1000);
 }
 
-function firstTimestampInSlice(slice: string, recStartMs: number, skipPartialFirstLine: boolean): number | null {
+function firstTimestampInSlice(
+  slice: string,
+  recStartMs: number,
+  skipPartialFirstLine: boolean,
+): number | null {
   const lines = slice.split(/\r?\n/);
   const startIdx = skipPartialFirstLine ? 1 : 0;
   for (let index = startIdx; index < lines.length; index += 1) {
@@ -137,84 +142,96 @@ function firstTimestampInSlice(slice: string, recStartMs: number, skipPartialFir
   return null;
 }
 
-async function readChunkUtf8(
-  handle: NodeFs.FileHandle,
+const readFileChunkUtf8 = Effect.fnUntraced(function* (
+  file: FileSystem.File,
   offset: number,
   length: number,
-): Promise<string> {
-  const buf = Buffer.allocUnsafe(length);
-  const { bytesRead } = await handle.read(buf, 0, length, offset);
-  return buf.subarray(0, bytesRead).toString("utf8");
-}
+) {
+  yield* file.seek(BigInt(offset), "start");
+  const chunks: Uint8Array[] = [];
+  let remaining = length;
+  while (remaining > 0) {
+    const toRead = Math.min(remaining, FILE_READ_CHUNK_BYTES);
+    const chunk = yield* file.readAlloc(toRead);
+    if (Option.isNone(chunk) || chunk.value.byteLength === 0) break;
+    chunks.push(chunk.value);
+    remaining -= chunk.value.byteLength;
+  }
+  const totalBytes = chunks.reduce((sum, item) => sum + item.byteLength, 0);
+  const merged = new Uint8Array(totalBytes);
+  let cursor = 0;
+  for (const item of chunks) {
+    merged.set(item, cursor);
+    cursor += item.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+});
 
 /**
- * Bounded async read of `transcript.jsonl` so multi-megabyte live recordings never stall the
- * server event loop. Reads the tail window first (covering live turns in 1 bounded read) and
- * uses at most 8 small probes to locate older windows inside large files.
+ * Bounded Effect FileSystem read of `transcript.jsonl` so multi-megabyte live recordings never
+ * stall the server: reads the tail window first and probes at most 8 times for older timestamps.
  */
-async function readBoundedTranscriptSlice(
+const readBoundedTranscriptSlice = Effect.fn("Provenance.readBoundedTranscriptSlice")(function* (
   transcriptPath: string,
   recStartMs: number,
   startMs: number,
   endMs: number,
-): Promise<string | null> {
-  let handle: NodeFs.FileHandle | null = null;
-  try {
-    handle = await NodeFs.open(transcriptPath, "r");
-    const info = await handle.stat();
-    const fileSize = info.size;
-    if (fileSize <= 0) return "";
-    if (fileSize <= MAX_TRANSCRIPT_READ_BYTES) {
-      return await readChunkUtf8(handle, 0, fileSize);
-    }
-
-    const tailOffset = fileSize - MAX_TRANSCRIPT_READ_BYTES;
-    const tailText = await readChunkUtf8(handle, tailOffset, MAX_TRANSCRIPT_READ_BYTES);
-    const tailFirstTs = firstTimestampInSlice(tailText, recStartMs, true);
-    if (tailFirstTs === null || tailFirstTs <= startMs) {
-      const firstNewline = tailText.indexOf("\n");
-      return firstNewline === -1 ? tailText : tailText.slice(firstNewline + 1);
-    }
-    if (tailFirstTs <= endMs) {
-      // Window straddles the tail boundary: back up one chunk so we cover both sides within cap.
-      const backOffset = Math.max(0, tailOffset - MAX_TRANSCRIPT_READ_BYTES / 2);
-      const windowLen = Math.min(MAX_TRANSCRIPT_READ_BYTES, fileSize - backOffset);
-      const text = await readChunkUtf8(handle, backOffset, windowLen);
-      if (backOffset === 0) return text;
-      const nl = text.indexOf("\n");
-      return nl === -1 ? text : text.slice(nl + 1);
-    }
-
-    // Window is earlier in a large recording: binary search with bounded probes.
-    let low = 0;
-    let high = tailOffset;
-    for (let probe = 0; probe < MAX_BINARY_SEARCH_PROBES && high - low > MAX_TRANSCRIPT_READ_BYTES / 2; probe += 1) {
-      const mid = Math.floor((low + high) / 2);
-      const probeLen = Math.min(BINARY_SEARCH_PROBE_BYTES, fileSize - mid);
-      const probeText = await readChunkUtf8(handle, mid, probeLen);
-      const probeTs = firstTimestampInSlice(probeText, recStartMs, mid > 0);
-      if (probeTs === null) break;
-      if (probeTs < startMs) {
-        low = mid;
-      } else {
-        high = mid;
+) {
+  const fileSystem = yield* FileSystem.FileSystem;
+  return yield* Effect.scoped(
+    Effect.gen(function* () {
+      const file = yield* fileSystem.open(transcriptPath, { flag: "r" });
+      const info = yield* file.stat;
+      const fileSize = Number(info.size);
+      if (!Number.isFinite(fileSize) || fileSize <= 0) return "";
+      if (fileSize <= MAX_TRANSCRIPT_READ_BYTES) {
+        return yield* readFileChunkUtf8(file, 0, fileSize);
       }
-    }
 
-    const finalOffset = Math.max(0, low);
-    const finalLen = Math.min(MAX_TRANSCRIPT_READ_BYTES, fileSize - finalOffset);
-    const finalText = await readChunkUtf8(handle, finalOffset, finalLen);
-    if (finalOffset === 0) return finalText;
-    const firstNewline = finalText.indexOf("\n");
-    return firstNewline === -1 ? finalText : finalText.slice(firstNewline + 1);
-  } catch {
-    return null;
-  } finally {
-    if (handle !== null) {
-      await handle.close().catch(() => undefined);
-    }
-  }
-}
+      const tailOffset = fileSize - MAX_TRANSCRIPT_READ_BYTES;
+      const tailText = yield* readFileChunkUtf8(file, tailOffset, MAX_TRANSCRIPT_READ_BYTES);
+      const tailFirstTs = firstTimestampInSlice(tailText, recStartMs, true);
+      if (tailFirstTs === null || tailFirstTs <= startMs) {
+        const firstNewline = tailText.indexOf("\n");
+        return firstNewline === -1 ? tailText : tailText.slice(firstNewline + 1);
+      }
+      if (tailFirstTs <= endMs) {
+        const backOffset = Math.max(0, tailOffset - MAX_TRANSCRIPT_READ_BYTES / 2);
+        const windowLen = Math.min(MAX_TRANSCRIPT_READ_BYTES, fileSize - backOffset);
+        const text = yield* readFileChunkUtf8(file, backOffset, windowLen);
+        if (backOffset === 0) return text;
+        const nl = text.indexOf("\n");
+        return nl === -1 ? text : text.slice(nl + 1);
+      }
+
+      let low = 0;
+      let high = tailOffset;
+      for (
+        let probe = 0;
+        probe < MAX_BINARY_SEARCH_PROBES && high - low > MAX_TRANSCRIPT_READ_BYTES / 2;
+        probe += 1
+      ) {
+        const mid = Math.floor((low + high) / 2);
+        const probeLen = Math.min(BINARY_SEARCH_PROBE_BYTES, fileSize - mid);
+        const probeText = yield* readFileChunkUtf8(file, mid, probeLen);
+        const probeTs = firstTimestampInSlice(probeText, recStartMs, mid > 0);
+        if (probeTs === null) break;
+        if (probeTs < startMs) {
+          low = mid;
+        } else {
+          high = mid;
+        }
+      }
+
+      const finalOffset = Math.max(0, low);
+      const finalLen = Math.min(MAX_TRANSCRIPT_READ_BYTES, fileSize - finalOffset);
+      const finalText = yield* readFileChunkUtf8(file, finalOffset, finalLen);
+      if (finalOffset === 0) return finalText;
+      const firstNewline = finalText.indexOf("\n");
+      return firstNewline === -1 ? finalText : finalText.slice(firstNewline + 1);
+    }),
+  ).pipe(Effect.orElseSucceed(() => null));
+});
 
 interface ParsedSegment {
   readonly sectionId: string | undefined;
@@ -323,9 +340,7 @@ const resolveCandidateRecordingsDirs = Effect.fnUntraced(function* (override?: s
 
 /**
  * Read-only lookup of speaker-filtered (`his: true` / `🎩`) Tandem speech moments overlapping
- * `[windowStartMs - lookback, windowEndMs + grace]`.
- * Gracefully returns `[]` when Tandem is not installed or when no matching human speech segments
- * overlap the window (never fabricates fallback moments for silent/unrelated recordings).
+ * `[windowStartMs - lookback, windowEndMs + grace]`. Returns `[]` when no matching speech exists.
  */
 export const findTandemMoments = Effect.fn("Provenance.findTandemMoments")(function* (
   input: TandemMomentLookupInput,
@@ -395,9 +410,12 @@ export const findTandemMoments = Effect.fn("Provenance.findTandemMoments")(funct
 
     const title = meta.title?.trim() || undefined;
     const transcriptPath = path.join(folderPath, "transcript.jsonl");
-    const transcriptSlice = yield* Effect.tryPromise(() =>
-      readBoundedTranscriptSlice(transcriptPath, recStartMs, startMs, endMs),
-    ).pipe(Effect.orElseSucceed(() => null));
+    const transcriptSlice = yield* readBoundedTranscriptSlice(
+      transcriptPath,
+      recStartMs,
+      startMs,
+      endMs,
+    );
     if (transcriptSlice === null || transcriptSlice.length === 0) continue;
 
     const matchedSegments = parseMatchingSegments(transcriptSlice, recStartMs, startMs, endMs);

@@ -132,9 +132,9 @@ describe("Provenance versioned ADT contracts", () => {
     for (const badSha of ["--option", "abc%", "a_b_c", "HEAD", "xyz1234", "123"]) {
       expect(Exit.isFailure(decodeLookupInputExit({ cwd: "/repo", commitSha: badSha }))).toBe(true);
     }
-    expect(
-      Exit.isSuccess(decodeLookupInputExit({ cwd: "/repo", commitSha: "abc1234" })),
-    ).toBe(true);
+    expect(Exit.isSuccess(decodeLookupInputExit({ cwd: "/repo", commitSha: "abc1234" }))).toBe(
+      true,
+    );
   });
 
   it("round-trips full and allow-list scrubbed Git Notes plus RPC lookup/files payloads", () => {

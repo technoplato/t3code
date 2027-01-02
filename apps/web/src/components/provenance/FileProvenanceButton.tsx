@@ -20,7 +20,7 @@ import {
   HistoryIcon,
   MessagesSquareIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
 import { Button } from "~/components/ui/button";
@@ -56,7 +56,8 @@ function ProvenanceThreadAction(props: {
   readonly viaEnvironmentId: EnvironmentId;
   readonly link: string;
   readonly fallbackThreadId: string;
-  readonly label: string;
+  readonly label: ReactNode;
+  readonly title: string | null;
   readonly primary?: boolean | undefined;
   readonly threadRef: ScopedThreadRef | null | undefined;
 }) {
@@ -80,12 +81,13 @@ function ProvenanceThreadAction(props: {
   const toneClass = props.primary
     ? "font-medium text-primary"
     : "text-muted-foreground hover:text-foreground";
+  const labelDir = props.title !== null ? textDirection(props.title) : undefined;
 
   if (targetEnvId === null || targetThreadId === null) {
     return (
       <span className="inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs text-muted-foreground">
         {props.primary ? <MessagesSquareIcon className="size-3 shrink-0" /> : null}
-        <span dir={textDirection(props.label)} className="truncate">
+        <span dir={labelDir} className="truncate">
           {props.label}
         </span>
       </span>
@@ -109,7 +111,7 @@ function ProvenanceThreadAction(props: {
               environmentId: targetEnvId,
               threadId: targetThreadId,
               label: ownLabel ?? linkedLabel ?? String(targetEnvId),
-              title: props.label,
+              title: props.title,
             },
             intent: "primary",
             navigate,
@@ -118,7 +120,7 @@ function ProvenanceThreadAction(props: {
         className={`inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs hover:underline ${toneClass}`}
       >
         {props.primary ? <MessagesSquareIcon className="size-3 shrink-0" /> : null}
-        <span dir={textDirection(props.label)} className="truncate">
+        <span dir={labelDir} className="truncate">
           {props.label}
         </span>
       </button>
@@ -142,7 +144,7 @@ function ProvenanceThreadAction(props: {
       className={`inline-flex max-w-full items-center gap-1 rounded px-1.5 py-0.5 text-2xs hover:underline ${toneClass}`}
     >
       {props.primary ? <MessagesSquareIcon className="size-3 shrink-0" /> : null}
-      <span dir={textDirection(props.label)} className="truncate">
+      <span dir={labelDir} className="truncate">
         {props.label}
       </span>
     </Link>
@@ -165,7 +167,7 @@ function ProvenanceEntryCard(props: {
   const hasSeparateWorker = props.entry.threadId !== props.entry.rootThreadId;
   const safeMoments = safeProvenanceMoments(props.entry, 3);
   const rootLabel = props.entry.ancestorChain[0]?.title || gt`Originating thread`;
-  const workerLabel = gt`Worker thread`;
+  const rootTitle = props.entry.ancestorChain[0]?.title ?? "";
 
   return (
     <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-2.5 text-xs">
@@ -219,6 +221,7 @@ function ProvenanceEntryCard(props: {
           link={props.entry.rootThreadLink}
           fallbackThreadId={String(props.entry.rootThreadId)}
           label={rootLabel}
+          title={rootTitle}
           primary
           threadRef={props.threadRef}
         />
@@ -227,7 +230,8 @@ function ProvenanceEntryCard(props: {
             viaEnvironmentId={props.environmentId}
             link={props.entry.threadLink}
             fallbackThreadId={String(props.entry.threadId)}
-            label={workerLabel}
+            label={<T>Worker thread</T>}
+            title={null}
             threadRef={props.threadRef}
           />
         ) : null}

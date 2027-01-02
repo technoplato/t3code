@@ -219,32 +219,30 @@ export function scrubEntryForNote(entry: Provenance, commitSha: string): Scrubbe
 
 function materializeNoteEntries(note: Note): ReadonlyArray<Provenance> {
   if (note.privacy === "scrub") {
-    return note.entries.map(
-      (entry): CommitProvenance => ({
-        id: entry.id,
-        schemaVersion: entry.schemaVersion,
-        kind: "commit",
-        repoDir: "<redacted>",
-        cwd: "<redacted>",
-        branch: entry.branch,
-        commitSha: entry.commitSha,
-        sourceTurnIds: [],
-        threadId: REDACTED_THREAD_ID,
-        threadLink: "t3-thread://redacted",
-        rootThreadId: REDACTED_THREAD_ID,
-        rootThreadLink: "t3-thread://redacted",
-        ancestorChain: [],
-        runId: null,
-        checkpointRef: null,
-        providerInstanceId: null,
-        model: entry.model,
-        promptText: null,
-        prompts: [],
-        fileRanges: entry.fileRanges,
-        tandemMoments: [],
-        recordedAt: entry.recordedAt,
-      }),
-    );
+    return note.entries.map((entry): CommitProvenance => ({
+      id: entry.id,
+      schemaVersion: entry.schemaVersion,
+      kind: "commit",
+      repoDir: "<redacted>",
+      cwd: "<redacted>",
+      branch: entry.branch,
+      commitSha: entry.commitSha,
+      sourceTurnIds: [],
+      threadId: REDACTED_THREAD_ID,
+      threadLink: "t3-thread://redacted",
+      rootThreadId: REDACTED_THREAD_ID,
+      rootThreadLink: "t3-thread://redacted",
+      ancestorChain: [],
+      runId: null,
+      checkpointRef: null,
+      providerInstanceId: null,
+      model: entry.model,
+      promptText: null,
+      prompts: [],
+      fileRanges: entry.fileRanges,
+      tandemMoments: [],
+      recordedAt: entry.recordedAt,
+    }));
   }
   return note.entries;
 }
@@ -577,7 +575,14 @@ export const listMidTurnCommits = Effect.fn("Provenance.listMidTurnCommits")(fun
         const revList = yield* runGit({
           operation: "Provenance.listCommitsSinceBaseline",
           cwd: input.cwd,
-          args: ["rev-list", "--first-parent", "--reverse", "-n", "20", `${candidateSha}..${headSha}`],
+          args: [
+            "rev-list",
+            "--first-parent",
+            "--reverse",
+            "-n",
+            "20",
+            `${candidateSha}..${headSha}`,
+          ],
         }).pipe(Effect.orElseSucceed(() => null));
         if (!revList || revList.exitCode !== 0) return [];
         return revList.stdout
@@ -710,7 +715,11 @@ export interface PostCommitHookResult {
 const resolvePostCommitHookTarget = Effect.fn("Provenance.resolvePostCommitHookTarget")(function* (
   cwd: string,
 ): Effect.fn.Return<
-  { readonly hookPath: string; readonly isCustomHooksPath: boolean; readonly isTrackedHooksDir: boolean },
+  {
+    readonly hookPath: string;
+    readonly isCustomHooksPath: boolean;
+    readonly isTrackedHooksDir: boolean;
+  },
   ProvenanceError,
   VcsProcess.VcsProcess | FileSystem.FileSystem | Path.Path
 > {

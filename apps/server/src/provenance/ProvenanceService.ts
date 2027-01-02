@@ -341,13 +341,7 @@ const make = Effect.gen(function* () {
     return yield* environmentIdentity.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null));
   });
 
-  /**
-   * Walks thread -> parentThreadId -> rootThreadId in SQLite and resolves originating human prompts.
-   * Each ancestor's prompt lookup is anchored to the exact delegation/launch timestamp of its child
-   * (never child completion time and never future prompts sent after the turn started) and queries
-   * `createdBy = 'user'` directly in SQL so busy captains with hundreds of notifications still find
-   * Michael's human prompt.
-   */
+  // Walks thread -> parent -> root with delegation cutoffs and direct SQL `createdBy = 'user'` lookup.
   const resolveLineageAndPrompts = Effect.fn("ProvenanceService.resolveLineageAndPrompts")(
     function* (input: {
       readonly threadId: ThreadId;
