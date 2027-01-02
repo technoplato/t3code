@@ -269,6 +269,19 @@ export type ResolvedMobileQuickActionEntry =
       readonly captain: CaptainQuickAction;
     };
 
+export type EditableQuickActionEntry =
+  | ResolvedMobileQuickActionEntry
+  | {
+      readonly kind: "unresolved-captain";
+      readonly threadId: ThreadId;
+      readonly environmentId?: EnvironmentId;
+    };
+
+export interface SyncedAppQuickActionsState {
+  readonly slots: ReadonlyArray<AppQuickActionSlot>;
+  readonly updatedAt: number;
+}
+
 export interface BuildCaptainQuickActionsOptions {
   /** Maximum number of captain quick actions to return. Omit for all captains (e.g. desktop). */
   readonly maxCount?: number | undefined;
@@ -284,6 +297,10 @@ export interface BuildCaptainQuickActionsOptions {
 
 const EMPTY_CAPTAIN_QUICK_ACTIONS: ReadonlyArray<CaptainQuickAction> = [];
 const EMPTY_APP_QUICK_ACTION_SLOTS: ReadonlyArray<AppQuickActionSlot> = [];
+const EMPTY_SYNCED_APP_QUICK_ACTIONS: SyncedAppQuickActionsState = {
+  slots: EMPTY_APP_QUICK_ACTION_SLOTS,
+  updatedAt: 0,
+};
 
 // `parseThreadLinkDeepLink` splits v2 URLs on `?` and `#`, strips trailing `/`, and passes raw
 // path segments without percent-decoding. Fall back to a hosted link when either ID contains
@@ -620,9 +637,46 @@ function ensureDistinctEntrySymbols(
   });
 }
 
+function ensureDistinctEditableSymbols(
+  entries: ReadonlyArray<EditableQuickActionEntry>,
+): ReadonlyArray<EditableQuickActionEntry> {
+  const usedSymbols = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind === "builtin") {
+      usedSymbols.add(entry.sfSymbol);
+    }
+  }
+  return entries.map((entry) => {
+    if (entry.kind !== "captain") return entry;
+    if (!usedSymbols.has(entry.captain.sfSymbol)) {
+      usedSymbols.add(entry.captain.sfSymbol);
+      return entry;
+    }
+    const sfSymbol = pickUnusedFallbackSfSymbol(
+      entry.captain.projectId ?? entry.captain.threadId,
+      usedSymbols,
+    );
+    return {
+      kind: "captain",
+      captain: { ...entry.captain, sfSymbol },
+    };
+  });
+}
+
+/** True when any configured captain pin is absent from the currently hydrated captain list. */
+export function hasUnresolvedConfiguredCaptain(
+  captains: ReadonlyArray<Pick<CaptainQuickAction, "environmentId" | "threadId">>,
+  configuredSlots: ReadonlyArray<AppQuickActionSlot>,
+): boolean {
+  return configuredSlots.some(
+    (slot) =>
+      slot.kind === "captain" && !captains.some((captain) => captainMatchesSlot(captain, slot)),
+  );
+}
+
 /**
  * Resolves up to `limit` (`0..4`) mobile quick-action entries with zero duplicate SF Symbols.
- * Reserves `Show quota` by default when `limit >= 2`; honors explicit `configuredSlots` with backfill.
+ * Backfills only genuinely missing/stale captain slots; never pads user-shortened custom lists.
  */
 export function resolveMobileQuickActionEntries(input: {
   readonly captains: ReadonlyArray<CaptainQuickAction>;
@@ -640,9 +694,11 @@ export function resolveMobileQuickActionEntries(input: {
   const entries: ResolvedMobileQuickActionEntry[] = [];
   const seenBuiltins = new Set<AppQuickActionBuiltinId>();
   const seenCaptains = new Set<string>();
+  const seenConfiguredKeys = new Set<string>();
+  let uniqueConfiguredCount = 0;
 
-  const tryPushEntry = (entry: ResolvedMobileQuickActionEntry) => {
-    if (entries.length >= limit) return;
+  const tryPushEntry = (entry: ResolvedMobileQuickActionEntry, maxEntries: number) => {
+    if (entries.length >= maxEntries) return;
     if (entry.kind === "builtin") {
       if (seenBuiltins.has(entry.id)) return;
       seenBuiltins.add(entry.id);
@@ -658,36 +714,46 @@ export function resolveMobileQuickActionEntries(input: {
   for (const slot of configured) {
     if (entries.length >= limit) break;
     if (slot.kind === "builtin") {
-      tryPushEntry(makeBuiltinEntry(slot.id));
+      const configuredKey = `builtin:${slot.id}`;
+      if (!seenConfiguredKeys.has(configuredKey)) {
+        seenConfiguredKeys.add(configuredKey);
+        uniqueConfiguredCount += 1;
+      }
+      tryPushEntry(makeBuiltinEntry(slot.id), limit);
       continue;
     }
-    const match = input.captains.find(
-      (candidate) =>
-        !seenCaptains.has(`${candidate.environmentId}\u0000${candidate.threadId}`) &&
-        captainMatchesSlot(candidate, slot),
-    );
+    const match = input.captains.find((candidate) => captainMatchesSlot(candidate, slot));
+    const configuredKey =
+      match !== undefined
+        ? `captain:${match.environmentId}\u0000${match.threadId}`
+        : `unresolved:${slot.environmentId ?? ""}\u0000${slot.threadId}`;
+    if (!seenConfiguredKeys.has(configuredKey)) {
+      seenConfiguredKeys.add(configuredKey);
+      uniqueConfiguredCount += 1;
+    }
     if (match !== undefined) {
-      tryPushEntry({ kind: "captain", captain: match });
+      tryPushEntry({ kind: "captain", captain: match }, limit);
     }
   }
 
-  // Gracefully backfill when pinned slots are fewer than `limit` or some threadIds went stale.
-  if (entries.length < limit) {
+  // Backfill only slots whose pinned captain went missing/stale, never beyond configured count.
+  const targetCount = Math.min(limit, uniqueConfiguredCount);
+  if (entries.length < targetCount) {
     for (const candidate of defaultMobileQuickActionEntries(input.captains, limit)) {
-      tryPushEntry(candidate);
-      if (entries.length >= limit) break;
+      tryPushEntry(candidate, targetCount);
+      if (entries.length >= targetCount) break;
     }
   }
-  if (entries.length < limit) {
+  if (entries.length < targetCount) {
     for (const captain of input.captains) {
-      tryPushEntry({ kind: "captain", captain });
-      if (entries.length >= limit) break;
+      tryPushEntry({ kind: "captain", captain }, targetCount);
+      if (entries.length >= targetCount) break;
     }
   }
-  if (entries.length < limit) {
+  if (entries.length < targetCount) {
     for (const id of BUILTIN_QUICK_ACTION_DEFAULT_ORDER) {
-      tryPushEntry(makeBuiltinEntry(id));
-      if (entries.length >= limit) break;
+      tryPushEntry(makeBuiltinEntry(id), targetCount);
+      if (entries.length >= targetCount) break;
     }
   }
 
@@ -695,11 +761,16 @@ export function resolveMobileQuickActionEntries(input: {
 }
 
 /** Converts a resolved entry into a persistable `AppQuickActionSlot`. */
-export function quickActionSlotFromEntry(
-  entry: ResolvedMobileQuickActionEntry,
-): AppQuickActionSlot {
+export function quickActionSlotFromEntry(entry: EditableQuickActionEntry): AppQuickActionSlot {
   if (entry.kind === "builtin") {
     return { kind: "builtin", id: entry.id };
+  }
+  if (entry.kind === "unresolved-captain") {
+    return {
+      kind: "captain",
+      threadId: entry.threadId,
+      ...(entry.environmentId !== undefined ? { environmentId: entry.environmentId } : {}),
+    };
   }
   return {
     kind: "captain",
@@ -708,11 +779,13 @@ export function quickActionSlotFromEntry(
   };
 }
 
-/** Stable string key for rendering lists of resolved quick-action entries. */
-export function quickActionEntryKey(entry: ResolvedMobileQuickActionEntry): string {
-  return entry.kind === "builtin"
-    ? `builtin:${entry.id}`
-    : `captain:${entry.captain.environmentId}:${entry.captain.threadId}`;
+/** Stable string key for rendering lists of resolved or editable quick-action entries. */
+export function quickActionEntryKey(entry: EditableQuickActionEntry): string {
+  if (entry.kind === "builtin") return `builtin:${entry.id}`;
+  if (entry.kind === "unresolved-captain") {
+    return `unresolved-captain:${entry.environmentId ?? ""}:${entry.threadId}`;
+  }
+  return `captain:${entry.captain.environmentId}:${entry.captain.threadId}`;
 }
 
 function seedEditableSlots(
@@ -720,10 +793,11 @@ function seedEditableSlots(
   configuredSlots: ReadonlyArray<AppQuickActionSlot>,
 ): ReadonlyArray<AppQuickActionSlot> {
   if (configuredSlots.length > 0) {
-    // Drop stale captains and duplicates while preserving exact configured order.
+    // Deduplicate while preserving unresolved/offline captain pins in exact configured order.
     const next: AppQuickActionSlot[] = [];
     const seenBuiltins = new Set<AppQuickActionBuiltinId>();
     const seenCaptains = new Set<string>();
+    const seenUnresolved = new Set<string>();
     for (const slot of configuredSlots) {
       if (slot.kind === "builtin") {
         if (seenBuiltins.has(slot.id)) continue;
@@ -732,15 +806,21 @@ function seedEditableSlots(
         continue;
       }
       const match = captains.find((captain) => captainMatchesSlot(captain, slot));
-      if (!match) continue;
-      const key = `${match.environmentId}\u0000${match.threadId}`;
-      if (seenCaptains.has(key)) continue;
-      seenCaptains.add(key);
-      next.push({
-        kind: "captain",
-        threadId: match.threadId,
-        environmentId: match.environmentId,
-      });
+      if (match) {
+        const key = `${match.environmentId}\u0000${match.threadId}`;
+        if (seenCaptains.has(key)) continue;
+        seenCaptains.add(key);
+        next.push({
+          kind: "captain",
+          threadId: match.threadId,
+          environmentId: match.environmentId,
+        });
+        continue;
+      }
+      const unresolvedKey = `${slot.environmentId ?? ""}\u0000${slot.threadId}`;
+      if (seenUnresolved.has(unresolvedKey)) continue;
+      seenUnresolved.add(unresolvedKey);
+      next.push(slot);
     }
     if (next.length > 0) return next;
   }
@@ -749,20 +829,18 @@ function seedEditableSlots(
   );
 }
 
-/**
- * Resolves the editable pinned/available lists for Settings UI across web, mobile, and Nitro.
- */
+/** Resolves editable pinned/available lists for Settings UI across web, mobile, and Nitro. */
 export function resolveEditableQuickActions(input: {
   readonly captains: ReadonlyArray<CaptainQuickAction>;
   readonly configuredSlots: ReadonlyArray<AppQuickActionSlot>;
 }): {
   readonly isCustom: boolean;
-  readonly activeEntries: ReadonlyArray<ResolvedMobileQuickActionEntry>;
+  readonly activeEntries: ReadonlyArray<EditableQuickActionEntry>;
   readonly availableEntries: ReadonlyArray<ResolvedMobileQuickActionEntry>;
 } {
   const isCustom = input.configuredSlots.length > 0;
   const activeSlots = seedEditableSlots(input.captains, input.configuredSlots);
-  const activeEntries: ResolvedMobileQuickActionEntry[] = [];
+  const activeEntries: EditableQuickActionEntry[] = [];
   const seenBuiltins = new Set<AppQuickActionBuiltinId>();
   const seenCaptains = new Set<string>();
 
@@ -773,11 +851,18 @@ export function resolveEditableQuickActions(input: {
       activeEntries.push(makeBuiltinEntry(slot.id));
     } else {
       const match = input.captains.find((captain) => captainMatchesSlot(captain, slot));
-      if (!match) continue;
-      const key = `${match.environmentId}\u0000${match.threadId}`;
-      if (seenCaptains.has(key)) continue;
-      seenCaptains.add(key);
-      activeEntries.push({ kind: "captain", captain: match });
+      if (match) {
+        const key = `${match.environmentId}\u0000${match.threadId}`;
+        if (seenCaptains.has(key)) continue;
+        seenCaptains.add(key);
+        activeEntries.push({ kind: "captain", captain: match });
+      } else {
+        activeEntries.push({
+          kind: "unresolved-captain",
+          threadId: slot.threadId,
+          ...(slot.environmentId !== undefined ? { environmentId: slot.environmentId } : {}),
+        });
+      }
     }
   }
 
@@ -796,7 +881,7 @@ export function resolveEditableQuickActions(input: {
 
   return {
     isCustom,
-    activeEntries: ensureDistinctEntrySymbols(activeEntries),
+    activeEntries: ensureDistinctEditableSymbols(activeEntries),
     availableEntries,
   };
 }
@@ -823,14 +908,14 @@ export function addAppQuickActionSlot(
   return [...seeded, slot];
 }
 
-/** Removes the slot at `index` from the ordered custom quick-action list (seeding from defaults if unset). */
+/** Removes the slot at `index` unless only 1 item remains (use Reset to return to automatic). */
 export function removeAppQuickActionSlot(
   configuredSlots: ReadonlyArray<AppQuickActionSlot>,
   captains: ReadonlyArray<CaptainQuickAction>,
   index: number,
 ): ReadonlyArray<AppQuickActionSlot> {
   const seeded = [...seedEditableSlots(captains, configuredSlots)];
-  if (index < 0 || index >= seeded.length) return seeded;
+  if (seeded.length <= 1 || index < 0 || index >= seeded.length) return seeded;
   seeded.splice(index, 1);
   return seeded;
 }
@@ -853,25 +938,79 @@ export function moveAppQuickActionSlot(
   return seeded;
 }
 
+function syncedAppQuickActionsStateEqual(
+  left: SyncedAppQuickActionsState,
+  right: SyncedAppQuickActionsState,
+): boolean {
+  return left.updatedAt === right.updatedAt && appQuickActionSlotsEqual(left.slots, right.slots);
+}
+
 /**
- * Reactive reader for synced `ServerSettings.appQuickActions` across enabled environments.
- * Uses the first non-empty slot list in environment catalog order (empty means default policy).
+ * Picks the winning synced `appQuickActions` across environments by newest `updatedAt`
+ * (including a newer Reset `[]`), falling back to the first non-empty unstamped copy.
  */
+export function resolveSyncedAppQuickActions(
+  copies: ReadonlyArray<SyncedAppQuickActionsState>,
+): SyncedAppQuickActionsState {
+  let latestStamped: SyncedAppQuickActionsState | null = null;
+  let firstUnstampedNonEmpty: SyncedAppQuickActionsState | null = null;
+
+  for (const copy of copies) {
+    const updatedAt =
+      typeof copy.updatedAt === "number" && Number.isFinite(copy.updatedAt) && copy.updatedAt > 0
+        ? copy.updatedAt
+        : 0;
+    if (updatedAt > 0) {
+      if (latestStamped === null || updatedAt > latestStamped.updatedAt) {
+        latestStamped = { slots: copy.slots, updatedAt };
+      }
+      continue;
+    }
+    if (firstUnstampedNonEmpty === null && copy.slots.length > 0) {
+      firstUnstampedNonEmpty = { slots: copy.slots, updatedAt: 0 };
+    }
+  }
+
+  return latestStamped ?? firstUnstampedNonEmpty ?? EMPTY_SYNCED_APP_QUICK_ACTIONS;
+}
+
+/** Reactive LWW reader for `appQuickActions` + `appQuickActionsUpdatedAt` across environments. */
+export function createConfiguredAppQuickActionsStateAtom(input: {
+  readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
+  readonly serverConfigValueAtom: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>;
+  readonly label?: string | undefined;
+}): Atom.Atom<SyncedAppQuickActionsState> {
+  const atom = Atom.make((get): SyncedAppQuickActionsState => {
+    const catalog = get(input.catalogValueAtom);
+    const copies: SyncedAppQuickActionsState[] = [];
+    for (const environmentId of enabledEnvironmentIds(catalog)) {
+      const settings = get(input.serverConfigValueAtom(environmentId))?.settings;
+      if (settings !== undefined) {
+        copies.push({
+          slots: settings.appQuickActions,
+          updatedAt: settings.appQuickActionsUpdatedAt,
+        });
+      }
+    }
+    return resolveSyncedAppQuickActions(copies);
+  }).pipe(Atom.withEquality(syncedAppQuickActionsStateEqual));
+
+  return input.label ? atom.pipe(Atom.withLabel(input.label)) : atom;
+}
+
+/** Reactive reader for synced `ServerSettings.appQuickActions` winning by newest timestamp. */
 export function createConfiguredAppQuickActionsAtom(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly serverConfigValueAtom: (environmentId: EnvironmentId) => Atom.Atom<ServerConfig | null>;
   readonly label?: string | undefined;
 }): Atom.Atom<ReadonlyArray<AppQuickActionSlot>> {
-  const atom = Atom.make((get): ReadonlyArray<AppQuickActionSlot> => {
-    const catalog = get(input.catalogValueAtom);
-    for (const environmentId of enabledEnvironmentIds(catalog)) {
-      const slots = get(input.serverConfigValueAtom(environmentId))?.settings.appQuickActions;
-      if (slots !== undefined && slots.length > 0) {
-        return slots;
-      }
-    }
-    return EMPTY_APP_QUICK_ACTION_SLOTS;
-  }).pipe(Atom.withEquality(appQuickActionSlotsEqual));
+  const stateAtom = createConfiguredAppQuickActionsStateAtom({
+    catalogValueAtom: input.catalogValueAtom,
+    serverConfigValueAtom: input.serverConfigValueAtom,
+  });
+  const atom = Atom.make((get) => get(stateAtom).slots).pipe(
+    Atom.withEquality(appQuickActionSlotsEqual),
+  );
 
   return input.label ? atom.pipe(Atom.withLabel(input.label)) : atom;
 }

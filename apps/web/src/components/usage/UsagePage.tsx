@@ -11,6 +11,7 @@ import {
   type UsageSummaryInput,
 } from "@t3tools/contracts/usage";
 import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
+import { useLocation } from "@tanstack/react-router";
 import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -200,8 +201,22 @@ function UsageModelDialogHost({
   );
 }
 
+function readInitialUsagePagePreferences(searchStr: string): UsagePagePreferences {
+  const stored = readUsagePagePreferences();
+  const tab = new URLSearchParams(searchStr).get("tab");
+  if (isUsageMetric(tab) && stored.metric !== tab) {
+    const next = { ...stored, metric: tab };
+    saveUsagePagePreferences(next);
+    return next;
+  }
+  return stored;
+}
+
 export function UsagePage() {
-  const [preferences, setPreferences] = useState(readUsagePagePreferences);
+  const locationSearchStr = useLocation({ select: (location) => location.searchStr });
+  const [preferences, setPreferences] = useState(() =>
+    readInitialUsagePagePreferences(locationSearchStr),
+  );
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hour12 = usePrimarySettings((settings) => resolveHour12(settings.timestampFormat));
   const gt = useGT();

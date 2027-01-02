@@ -4,6 +4,7 @@ import {
   createCaptainQuickActionsAtom,
   createCaptainQuickActionsReadyAtom,
   createConfiguredAppQuickActionsAtom,
+  createConfiguredAppQuickActionsStateAtom,
   type CaptainQuickAction,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import { MAX_DESKTOP_CAPTAIN_QUICK_ACTIONS, type DesktopBridge } from "@t3tools/contracts/ipc";
@@ -20,6 +21,12 @@ const DESKTOP_DOCK_RESERVED_SYMBOLS: ReadonlyArray<string> = [
   BUILTIN_QUICK_ACTION_SF_SYMBOLS["new-task"],
   BUILTIN_QUICK_ACTION_SF_SYMBOLS.usage,
 ];
+
+export const configuredDesktopQuickActionsStateAtom = createConfiguredAppQuickActionsStateAtom({
+  catalogValueAtom: environmentCatalog.catalogValueAtom,
+  serverConfigValueAtom: serverEnvironment.configValueAtom,
+  label: "web:configured-app-quick-actions-state",
+});
 
 export const configuredDesktopQuickActionsAtom = createConfiguredAppQuickActionsAtom({
   catalogValueAtom: environmentCatalog.catalogValueAtom,

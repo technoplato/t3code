@@ -281,6 +281,9 @@ export function promptLinkAppPath(
     if (url.host === "new" && (url.pathname === "" || url.pathname === "/")) {
       return `/new${url.search}`;
     }
+    if (url.host === "usage" && (url.pathname === "" || url.pathname === "/")) {
+      return `/usage${url.search}`;
+    }
     const thread = url.host === "threads" ? THREAD_PATH.exec(url.pathname) : null;
     return thread ? withMessageParam(thread[1]!, thread[2]!, thread[3]) : null;
   }

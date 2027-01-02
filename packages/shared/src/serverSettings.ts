@@ -529,6 +529,7 @@ export function applyServerSettingsPatch(
     setModelsHidden,
     setProviderModelOrder,
     appQuickActions: appQuickActionsPatch,
+    appQuickActionsUpdatedAt: appQuickActionsUpdatedAtPatch,
     threadNavigationHistory: threadNavigationHistoryPatch,
     recordThreadNavigationVisits,
     removeThreadNavigationVisit,
@@ -715,7 +716,22 @@ export function applyServerSettingsPatch(
       : next.eagerMcpServers,
     favorites,
     providerModelPreferences: nextModelPreferences,
-    ...(appQuickActionsPatch !== undefined ? { appQuickActions: [...appQuickActionsPatch] } : {}),
+    ...(appQuickActionsPatch !== undefined &&
+    (appQuickActionsUpdatedAtPatch === undefined ||
+      !Number.isFinite(appQuickActionsUpdatedAtPatch) ||
+      appQuickActionsUpdatedAtPatch >= current.appQuickActionsUpdatedAt)
+      ? {
+          appQuickActions: [...appQuickActionsPatch],
+          appQuickActionsUpdatedAt:
+            appQuickActionsUpdatedAtPatch !== undefined &&
+            Number.isFinite(appQuickActionsUpdatedAtPatch)
+              ? appQuickActionsUpdatedAtPatch
+              : stampAppQuickActionsUpdatedAt(current.appQuickActionsUpdatedAt),
+        }
+      : {
+          appQuickActions: current.appQuickActions,
+          appQuickActionsUpdatedAt: current.appQuickActionsUpdatedAt,
+        }),
     threadNavigationHistory: nextThreadNavigationHistory,
     threadScrollPositions: nextThreadScrollPositions,
     // Replaced whole, never merged: a reset must drop saved orders. A lagging client's older save loses.
@@ -1017,6 +1033,17 @@ export function resolveSyncedReadAloudSettings(input: {
   }
 
   return { settings: DEFAULT_READ_ALOUD_SETTINGS, updatedAt: 0, source: "default" };
+}
+
+export function stampAppQuickActionsUpdatedAt(
+  previousUpdatedAt: number,
+  now: () => number = Date.now,
+): number {
+  const baseline =
+    typeof previousUpdatedAt === "number" && Number.isFinite(previousUpdatedAt)
+      ? Math.max(0, previousUpdatedAt)
+      : 0;
+  return Math.max(now(), baseline + 1);
 }
 
 export function stampReadAloudSettings(

@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import * as Tool from "effect/ai/Tool";
 
 import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
+import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ProvenanceToolkit } from "./toolkits/provenance/tools.ts";
@@ -145,6 +146,29 @@ it("advertises null for t3_queue beforeRunId, which moves a queued message to th
   };
   expect(schema.properties.beforeRunId).toEqual({
     anyOf: [{ type: "string" }, { type: "null" }],
+  });
+});
+
+it("advertises clean tagged-union schema for t3_environment_preferences_update appQuickActions", () => {
+  const schema = advertisedOptions(EnvironmentToolkit.tools.t3_environment_preferences_update, [
+    "appQuickActions",
+  ]);
+  expect(schema).toEqual({
+    type: "array",
+    maxItems: 12,
+    items: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["builtin", "captain"] },
+        id: {
+          type: "string",
+          enum: ["usage", "new-task", "recents", "unread-notifications"],
+        },
+        threadId: { type: "string" },
+        environmentId: { type: "string" },
+      },
+      required: ["kind"],
+    },
   });
 });
 

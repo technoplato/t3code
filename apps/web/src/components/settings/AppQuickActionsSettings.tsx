@@ -6,13 +6,17 @@ import {
   quickActionEntryKey,
   removeAppQuickActionSlot,
   resolveEditableQuickActions,
-  type ResolvedMobileQuickActionEntry,
+  type EditableQuickActionEntry,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import type { AppQuickActionBuiltinId } from "@t3tools/contracts/settings";
+import { stampAppQuickActionsUpdatedAt } from "@t3tools/shared/serverSettings";
 import { msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, XIcon } from "lucide-react";
 
-import { desktopCaptainQuickActionsAtom } from "../../desktopCaptainQuickActions";
+import {
+  configuredDesktopQuickActionsStateAtom,
+  desktopCaptainQuickActionsAtom,
+} from "../../desktopCaptainQuickActions";
 import { Button } from "../ui/button";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
@@ -30,25 +34,35 @@ const BUILTIN_LABELS: Readonly<Record<AppQuickActionBuiltinId, string | Msg>> = 
 };
 
 function quickActionLabel(
-  entry: ResolvedMobileQuickActionEntry,
+  entry: EditableQuickActionEntry,
   m: ReturnType<typeof useMessages>,
 ): string {
   if (entry.kind === "builtin") {
     return m(BUILTIN_LABELS[entry.id]);
   }
+  if (entry.kind === "unresolved-captain") {
+    return m(msg("Captain"));
+  }
   return entry.captain.title.trim() || m(msg("Captain"));
 }
 
 function quickActionSubtitle(
-  entry: ResolvedMobileQuickActionEntry,
+  entry: EditableQuickActionEntry,
   m: ReturnType<typeof useMessages>,
 ): string | undefined {
   if (entry.kind === "builtin") return undefined;
+  if (entry.kind === "unresolved-captain") return m(msg("Offline or unavailable"));
   const title = entry.captain.title.trim();
   if (entry.captain.subtitle && entry.captain.subtitle !== title) {
     return entry.captain.subtitle;
   }
   return entry.captain.captainKind === "chief" ? m(msg("Chief of captains")) : undefined;
+}
+
+function isHiddenBeyondMobileSlots(entry: EditableQuickActionEntry): boolean {
+  return (
+    entry.kind === "builtin" && (entry.id === "recents" || entry.id === "unread-notifications")
+  );
 }
 
 export function AppQuickActionsSettings() {
@@ -59,14 +73,19 @@ export function AppQuickActionsSettings() {
   const updateSettings = useUpdateScopedSettings();
   const canWrite = useScopedSettingsWriteAllowed();
   const captains = useAtomValue(desktopCaptainQuickActionsAtom);
+  const configuredState = useAtomValue(configuredDesktopQuickActionsStateAtom);
   const configuredSlots = settings.appQuickActions;
+  const latestUpdatedAt = Math.max(settings.appQuickActionsUpdatedAt, configuredState.updatedAt);
   const { isCustom, activeEntries, availableEntries } = resolveEditableQuickActions({
     captains,
     configuredSlots,
   });
 
   const saveSlots = (nextSlots: typeof configuredSlots) => {
-    updateSettings({ appQuickActions: [...nextSlots] });
+    updateSettings({
+      appQuickActions: [...nextSlots],
+      appQuickActionsUpdatedAt: stampAppQuickActionsUpdatedAt(latestUpdatedAt),
+    });
   };
 
   return (
@@ -99,7 +118,9 @@ export function AppQuickActionsSettings() {
                 ? gt`Slot ${{ position: index + 1 }} · closest to icon`
                 : index < MAX_MOBILE_QUICK_ACTIONS
                   ? gt`Slot ${{ position: index + 1 }}`
-                  : gt`Desktop Dock only`;
+                  : isHiddenBeyondMobileSlots(entry)
+                    ? gt`Not shown on mobile`
+                    : gt`Desktop Dock only`;
             return (
               <div
                 key={quickActionEntryKey(entry)}
@@ -139,7 +160,7 @@ export function AppQuickActionsSettings() {
                   <Button
                     size="icon-xs"
                     variant="ghost"
-                    disabled={!canWrite}
+                    disabled={!canWrite || activeEntries.length <= 1}
                     aria-label={gt`Remove ${{ action: label }}`}
                     onClick={() =>
                       saveSlots(removeAppQuickActionSlot(configuredSlots, captains, index))

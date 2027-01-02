@@ -442,8 +442,11 @@ describe("synced readAloud settings", () => {
     expect(decodeServerSettingsPatch(synced)).toEqual(synced);
   });
 
-  it("round-trips appQuickActions on ServerSettings and drops malformed entries individually", () => {
-    expect(decodeServerSettings({}).appQuickActions).toEqual([]);
+  it("round-trips appQuickActions + timestamp on ServerSettings and handles malformed or non-array values", () => {
+    expect(decodeServerSettings({})).toMatchObject({
+      appQuickActions: [],
+      appQuickActionsUpdatedAt: 0,
+    });
     const slots = [
       {
         kind: "captain" as const,
@@ -453,8 +456,19 @@ describe("synced readAloud settings", () => {
       { kind: "captain" as const, threadId: ThreadId.make("thread-b") },
       { kind: "builtin" as const, id: "usage" as const },
     ];
-    expect(decodeServerSettingsPatch({ appQuickActions: slots })).toEqual({
+    expect(
+      decodeServerSettingsPatch({ appQuickActions: slots, appQuickActionsUpdatedAt: 1234 }),
+    ).toEqual({
       appQuickActions: slots,
+      appQuickActionsUpdatedAt: 1234,
+    });
+    expect(
+      encodeServerSettings(
+        decodeServerSettings({ appQuickActions: slots, appQuickActionsUpdatedAt: 1234 }),
+      ),
+    ).toMatchObject({
+      appQuickActions: slots,
+      appQuickActionsUpdatedAt: 1234,
     });
     expect(
       decodeServerSettings({
@@ -466,5 +480,8 @@ describe("synced readAloud settings", () => {
         ],
       }).appQuickActions,
     ).toEqual([slots[0], slots[2]]);
+    for (const nonArray of ["invalid", 42, null, { kind: "builtin", id: "usage" }]) {
+      expect(decodeServerSettings({ appQuickActions: nonArray }).appQuickActions).toEqual([]);
+    }
   });
 });

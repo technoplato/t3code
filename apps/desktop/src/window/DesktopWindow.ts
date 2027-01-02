@@ -1733,7 +1733,7 @@ export const make = Effect.gen(function* () {
         (payload === "open-settings" || payload === "open-usage")
       ) {
         // A new window starts listening only after this load, so its address carries the request.
-        const route = payload === "open-usage" ? "/usage" : "/settings";
+        const route = payload === "open-usage" ? "/usage?tab=limits" : "/settings";
         const url = `${getDesktopUrl(environment.isDevelopment)}#${route}`;
         void targetWindow.loadURL(url).catch(() => undefined);
         return;

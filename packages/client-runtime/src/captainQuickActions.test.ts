@@ -22,11 +22,13 @@ import {
   createCaptainQuickActionsAtom,
   createCaptainQuickActionsReadyAtom,
   createConfiguredAppQuickActionsAtom,
+  createConfiguredAppQuickActionsStateAtom,
   mapProjectIconToSfSymbol,
   moveAppQuickActionSlot,
   removeAppQuickActionSlot,
   resolveEditableQuickActions,
   resolveMobileQuickActionEntries,
+  resolveSyncedAppQuickActions,
   sanitizeQuickActionText,
   type CaptainQuickActionInput,
 } from "./captainQuickActions.ts";
@@ -434,7 +436,36 @@ describe("captainQuickActions", () => {
       "usage",
     ]);
 
-    // Stale/deleted threadId is dropped cleanly and backfilled from defaults without duplicates.
+    // Removing Chief or Show quota yields a 3-item menu without backfilling the removed item back in.
+    const removedChief = resolveMobileQuickActionEntries({
+      captains,
+      configuredSlots: [
+        { kind: "captain", threadId: ThreadId.make("thread-1") },
+        { kind: "captain", threadId: ThreadId.make("thread-2") },
+        { kind: "builtin", id: "usage" },
+      ],
+    });
+    expect(removedChief.map((e) => (e.kind === "builtin" ? e.id : e.captain.threadId))).toEqual([
+      "thread-1",
+      "thread-2",
+      "usage",
+    ]);
+
+    const removedQuota = resolveMobileQuickActionEntries({
+      captains,
+      configuredSlots: [
+        { kind: "captain", threadId: ThreadId.make("thread-chief") },
+        { kind: "captain", threadId: ThreadId.make("thread-1") },
+        { kind: "captain", threadId: ThreadId.make("thread-2") },
+      ],
+    });
+    expect(removedQuota.map((e) => (e.kind === "builtin" ? e.id : e.captain.threadId))).toEqual([
+      "thread-chief",
+      "thread-1",
+      "thread-2",
+    ]);
+
+    // Stale/deleted threadId backfills ONLY the missing unique slot without padding beyond configured count.
     const withStale = resolveMobileQuickActionEntries({
       captains,
       configuredSlots: [
@@ -448,15 +479,41 @@ describe("captainQuickActions", () => {
       "thread-4",
       "usage",
       "thread-chief",
-      "thread-1",
     ]);
 
-    // All-stale configured list falls back cleanly to default policy.
-    const allStale = resolveMobileQuickActionEntries({
+    // Four configured slots with one stale captain backfills back to 4 without duplicates.
+    const fourWithOneStale = resolveMobileQuickActionEntries({
+      captains,
+      configuredSlots: [
+        { kind: "captain", threadId: ThreadId.make("thread-4") },
+        { kind: "captain", threadId: ThreadId.make("thread-deleted") },
+        { kind: "captain", threadId: ThreadId.make("thread-2") },
+        { kind: "builtin", id: "usage" },
+      ],
+    });
+    expect(fourWithOneStale.map((e) => (e.kind === "builtin" ? e.id : e.captain.threadId))).toEqual(
+      ["thread-4", "thread-2", "usage", "thread-chief"],
+    );
+
+    // All-stale configured list backfills up to its unique configured slot count.
+    const oneStale = resolveMobileQuickActionEntries({
       captains,
       configuredSlots: [{ kind: "captain", threadId: ThreadId.make("thread-gone") }],
     });
-    expect(allStale.map((e) => (e.kind === "builtin" ? e.id : e.captain.threadId))).toEqual([
+    expect(oneStale.map((e) => (e.kind === "builtin" ? e.id : e.captain.threadId))).toEqual([
+      "thread-chief",
+    ]);
+
+    const fourStale = resolveMobileQuickActionEntries({
+      captains,
+      configuredSlots: [
+        { kind: "captain", threadId: ThreadId.make("thread-gone-1") },
+        { kind: "captain", threadId: ThreadId.make("thread-gone-2") },
+        { kind: "captain", threadId: ThreadId.make("thread-gone-3") },
+        { kind: "captain", threadId: ThreadId.make("thread-gone-4") },
+      ],
+    });
+    expect(fourStale.map((e) => (e.kind === "builtin" ? e.id : e.captain.threadId))).toEqual([
       "thread-chief",
       "thread-1",
       "thread-2",
@@ -526,7 +583,13 @@ describe("captainQuickActions", () => {
     const initial = resolveEditableQuickActions({ captains, configuredSlots: [] });
     expect(initial.isCustom).toBe(false);
     expect(
-      initial.activeEntries.map((e) => (e.kind === "builtin" ? e.id : e.captain.threadId)),
+      initial.activeEntries.map((e) =>
+        e.kind === "builtin"
+          ? e.id
+          : e.kind === "unresolved-captain"
+            ? e.threadId
+            : e.captain.threadId,
+      ),
     ).toEqual(["thread-chief", "thread-1", "thread-2", "usage"]);
 
     // Removing Chief from default seeds custom list without Chief.
@@ -536,6 +599,10 @@ describe("captainQuickActions", () => {
       "thread-2",
       "usage",
     ]);
+
+    // Removing down to 1 item stops at 1 (users reset to automatic to return to []).
+    const singleItem: ReadonlyArray<AppQuickActionSlot> = [{ kind: "builtin", id: "usage" }];
+    expect(removeAppQuickActionSlot(singleItem, captains, 0)).toEqual(singleItem);
 
     // Adding thread-3 and moving it before usage yields [thread-1, thread-2, thread-3, usage].
     const withThird = addAppQuickActionSlot(withoutChief, captains, {
@@ -549,6 +616,116 @@ describe("captainQuickActions", () => {
       "thread-3",
       "usage",
     ]);
+
+    // Unresolved/offline captain pins are preserved intact when reordering, adding, or removing other items.
+    const offlinePin: AppQuickActionSlot = {
+      kind: "captain",
+      threadId: ThreadId.make("thread-offline"),
+      environmentId: ENV_REMOTE,
+    };
+    const mixedConfigured: ReadonlyArray<AppQuickActionSlot> = [
+      offlinePin,
+      { kind: "captain", threadId: ThreadId.make("thread-1"), environmentId: ENV_MAIN },
+      { kind: "builtin", id: "usage" },
+    ];
+    const editableWithOffline = resolveEditableQuickActions({
+      captains,
+      configuredSlots: mixedConfigured,
+    });
+    expect(editableWithOffline.activeEntries.map((e) => e.kind)).toEqual([
+      "unresolved-captain",
+      "captain",
+      "builtin",
+    ]);
+    // Moving index 1 (thread-1) down keeps index 0 (offlinePin) untouched.
+    const movedWithOffline = moveAppQuickActionSlot(mixedConfigured, captains, 1, 1);
+    expect(movedWithOffline).toEqual([
+      offlinePin,
+      { kind: "builtin", id: "usage" },
+      { kind: "captain", threadId: ThreadId.make("thread-1"), environmentId: ENV_MAIN },
+    ]);
+    // Removing index 2 (usage) preserves offlinePin.
+    const removedOther = removeAppQuickActionSlot(mixedConfigured, captains, 2);
+    expect(removedOther).toEqual([
+      offlinePin,
+      { kind: "captain", threadId: ThreadId.make("thread-1"), environmentId: ENV_MAIN },
+    ]);
+    // Explicitly removing index 0 removes offlinePin itself.
+    const removedOffline = removeAppQuickActionSlot(mixedConfigured, captains, 0);
+    expect(removedOffline).toEqual([
+      { kind: "captain", threadId: ThreadId.make("thread-1"), environmentId: ENV_MAIN },
+      { kind: "builtin", id: "usage" },
+    ]);
+  });
+
+  it("picks newest appQuickActionsUpdatedAt across environments so sleeping machines cannot override edits or Reset", () => {
+    const registry = AtomRegistry.make();
+    const ENV_SLEEPING_LAPTOP = EnvironmentId.make("env-sleeping-laptop");
+    const ENV_BIG_MAC = EnvironmentId.make("env-big-mac");
+
+    const oldPins: ReadonlyArray<AppQuickActionSlot> = [
+      { kind: "captain", threadId: ThreadId.make("thread-old"), environmentId: ENV_BIG_MAC },
+      { kind: "builtin", id: "usage" },
+    ];
+    const newPins: ReadonlyArray<AppQuickActionSlot> = [
+      { kind: "captain", threadId: ThreadId.make("thread-new-1"), environmentId: ENV_BIG_MAC },
+      { kind: "captain", threadId: ThreadId.make("thread-new-2"), environmentId: ENV_BIG_MAC },
+    ];
+
+    const catalogAtom = Atom.make<EnvironmentCatalogState>({
+      isReady: true,
+      // Sleeping laptop is listed FIRST in catalog order.
+      entries: new Map([
+        [ENV_SLEEPING_LAPTOP, { enabled: true } as never],
+        [ENV_BIG_MAC, { enabled: true } as never],
+      ]),
+    });
+    const laptopConfigAtom = Atom.make<ServerConfig | null>({
+      settings: { appQuickActions: oldPins, appQuickActionsUpdatedAt: 1_000 },
+    } as unknown as ServerConfig);
+    const bigMacConfigAtom = Atom.make<ServerConfig | null>({
+      settings: { appQuickActions: newPins, appQuickActionsUpdatedAt: 2_000 },
+    } as unknown as ServerConfig);
+
+    const serverConfigValueAtom = (envId: EnvironmentId) =>
+      envId === ENV_SLEEPING_LAPTOP ? laptopConfigAtom : bigMacConfigAtom;
+
+    const configuredAtom = createConfiguredAppQuickActionsAtom({
+      catalogValueAtom: catalogAtom,
+      serverConfigValueAtom,
+    });
+    const configuredStateAtom = createConfiguredAppQuickActionsStateAtom({
+      catalogValueAtom: catalogAtom,
+      serverConfigValueAtom,
+    });
+
+    // Big Mac's newer edit (2_000) beats sleeping laptop's older pins (1_000) despite catalog order.
+    expect(registry.get(configuredAtom)).toEqual(newPins);
+    expect(registry.get(configuredStateAtom)).toEqual({ slots: newPins, updatedAt: 2_000 });
+
+    // Big Mac's newer Reset ([], 3_000) also beats sleeping laptop's old pins (1_000)!
+    registry.set(bigMacConfigAtom, {
+      settings: { appQuickActions: [], appQuickActionsUpdatedAt: 3_000 },
+    } as unknown as ServerConfig);
+    expect(registry.get(configuredAtom)).toEqual([]);
+    expect(registry.get(configuredStateAtom)).toEqual({ slots: [], updatedAt: 3_000 });
+
+    // Legacy unstamped (updatedAt: 0) non-empty pins still win over untouched defaults (updatedAt: 0, []),
+    // but lose as soon as any machine saves or resets with updatedAt > 0.
+    expect(
+      resolveSyncedAppQuickActions([
+        { slots: [], updatedAt: 0 },
+        { slots: oldPins, updatedAt: 0 },
+      ]),
+    ).toEqual({ slots: oldPins, updatedAt: 0 });
+    expect(
+      resolveSyncedAppQuickActions([
+        { slots: oldPins, updatedAt: 0 },
+        { slots: [], updatedAt: 1 },
+      ]),
+    ).toEqual({ slots: [], updatedAt: 1 });
+
+    registry.dispose();
   });
 
   it("encodes mcp:launch:* colons in href and produces round-trippable deepLinkUrl without double-encoding", () => {

@@ -1,4 +1,7 @@
-import type { CaptainQuickAction } from "@t3tools/client-runtime/captain-quick-actions";
+import {
+  hasUnresolvedConfiguredCaptain,
+  type CaptainQuickAction,
+} from "@t3tools/client-runtime/captain-quick-actions";
 import type { AppQuickActionSlot } from "@t3tools/contracts/settings";
 import type { AppShortcutItem } from "app-t3platform";
 import type * as Atom from "effect/reactivity/Atom";
@@ -63,11 +66,10 @@ export function createAppShortcutsController(
     if (disposed) return;
     const captains = registry.get(captainsAtom);
     const configuredSlots = configuredSlotsAtom ? registry.get(configuredSlotsAtom) : [];
-    // Hold the initial empty publish until shells & Captain Mode settings hydrate, even on republish.
+    // Hold the initial publish until shells & settings hydrate so cold start never flashes utilities.
     if (
       lastPublishedItems === null &&
-      captains.length === 0 &&
-      configuredSlots.length === 0 &&
+      (captains.length === 0 || hasUnresolvedConfiguredCaptain(captains, configuredSlots)) &&
       readyAtom !== undefined &&
       !registry.get(readyAtom)
     ) {

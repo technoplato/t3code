@@ -102,13 +102,13 @@ describe("createAppShortcutsController (mobile-nitro)", () => {
       controller.republish();
       expect(setAppShortcuts).toHaveBeenCalledTimes(3);
 
-      // Updating configuredSlotsAtom republishes immediately with explicit user order.
+      // Updating configuredSlotsAtom republishes immediately with exact user slots (not padded to 4).
       registry.set(configuredSlotsAtom, [
         { kind: "captain", threadId: ThreadId.make("thread-t3"), environmentId: ENV_ID },
         { kind: "builtin", id: "usage" },
       ]);
       expect(setAppShortcuts).toHaveBeenCalledTimes(4);
-      expect(setAppShortcuts.mock.calls[3]?.[0]?.map((i) => i.id).slice(0, 2)).toEqual([
+      expect(setAppShortcuts.mock.calls[3]?.[0]?.map((i) => i.id)).toEqual([
         `thread:/threads/${ENV_ID}/thread-t3`,
         "usage",
       ]);
@@ -117,6 +117,54 @@ describe("createAppShortcutsController (mobile-nitro)", () => {
       expect(shortcutListener).toBeUndefined();
       registry.set(captainsAtom, []);
       expect(setAppShortcuts).toHaveBeenCalledTimes(4);
+    } finally {
+      registry.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("holds cold-start publish when configuredSlots hydrate before captains so utilities never flash", () => {
+    vi.useFakeTimers();
+    const registry = AtomRegistry.make();
+    const captainsAtom = Atom.make<ReadonlyArray<CaptainQuickAction>>([]);
+    const configuredSlotsAtom = Atom.make<ReadonlyArray<AppQuickActionSlot>>([
+      { kind: "captain", threadId: ThreadId.make("thread-t3"), environmentId: ENV_ID },
+      { kind: "builtin", id: "usage" },
+    ]);
+    const unreadCountAtom = Atom.make(0);
+    const readyAtom = Atom.make(false);
+    const setAppShortcuts = vi.fn<(items: ReadonlyArray<{ readonly id: string }>) => void>();
+
+    try {
+      const controller = createAppShortcutsController({
+        platform: { setAppShortcutListener: vi.fn(), setAppShortcuts },
+        openLink: vi.fn(),
+        registry,
+        captainsAtom,
+        configuredSlotsAtom,
+        unreadCountAtom,
+        readyAtom,
+      });
+
+      // Cold-start timer fires while configuredSlots is present but captains are still unhydrated.
+      vi.advanceTimersByTime(800);
+      controller.republish();
+      expect(setAppShortcuts).not.toHaveBeenCalled();
+
+      // Once captains hydrate, publish exact configured slots without flashing utilities first.
+      registry.set(
+        captainsAtom,
+        buildCaptainQuickActions([
+          { environmentId: ENV_ID, id: ThreadId.make("thread-t3"), title: "captain one" },
+        ]),
+      );
+      expect(setAppShortcuts).toHaveBeenCalledTimes(1);
+      expect(setAppShortcuts.mock.calls[0]?.[0]?.map((i) => i.id)).toEqual([
+        `thread:/threads/${ENV_ID}/thread-t3`,
+        "usage",
+      ]);
+
+      controller.dispose();
     } finally {
       registry.dispose();
       vi.useRealTimers();

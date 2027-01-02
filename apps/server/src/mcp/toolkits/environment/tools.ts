@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts/orchestratorMcp";
 import { HostPressureLevel } from "@t3tools/contracts/resourceTelemetry";
 import {
+  AppQuickActionSlots,
   BackgroundActivityProfile,
   BackgroundActivityProfileSelection,
   ServerSettings,
@@ -37,7 +38,7 @@ const PreferenceFields = {
     customInstructions: Schema.String,
     truncated: Schema.Boolean,
   }),
-  appQuickActions: ServerSettings.fields.appQuickActions,
+  appQuickActions: AppQuickActionSlots,
 };
 const shared = {
   failure: OrchestratorMcpFailure,

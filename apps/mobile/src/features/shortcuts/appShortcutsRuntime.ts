@@ -1,5 +1,6 @@
 import {
   clampMobileQuickActionCount,
+  hasUnresolvedConfiguredCaptain,
   MAX_MOBILE_QUICK_ACTIONS,
 } from "@t3tools/client-runtime/captain-quick-actions";
 import { requireOptionalNativeModule } from "expo";
@@ -129,11 +130,10 @@ export function installAppShortcuts(navigate: (href: string) => void): () => voi
 
     const captains = appAtomRegistry.get(captainQuickActionsAtom);
     const configuredSlots = appAtomRegistry.get(configuredAppQuickActionsAtom);
-    // Hold the initial empty publish until cached/live shells & settings hydrate, even on republish.
+    // Hold the initial publish until shells & settings hydrate so cold start never flashes utilities.
     if (
       lastPublishedItems === null &&
-      captains.length === 0 &&
-      configuredSlots.length === 0 &&
+      (captains.length === 0 || hasUnresolvedConfiguredCaptain(captains, configuredSlots)) &&
       !appAtomRegistry.get(captainQuickActionsReadyAtom)
     ) {
       return;

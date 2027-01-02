@@ -26,6 +26,9 @@ import { SET_CAPTAIN_QUICK_ACTIONS_CHANNEL } from "../channels.ts";
 /** Windows taskbar Jump Lists cap the Tasks category at ~10 slots before truncating from the bottom. */
 export const MAX_WINDOWS_JUMP_LIST_TASKS = 10;
 
+/** Deep link for macOS Dock "Show quota" so clicks during cold startup queue in DesktopWebLinks. */
+export const DESKTOP_SHOW_QUOTA_DEEP_LINK = "t3code://usage?tab=limits";
+
 const UNSAFE_JUMP_LIST_ARG = /[\s"'\r\n\0]/;
 const APP_PATH_THREAD_SEGMENTS = /^\/([^/]+)\/([^/]+)$/;
 
@@ -278,11 +281,11 @@ export const installCaptainQuickActions = Effect.fn("desktop.ipc.installCaptainQ
       },
       onShowQuota: () => {
         void runPromise(
-          desktopWindow
-            .dispatchMenuAction("open-usage", { reveal: true })
+          webLinks
+            .receive(DESKTOP_SHOW_QUOTA_DEEP_LINK)
             .pipe(
               Effect.catchCause((cause) =>
-                Effect.logWarning("Could not dispatch open-usage from Dock menu", cause),
+                Effect.logWarning("Could not open usage from Dock menu", cause),
               ),
             ),
         );

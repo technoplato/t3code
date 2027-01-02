@@ -501,17 +501,18 @@ it.effect(
             yield* Effect.promise(() => Promise.resolve(handler(secondWindowEvent, [])));
             expect(macDockTemplates).toHaveLength(2);
 
-            // Clicking a captain focuses/opens via DesktopWebLinks.receive.
+            // Clicking a captain and Show quota both route through DesktopWebLinks.receive
+            // so clicks during cold startup are queued rather than dropped.
             builtTemplate.at(-1)?.click?.({} as never, undefined, {} as never);
-            expect(receivedUrls).toEqual([`t3-thread://v2/${ENV_ID}/mcp:launch:chief01`]);
-
-            // Clicking New chat and Show quota dispatch their respective menu actions with reveal.
-            builtTemplate[0]?.click?.({} as never, undefined, {} as never);
             builtTemplate[1]?.click?.({} as never, undefined, {} as never);
-            expect(dispatchedActions).toEqual([
-              { action: "new-chat", reveal: true },
-              { action: "open-usage", reveal: true },
+            expect(receivedUrls).toEqual([
+              `t3-thread://v2/${ENV_ID}/mcp:launch:chief01`,
+              "t3code://usage?tab=limits",
             ]);
+
+            // Clicking New chat dispatches the new-chat menu action with reveal.
+            builtTemplate[0]?.click?.({} as never, undefined, {} as never);
+            expect(dispatchedActions).toEqual([{ action: "new-chat", reveal: true }]);
 
             // Locale change rebuilds the Dock menu.
             for (const listener of localeListeners) listener();

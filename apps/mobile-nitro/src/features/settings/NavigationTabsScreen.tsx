@@ -6,13 +6,15 @@ import {
   quickActionEntryKey,
   removeAppQuickActionSlot,
   resolveEditableQuickActions,
-  type ResolvedMobileQuickActionEntry,
+  type EditableQuickActionEntry,
 } from "@t3tools/client-runtime/captain-quick-actions";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import type { AppQuickActionBuiltinId, AppQuickActionSlot } from "@t3tools/contracts/settings";
+import { stampAppQuickActionsUpdatedAt } from "@t3tools/shared/serverSettings";
 import { msg, type Msg } from "gt-i18n";
 import { Text, View } from "nitro-ui-renderer";
+import { useRef, useState } from "react";
 
 import { useMessages } from "../../i18n/messages.ts";
 import {
@@ -37,7 +39,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import {
   captainQuickActionsAtom,
-  configuredAppQuickActionsAtom,
+  configuredAppQuickActionsStateAtom,
 } from "../shortcuts/captainQuickActions.ts";
 import { Note, SettingsPage } from "./controls.tsx";
 
@@ -87,6 +89,12 @@ function IconActionButton(props: {
   );
 }
 
+function isHiddenBeyondMobileSlots(entry: EditableQuickActionEntry): boolean {
+  return (
+    entry.kind === "builtin" && (entry.id === "recents" || entry.id === "unread-notifications")
+  );
+}
+
 export function NavigationTabsScreen() {
   const m = useMessages();
   const theme = useTheme();
@@ -102,8 +110,11 @@ export function NavigationTabsScreen() {
     hidden.length === 0 && order.every((tab, index) => tab === NAVIGATION_TAB_ORDER[index]);
 
   const captains = useAtomValue(captainQuickActionsAtom);
-  const configuredSlots = useAtomValue(configuredAppQuickActionsAtom);
+  const configuredState = useAtomValue(configuredAppQuickActionsStateAtom);
+  const configuredSlots = configuredState.slots;
   const presentations = useAtomValue(environmentPresentations.presentationsAtom);
+  const [quickActionsError, setQuickActionsError] = useState<string | null>(null);
+  const quickActionsSaveGenerationRef = useRef(0);
   const writableEnvironmentIds = [...presentations]
     .filter(
       ([environmentId, presentation]) =>
@@ -118,22 +129,90 @@ export function NavigationTabsScreen() {
   });
 
   const saveQuickActions = (nextSlots: ReadonlyArray<AppQuickActionSlot>) => {
-    const patch = { appQuickActions: [...nextSlots] };
-    for (const environmentId of writableEnvironmentIds) {
-      void runAtomCommand(appAtomRegistry, serverEnvironment.updateSettings, {
-        environmentId,
-        input: { patch },
-      }).catch(() => undefined);
-    }
+    setQuickActionsError(null);
+    const generation = ++quickActionsSaveGenerationRef.current;
+    const nextUpdatedAt = stampAppQuickActionsUpdatedAt(configuredState.updatedAt);
+    const patch = {
+      appQuickActions: [...nextSlots],
+      appQuickActionsUpdatedAt: nextUpdatedAt,
+    };
+    void Promise.all(
+      writableEnvironmentIds.map((environmentId) =>
+        runAtomCommand(
+          appAtomRegistry,
+          serverEnvironment.updateSettings,
+          { environmentId, input: { patch } },
+          { label: "save app quick actions", reportFailure: false },
+        ).then(
+          (result) => ({ environmentId, result }),
+          (error: unknown) => ({ environmentId, error }),
+        ),
+      ),
+    ).then((outcomes) => {
+      if (generation !== quickActionsSaveGenerationRef.current) return;
+      let firstFailure: string | null = null;
+      let droppedByOlderServer = false;
+      let savedAny = false;
+      for (const outcome of outcomes) {
+        if ("error" in outcome) {
+          if (firstFailure === null) {
+            firstFailure =
+              outcome.error instanceof Error
+                ? outcome.error.message
+                : m(msg("Could not save quick actions."));
+          }
+          continue;
+        }
+        const { result } = outcome;
+        if (result._tag !== "Success") {
+          const error = squashAtomCommandFailure(result);
+          if (firstFailure === null) {
+            firstFailure =
+              error instanceof Error ? error.message : m(msg("Could not save quick actions."));
+          }
+          continue;
+        }
+        if (result.value.appQuickActionsUpdatedAt < nextUpdatedAt) {
+          droppedByOlderServer = true;
+          continue;
+        }
+        savedAny = true;
+      }
+      if (firstFailure !== null) {
+        setQuickActionsError(firstFailure);
+      } else if (droppedByOlderServer && !savedAny) {
+        setQuickActionsError(
+          m(
+            msg(
+              "Connected server does not support custom quick actions yet. Update the server and try again.",
+            ),
+          ),
+        );
+      } else if (droppedByOlderServer) {
+        setQuickActionsError(
+          m(
+            msg(
+              "Saved on updated servers. Older connected servers ignore custom quick actions until updated.",
+            ),
+          ),
+        );
+      }
+    });
   };
 
-  const entryLabel = (entry: ResolvedMobileQuickActionEntry) =>
+  const entryLabel = (entry: EditableQuickActionEntry) =>
     entry.kind === "builtin"
       ? m(BUILTIN_QUICK_ACTION_LABELS[entry.id])
-      : entry.captain.title.trim() || m(msg("Captain"));
+      : entry.kind === "unresolved-captain"
+        ? m(msg("Captain"))
+        : entry.captain.title.trim() || m(msg("Captain"));
 
-  const entryIcon = (entry: ResolvedMobileQuickActionEntry) =>
-    entry.kind === "builtin" ? entry.sfSymbol : entry.captain.sfSymbol;
+  const entryIcon = (entry: EditableQuickActionEntry) =>
+    entry.kind === "builtin"
+      ? entry.sfSymbol
+      : entry.kind === "unresolved-captain"
+        ? "square.stack.3d.up"
+        : entry.captain.sfSymbol;
 
   return (
     <SettingsPage>
@@ -241,12 +320,18 @@ export function NavigationTabsScreen() {
       <GroupedSection title={m(msg("App icon quick actions"))}>
         {activeEntries.map((entry, index) => {
           const label = entryLabel(entry);
-          const status =
+          const slotStatus =
             index === 0
               ? m(msg`Slot ${{ position: index + 1 }} · closest to icon`)
               : index < MAX_MOBILE_QUICK_ACTIONS
                 ? m(msg`Slot ${{ position: index + 1 }}`)
-                : m(msg("Desktop Dock only"));
+                : isHiddenBeyondMobileSlots(entry)
+                  ? m(msg("Not shown on mobile"))
+                  : m(msg("Desktop Dock only"));
+          const status =
+            entry.kind === "unresolved-captain"
+              ? m(msg`${{ status: m(msg("Offline or unavailable")) }} · ${{ slot: slotStatus }}`)
+              : slotStatus;
           return (
             <View
               key={quickActionEntryKey(entry)}
@@ -299,7 +384,7 @@ export function NavigationTabsScreen() {
               <IconActionButton
                 icon="minus"
                 accessibilityTitle={m(msg`Remove ${{ action: label }}`)}
-                disabled={!canEditQuickActions}
+                disabled={!canEditQuickActions || activeEntries.length <= 1}
                 onPress={() =>
                   saveQuickActions(removeAppQuickActionSlot(configuredSlots, captains, index))
                 }
@@ -308,6 +393,7 @@ export function NavigationTabsScreen() {
           );
         })}
       </GroupedSection>
+      {quickActionsError !== null ? <Note tone="danger">{quickActionsError}</Note> : null}
       {availableEntries.length > 0 ? (
         <GroupedSection title={m(msg("Available shortcuts"))}>
           {availableEntries.map((entry) => {

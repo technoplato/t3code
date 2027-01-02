@@ -35,6 +35,7 @@ import {
   resolveSourceControlWriterModelSelection,
   resolveSpeechPostProcessingModelSelection,
   resolveSyncedReadAloudSettings,
+  stampAppQuickActionsUpdatedAt,
   stampReadAloudSettings,
 } from "./serverSettings.ts";
 
@@ -1153,5 +1154,42 @@ describe("synced read aloud settings", () => {
     expect(handEdited.readAloud.provider).toBe("off");
 
     expect(stampReadAloudSettings(syncedNewer, 1_000, () => 900).updatedAt).toBe(1_001);
+  });
+
+  it("merges appQuickActions LWW by appQuickActionsUpdatedAt, honors newer Reset, and auto-stamps unstamped patches", () => {
+    const slotA = { kind: "captain" as const, threadId: ThreadId.make("thread-a") };
+    const slotQuota = { kind: "builtin" as const, id: "usage" as const };
+
+    const first = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      appQuickActions: [slotA, slotQuota],
+      appQuickActionsUpdatedAt: 200,
+    });
+    expect(first.appQuickActions).toEqual([slotA, slotQuota]);
+    expect(first.appQuickActionsUpdatedAt).toBe(200);
+
+    // Newer Reset ([]) replaces custom slots and advances timestamp.
+    const reset = applyServerSettingsPatch(first, {
+      appQuickActions: [],
+      appQuickActionsUpdatedAt: 300,
+    });
+    expect(reset.appQuickActions).toEqual([]);
+    expect(reset.appQuickActionsUpdatedAt).toBe(300);
+
+    // Lagging client with older timestamp cannot resurrect old pins over a newer Reset.
+    const lagging = applyServerSettingsPatch(reset, {
+      appQuickActions: [slotA],
+      appQuickActionsUpdatedAt: 250,
+    });
+    expect(lagging.appQuickActions).toEqual([]);
+    expect(lagging.appQuickActionsUpdatedAt).toBe(300);
+
+    // Unstamped patch (e.g. MCP update) auto-bumps timestamp strictly above previous value.
+    const mcpUpdated = applyServerSettingsPatch(reset, {
+      appQuickActions: [slotQuota],
+    });
+    expect(mcpUpdated.appQuickActions).toEqual([slotQuota]);
+    expect(mcpUpdated.appQuickActionsUpdatedAt).toBeGreaterThan(300);
+
+    expect(stampAppQuickActionsUpdatedAt(1_000, () => 900)).toBe(1_001);
   });
 });

@@ -29,6 +29,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useOpenChangeRequestLink } from "../../lib/openPullRequestLink";
 import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { dispatchMenuAction } from "../../shortcuts/dispatcher";
 import { resolveThreadRouteTarget } from "../../threadRoutes";
 import { assetEnvironment } from "../../state/assets";
 import { readProject, readThreadShell } from "../../state/entities";
@@ -38,6 +39,7 @@ import { allReachableShellsLiveAtom } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
 
 /** A link handed over by the OS is a plain click: nothing about it asks for the browser. */
 const externalClick = {
@@ -225,6 +227,16 @@ export function DesktopWebLinkCoordinator() {
     }
     const appPath = promptLinkAppPath(url);
     if (appPath !== null) {
+      if (appPath === "/usage" || appPath.startsWith("/usage?")) {
+        const tab = new URL(appPath, "https://app.invalid").searchParams.get("tab");
+        if (tab === "limits") {
+          saveUsagePagePreferences({ ...readUsagePagePreferences(), metric: "limits" });
+          if (router.state.location.pathname === "/usage") {
+            dispatchMenuAction("open-usage");
+            return;
+          }
+        }
+      }
       // router.navigate would reserialize the prompt query before history keeps it.
       router.history.push(appPath);
       return;

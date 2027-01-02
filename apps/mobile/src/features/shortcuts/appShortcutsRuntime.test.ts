@@ -660,4 +660,44 @@ describe("installAppShortcuts", () => {
 
     dispose();
   });
+
+  it("holds cold-start publish when configuredSlots hydrate before captains so utilities never flash", async () => {
+    quickActionsState.os = "ios";
+    quickActionsState.ready = false;
+    quickActionsState.captains = [];
+    quickActionsState.configuredSlots = [
+      { kind: "captain", threadId: ThreadId.make("thread-1"), environmentId: ENV_ID },
+      { kind: "captain", threadId: ThreadId.make("thread-2"), environmentId: ENV_ID },
+    ];
+
+    const dispose = installAppShortcuts(vi.fn());
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).not.toHaveBeenCalled();
+
+    // Even if configuredSlots updates again while captains are still empty, keep holding.
+    setConfiguredSlots([
+      { kind: "captain", threadId: ThreadId.make("thread-1"), environmentId: ENV_ID },
+      { kind: "builtin", id: "usage" },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quickActionsState.setItems).not.toHaveBeenCalled();
+
+    // Once the pinned captain hydrates, publish the real custom slots without flashing 4 utilities.
+    setCaptains(
+      buildCaptainQuickActions([
+        { environmentId: ENV_ID, id: ThreadId.make("thread-1"), title: "captain one" },
+      ]),
+    );
+    await vi.waitFor(() => {
+      expect(quickActionsState.setItems).toHaveBeenCalledTimes(1);
+    });
+    expect(quickActionsState.setItems.mock.calls[0]?.[0]?.map((a) => a.id)).toEqual([
+      `thread:/threads/${ENV_ID}/thread-1`,
+      "usage",
+    ]);
+
+    dispose();
+  });
 });
