@@ -2629,8 +2629,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const startSetupRecording = useStableCallback(() => void speechInput.setup.startRecording());
   const openVoiceSettings = useStableCallback(() => {
-    // Cancelling deletes the recording that Retry still needs once voice is back.
-    if (speechInput.state.errorCode !== "transcription-failed") speechInput.cancel();
+    // Cancelling deletes the recording an error kept for Retry or recovery.
+    if (speechInput.state.errorAction === "settings") speechInput.cancel();
     void navigate({ to: "/settings/voice" });
   });
 
