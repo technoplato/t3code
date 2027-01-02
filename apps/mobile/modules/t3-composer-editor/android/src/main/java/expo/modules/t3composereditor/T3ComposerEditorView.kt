@@ -1031,11 +1031,28 @@ internal class SelectionAwareEditText(
     }
     return when {
       imageUris.isNotEmpty() -> {
+        clip?.textBesideImages()?.let(::pasteText)
         pasteImagesListener?.invoke(imageUris)
         true
       }
       else -> pasteInterceptedText(clip)
     }
+  }
+
+  // The words copied as items of their own beside images; an image's own item is not text.
+  private fun ClipData.textBesideImages(): String? =
+    (0 until itemCount)
+      .map(::getItemAt)
+      .filter { it.uri == null }
+      .mapNotNull { it.coerceToText(context) }
+      .joinToString("\n")
+      .takeIf(String::isNotEmpty)
+
+  private fun pasteText(pasted: String) {
+    if (textPasteThresholdBytes > 0 && interceptPaste(pasted)) return
+    val start = minOf(selectionStart, selectionEnd).coerceIn(0, length())
+    val end = maxOf(selectionStart, selectionEnd).coerceIn(start, length())
+    text.replace(start, end, pasted)
   }
 
   private fun pasteInterceptedText(clip: ClipData?, foldLargeText: Boolean = true): Boolean {

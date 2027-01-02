@@ -317,6 +317,16 @@ final class ComposerTextView: UITextView {
       $0.canLoadObject(ofClass: UIImage.self) || (pastesFiles && Self.pastedFileType(of: $0) != nil)
     }
     if !attachmentProviders.isEmpty {
+      // Words copied with pictures are an item of their own beside them: paste both. Michael,
+      // Recording 655 #3012-3014: "copying long strings of text again." "in um tandem iOS is" "only
+      // copying images."
+      // https://og.pisspoursoftware.xyz/recording/d92e9aac-701b-430f-9545-051d0a7d10aa/section/01a2d506-4353-7dfb-be72-888591847a94?t=25417.21
+      let text = pastesFiles ? "" : textBesidePictures(providers, on: pasteboard)
+      if !bypassTextPasteInterception, shouldInterceptTextPaste(text) {
+        onPasteText?(text)
+      } else if !text.isEmpty {
+        insertText(text)
+      }
       loadAttachments(from: attachmentProviders)
       return
     }
@@ -336,6 +346,20 @@ final class ComposerTextView: UITextView {
       return
     }
     super.paste(sender)
+  }
+
+  /// The words copied beside pictures, item by item. A picture's own item can carry words too, such as
+  /// the address of an image copied from a page; those are not text beside it.
+  private func textBesidePictures(_ providers: [NSItemProvider], on pasteboard: UIPasteboard) -> String {
+    let items = IndexSet(providers.indices.filter { !providers[$0].canLoadObject(ofClass: UIImage.self) })
+    guard !items.isEmpty else { return "" }
+    for type in [UTType.utf8PlainText, .plainText, .text] {
+      let words = (pasteboard.values(forPasteboardType: type.identifier, inItemSet: items) ?? [])
+        .compactMap { ($0 as? String) ?? ($0 as? Data).flatMap { String(data: $0, encoding: .utf8) } }
+        .joined()
+      if !words.isEmpty { return words }
+    }
+    return ""
   }
 
   private func shouldInterceptTextPaste(_ text: String) -> Bool {

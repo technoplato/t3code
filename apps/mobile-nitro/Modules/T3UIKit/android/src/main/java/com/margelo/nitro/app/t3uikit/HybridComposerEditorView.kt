@@ -701,6 +701,19 @@ class ComposerEditText(context: Context) : EditText(context) {
       if (url == null) failed = true else urls.add(url)
     }
     if (urls.isEmpty() && !failed) return false
+    // The words copied as items of their own beside images; an image's own item is not text.
+    val words = (0 until clip.itemCount)
+      .map(clip::getItemAt)
+      .filter { it.uri == null }
+      .mapNotNull { it.coerceToText(context)?.toString() }
+      .joinToString("\n")
+    if (hasTextPasteHandler && shouldInterceptLargeTextPaste(words)) {
+      onLargeTextPaste?.invoke(words)
+    } else if (words.isNotEmpty()) {
+      val start = minOf(selectionStart, selectionEnd).coerceAtLeast(0)
+      val end = maxOf(selectionStart, selectionEnd).coerceAtLeast(start)
+      text?.replace(start, end, words)
+    }
     onImagePaste?.invoke(urls, failed)
     return true
   }
