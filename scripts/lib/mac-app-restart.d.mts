@@ -325,6 +325,17 @@ export function scheduleDetachedMacAppRestart(options: {
   readonly force?: boolean;
   readonly delayMs?: number;
   readonly logPath?: string;
+  readonly deps?: {
+    readonly spawn?: (
+      command: string,
+      args: ReadonlyArray<string>,
+      options: {
+        readonly detached: boolean;
+        readonly stdio: ReadonlyArray<"ignore" | number>;
+        readonly env: Record<string, string | undefined>;
+      },
+    ) => { readonly pid?: number; unref: () => void };
+  };
 }): { readonly pid: number | null; readonly logPath: string };
 
 export function buildRemoteMacInstallAndRestartScript(options: {

@@ -215,6 +215,8 @@ export class AcpSessionRuntime extends Context.Service<
     readonly handleUnknownExtNotification: EffectAcpClient.AcpClient["Service"]["handleUnknownExtNotification"];
     readonly handleExtRequest: EffectAcpClient.AcpClient["Service"]["handleExtRequest"];
     readonly handleExtNotification: EffectAcpClient.AcpClient["Service"]["handleExtNotification"];
+    /** Scope unit for the spawned ACP process when launched under `AgentScope`. */
+    readonly agentScopeUnit?: string | undefined;
     /** Reads capabilities without authentication, session creation, or MCP startup. */
     readonly initialize: () => Effect.Effect<
       EffectAcpSchema.InitializeResponse,
@@ -1717,6 +1719,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ),
     notify: (method, payload) =>
       ensureConnected.pipe(Effect.andThen(acp.raw.notify(method, payload))),
+    ...(scopeUnit === undefined ? {} : { agentScopeUnit: scopeUnit }),
   } satisfies AcpSessionRuntime["Service"];
 });
 

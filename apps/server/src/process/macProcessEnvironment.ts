@@ -1,5 +1,6 @@
 import * as NodeModule from "node:module";
 
+import { AGENT_DETACHED_JOB_OPT_OUT } from "@t3tools/shared/AgentScope";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 
@@ -85,23 +86,43 @@ export const readMacProcessArguments = Effect.fn("process.readMacProcessArgument
   );
 });
 
+export interface MacProcessLaunch {
+  readonly executable: string;
+  readonly value: string | undefined;
+  readonly detachedJob: boolean;
+}
+
 /**
- * The executable path and one launch-environment variable of a `KERN_PROCARGS2` buffer. The
- * argument count separates the arguments from the environment, so an argument spelled like the
- * variable is not taken for it.
+ * The executable path, one launch-environment variable, and whether `T3CODE_DETACHED_JOB=1` is set
+ * in a `KERN_PROCARGS2` buffer. The argument count separates the arguments from the environment, so
+ * an argument spelled like either variable is not taken for it.
  */
-export function parseMacProcessLaunch(output: Buffer, length: number, variable: string) {
-  const argumentCount = output.readInt32LE(0);
-  const fields = output.toString("utf8", 4, length).split("\0");
+export function parseMacProcessLaunch(
+  output: Buffer,
+  length: number,
+  variable: string,
+): MacProcessLaunch {
+  const argumentCount = length >= 4 ? output.readInt32LE(0) : -1;
+  const fields = length > 4 ? output.toString("utf8", 4, length).split("\0") : [];
   // NULs pad the executable path up to the first argument.
   let firstArgument = 1;
   while (fields[firstArgument] === "") firstArgument++;
   const prefix = `${variable}=`;
-  const entry =
-    argumentCount < 0
-      ? undefined
-      : fields.slice(firstArgument + argumentCount).find((field) => field.startsWith(prefix));
-  return { executable: fields[0] ?? "", value: entry?.slice(prefix.length) };
+  let value: string | undefined;
+  let detachedJob = false;
+  if (argumentCount >= 0) {
+    for (let index = firstArgument + argumentCount; index < fields.length; index++) {
+      const field = fields[index]!;
+      if (value === undefined && field.startsWith(prefix)) {
+        value = field.slice(prefix.length);
+      }
+      if (field === AGENT_DETACHED_JOB_OPT_OUT) {
+        detachedJob = true;
+      }
+      if (value !== undefined && detachedJob) break;
+    }
+  }
+  return { executable: fields[0] ?? "", value, detachedJob };
 }
 
 /** What each process was launched as; SIP hides the environment of Apple's own executables. */
@@ -111,7 +132,7 @@ export const readMacProcessLaunches = Effect.fn("process.readMacProcessLaunches"
 ) {
   const binding = yield* NativeBinding;
   if (binding === null || pids.length === 0) {
-    return new Map<number, ReturnType<typeof parseMacProcessLaunch>>();
+    return new Map<number, MacProcessLaunch>();
   }
   return readProcessArguments(binding, pids, (output, length) =>
     parseMacProcessLaunch(output, length, variable),

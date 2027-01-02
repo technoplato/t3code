@@ -548,7 +548,7 @@ function fakeClaudeCli(script: string): string {
   return cli;
 }
 
-const openFakeCli = (cli: string) =>
+const openFakeCli = (cli: string, options?: { readonly env?: NodeJS.ProcessEnv }) =>
   Effect.gen(function* () {
     const runner = yield* ClaudeAgentSdkQueryRunner;
     return yield* runner.open({
@@ -560,6 +560,7 @@ const openFakeCli = (cli: string) =>
         tools: [],
         permissionMode: "default",
         pathToClaudeCodeExecutable: cli,
+        ...(options?.env === undefined ? {} : { env: options.env }),
       },
     });
   });
@@ -1300,6 +1301,150 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     );
 
     it.effect(
+      "excludes T3CODE_DETACHED_JOB=1 processes and their subtrees in readMarked and filterNotDetached on macOS and Linux",
+      () =>
+        Effect.gen(function* () {
+          const rows = [
+            processRow(7100, 1, 10), // unmarked detached job
+            processRow(7200, 1, 10), // opted-out T3CODE_DETACHED_JOB=1 job
+            processRow(7201, 7200, 10), // descendant of opted-out job (cleared T3CODE_DETACHED_JOB)
+          ];
+          const pids = rows.map((r) => r.pid);
+          const executables = () =>
+            Effect.succeed(
+              "7100 /usr/local/bin/node\n7200 /usr/local/bin/node\n7201 /usr/local/bin/node\n",
+            );
+
+          const macReader = makeClaudeProcessMarkerReader({
+            platform: "darwin",
+            readProcEnviron: () => Effect.succeed(""),
+            runMacPsEnv: () =>
+              Effect.succeed(
+                psRunOutput(
+                  [
+                    "  7100 /usr/local/bin/node a.js T3CODE_CLAUDE_CLI=cli-1",
+                    "  7200 /usr/local/bin/node b.js T3CODE_CLAUDE_CLI=cli-1 T3CODE_DETACHED_JOB=1",
+                    "  7201 /usr/local/bin/node c.js T3CODE_CLAUDE_CLI=cli-1",
+                  ].join("\n"),
+                  0,
+                ),
+              ),
+          });
+          assert.deepStrictEqual(
+            (yield* macReader.readMarked(rows, pids, "T3CODE_CLAUDE_CLI=cli-1", executables)).map(
+              (r) => r.pid,
+            ),
+            [7100],
+          );
+          assert.deepStrictEqual(
+            (yield* macReader.filterNotDetached(rows)).map((r) => r.pid),
+            [7100],
+          );
+
+          const linuxEnvs = new Map<number, string>([
+            [7100, "PATH=/usr/bin\0T3CODE_CLAUDE_CLI=cli-1\0"],
+            [7200, "PATH=/usr/bin\0T3CODE_CLAUDE_CLI=cli-1\0T3CODE_DETACHED_JOB=1\0"],
+            [7201, "PATH=/usr/bin\0T3CODE_CLAUDE_CLI=cli-1\0"],
+          ]);
+          const linuxReader = makeClaudeProcessMarkerReader({
+            platform: "linux",
+            readProcEnviron: (pid) => Effect.succeed(linuxEnvs.get(pid) ?? ""),
+            runMacPsEnv: () => Effect.succeed(psRunOutput("", 0)),
+          });
+          assert.deepStrictEqual(
+            (yield* linuxReader.readMarked(rows, pids, "T3CODE_CLAUDE_CLI=cli-1", executables)).map(
+              (r) => r.pid,
+            ),
+            [7100],
+          );
+          assert.deepStrictEqual(
+            (yield* linuxReader.filterNotDetached(rows)).map((r) => r.pid),
+            [7100],
+          );
+
+          // makeClaudeJobProbe honors filterTracked so opted-out tracked jobs do not pin idle CLIs.
+          const probe = makeClaudeJobProbe({
+            candidates: Effect.succeed({ tracked: [rows[1]!, rows[2]!], startedSince: [] }),
+            filterTracked: (tracked) => macReader.filterNotDetached(tracked),
+            selectMarked: () => Effect.succeed([]),
+            isAnyRunning: () => Effect.succeed(true),
+          });
+          assert.isFalse(yield* probe);
+        }),
+    );
+
+    it.effect(
+      "fails safe on macOS ps -E errors and Linux transient /proc errors while treating Linux ESRCH as permanent",
+      () =>
+        Effect.gen(function* () {
+          // macOS: unexpected `ps -E` exit status fails filterNotDetached so callers fail safe.
+          const failingMacReader = makeClaudeProcessMarkerReader({
+            platform: "darwin",
+            readProcEnviron: () => Effect.succeed(""),
+            runMacPsEnv: () => Effect.succeed(psRunOutput("", 2)),
+          });
+          const macRows = [processRow(7300, 1, 10)];
+          assert.isTrue(
+            Exit.isFailure(
+              yield* failingMacReader
+                .filterNotDetached(macRows, { ignoreReadErrors: true })
+                .pipe(Effect.exit),
+            ),
+          );
+
+          // Linux: transient Busy error spares the unreadable PID and its descendant when
+          // `ignoreReadErrors` is true, while ESRCH is cached as permanent empty markers.
+          const esrchAttempts = { count: 0 };
+          const linuxReader = makeClaudeProcessMarkerReader({
+            platform: "linux",
+            readProcEnviron: (pid) =>
+              Effect.suspend(() => {
+                if (pid === 7400) {
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Busy",
+                      module: "FileSystem",
+                      method: "readFileString",
+                      pathOrDescriptor: `/proc/${pid}/environ`,
+                    }),
+                  );
+                }
+                if (pid === 7402) {
+                  esrchAttempts.count += 1;
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Unknown",
+                      module: "FileSystem",
+                      method: "readFileString",
+                      pathOrDescriptor: `/proc/${pid}/environ`,
+                      cause: Object.assign(new Error("no such process"), { code: "ESRCH" }),
+                    }),
+                  );
+                }
+                return Effect.succeed("PATH=/usr/bin\0T3CODE_CLAUDE_CLI=cli-1\0");
+              }),
+            runMacPsEnv: () => Effect.succeed(psRunOutput("", 0)),
+          });
+          const linuxRows = [
+            processRow(7400, 1, 10), // transient Busy error -> spared
+            processRow(7401, 7400, 10), // child of transiently unreadable parent -> spared
+            processRow(7402, 1, 10), // exited mid-read (ESRCH) -> cached as empty, not spared
+            processRow(7403, 1, 10), // readable unmarked process -> returned
+          ];
+          const safeToStop = yield* linuxReader.filterNotDetached(linuxRows, {
+            ignoreReadErrors: true,
+          });
+          assert.deepStrictEqual(
+            safeToStop.map((r) => r.pid),
+            [7402, 7403],
+          );
+          // Second read reuses cached ESRCH outcome without re-reading /proc/7402/environ.
+          yield* linuxReader.filterNotDetached([linuxRows[2]!]);
+          assert.strictEqual(esrchAttempts.count, 1);
+        }),
+    );
+
+    it.effect(
       "does not poison Linux marker cache on transient /proc errors while caching NotFound and PermissionDenied",
       () =>
         Effect.gen(function* () {
@@ -1396,42 +1541,49 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     );
   });
 
-  it.effect("spares LaunchServices .app bundles but still stops other marked macOS jobs", () =>
-    Effect.gen(function* () {
-      const marker = "T3CODE_CLAUDE_CLI=cli-test-id";
-      const rows = [
-        processRow(4728, 1, 10),
-        processRow(4729, 4728, 11),
-        processRow(5100, 1, 10),
-        processRow(6001, 6000, 10),
-        processRow(7000, 1, 10),
-      ];
-      const psEnvOutput = [
-        ` 4728 /Applications/My App.app/Contents/MacOS/My App PATH=/usr/bin ${marker}`,
-        ` 4729 /Applications/My App.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper ${marker}`,
-        ` 5100 /usr/local/bin/node server.js /Applications/My App.app/Contents/MacOS/My App ${marker}`,
-        ` 6001 /Applications/My App.app/Contents/MacOS/My App ${marker}`,
-        " 7000 /usr/local/bin/node unrelated.js PATH=/usr/bin",
-      ].join("\n");
-      const select = (comm: string) =>
-        selectMarkedMacOsDescendants(rows, psEnvOutput, marker, () => Effect.succeed(comm));
+  it.effect(
+    "spares LaunchServices .app bundles and T3CODE_DETACHED_JOB=1 subtrees while still stopping other marked macOS jobs",
+    () =>
+      Effect.gen(function* () {
+        const marker = "T3CODE_CLAUDE_CLI=cli-test-id";
+        const rows = [
+          processRow(4728, 1, 10),
+          processRow(4729, 4728, 11),
+          processRow(5100, 1, 10),
+          processRow(5200, 1, 10),
+          processRow(5201, 5200, 11),
+          processRow(6001, 6000, 10),
+          processRow(7000, 1, 10),
+        ];
+        const psEnvOutput = [
+          ` 4728 /Applications/My App.app/Contents/MacOS/My App PATH=/usr/bin ${marker}`,
+          ` 4729 /Applications/My App.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper ${marker}`,
+          ` 5100 /usr/local/bin/node server.js /Applications/My App.app/Contents/MacOS/My App ${marker}`,
+          ` 5200 /usr/local/bin/node deploy.js ${marker} T3CODE_DETACHED_JOB=1`,
+          ` 5201 /usr/local/bin/node child.js ${marker}`,
+          ` 6001 /Applications/My App.app/Contents/MacOS/My App ${marker}`,
+          " 7000 /usr/local/bin/node unrelated.js PATH=/usr/bin",
+        ].join("\n");
+        const select = (comm: string) =>
+          selectMarkedMacOsDescendants(rows, psEnvOutput, marker, () => Effect.succeed(comm));
 
-      const selected = yield* select(
-        [" 4728 /Applications/My App.app/Contents/MacOS/My App", " 5100 /usr/local/bin/node"].join(
-          "\n",
-        ),
-      );
-      assert.deepStrictEqual(
-        selected.map((row) => row.pid),
-        [5100, 6001],
-      );
-      // An unknown executable spares the launchd root, never a job under a live parent.
-      const unknown = yield* select("");
-      assert.deepStrictEqual(
-        unknown.map((row) => row.pid),
-        [6001],
-      );
-    }),
+        const selected = yield* select(
+          [
+            " 4728 /Applications/My App.app/Contents/MacOS/My App",
+            " 5100 /usr/local/bin/node",
+          ].join("\n"),
+        );
+        assert.deepStrictEqual(
+          selected.map((row) => row.pid),
+          [5100, 6001],
+        );
+        // An unknown executable spares the launchd root, never a job under a live parent.
+        const unknown = yield* select("");
+        assert.deepStrictEqual(
+          unknown.map((row) => row.pid),
+          [6001],
+        );
+      }),
   );
 
   const rootRefusal =
@@ -1670,7 +1822,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
       const cli = fakeClaudeCli(
         [
           'dir=$(dirname "$0")',
-          `printf '%s %s' "$${PortScanner.AGENT_THREAD_ENV}" "$CLAUDE_CODE_TASK_LIST_ID" > "$dir/thread"`,
+          `printf '%s %s %s' "$${PortScanner.AGENT_THREAD_ENV}" "$CLAUDE_CODE_TASK_LIST_ID" "\${T3CODE_DETACHED_JOB:-unset}" > "$dir/thread"`,
           "cat > /dev/null",
         ].join("\n"),
       );
@@ -1686,8 +1838,13 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
           .once("end", () => resolve(thread));
       });
 
-      const session = yield* openFakeCli(cli);
-      assert.equal(yield* Effect.promise(() => threadRead), "thread-fake-cli thread-fake-cli");
+      const session = yield* openFakeCli(cli, {
+        env: { ...process.env, T3CODE_DETACHED_JOB: "1" },
+      });
+      assert.equal(
+        yield* Effect.promise(() => threadRead),
+        "thread-fake-cli thread-fake-cli unset",
+      );
       assert.equal(runningAgents, 1);
       yield* session.close;
       yield* Effect.promise(() => agentReleased);

@@ -1550,7 +1550,9 @@ export function scheduleDetachedMacAppRestart({
   logPath = stateDir
     ? NodePath.join(stateDir, "logs", "install-restart.log")
     : NodePath.join(NodeOS.tmpdir(), "t3code-install-restart.log"),
+  deps = {},
 }) {
+  const spawn = deps.spawn ?? NodeChildProcess.spawn;
   const scriptPath = NodePath.resolve(
     NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
     "..",
@@ -1574,7 +1576,14 @@ export function scheduleDetachedMacAppRestart({
     ...(force ? ["--force"] : []),
   ];
   try {
-    const childEnv = sanitizeMacLaunchEnv(process.env);
+    const childEnv = {
+      ...sanitizeMacLaunchEnv(process.env),
+      // Explicit opt-out so agentScope.reapMacJobs / Claude descendant reaping never kills the
+      // detached swap/restart helper when the calling agent session closes or goes idle.
+      // defaultLaunchMacApp() runs sanitizeMacLaunchEnv() again before `open -a`, so the
+      // relaunched desktop app never inherits T3CODE_DETACHED_JOB=1.
+      T3CODE_DETACHED_JOB: "1",
+    };
     let helperExecPath = process.execPath;
     if (helperExecPath.includes(".app/Contents/MacOS/")) {
       const externalCandidates = ["/opt/homebrew/bin/node", "/usr/local/bin/node"];
@@ -1594,7 +1603,7 @@ export function scheduleDetachedMacAppRestart({
         childEnv.ELECTRON_RUN_AS_NODE = "1";
       }
     }
-    const child = NodeChildProcess.spawn(helperExecPath, args, {
+    const child = spawn(helperExecPath, args, {
       detached: true,
       stdio: ["ignore", logFd, logFd],
       env: childEnv,

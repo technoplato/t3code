@@ -63,6 +63,7 @@ import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter"
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Cause from "effect/Cause";
@@ -3527,6 +3528,67 @@ describe("AcpAdapter", () => {
       });
       assert.equal(configured.harness.session.idleTimeoutMs, 30 * 60_000);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "wires AgentScope.hasJobs into hasJobsEndingWithProcess and tracks the active runtime unit across replacements",
+    () =>
+      Effect.gen(function* () {
+        const withoutProbe = yield* openAcpHarness({
+          instanceId: ProviderInstanceId.make("acp-no-job-probe"),
+          threadId: ThreadId.make("thread-acp-no-job-probe"),
+        });
+        assert.isUndefined(withoutProbe.harness.session.hasJobsEndingWithProcess);
+
+        const activeUnits = new Set<string>(["t3code-acp-unit-1.launch"]);
+        const probedUnits: Array<string> = [];
+        const scopeWithJobs = {
+          ...AgentScope.defaultValue(),
+          hasJobs: (unit: string) =>
+            Effect.sync(() => {
+              probedUnits.push(unit);
+              return activeUnits.has(unit);
+            }),
+        };
+
+        const promptStarted = yield* Deferred.make<void>();
+        let promptCount = 0;
+        const acp = yield* openAcpHarness({
+          instanceId: ProviderInstanceId.make("acp-job-probe"),
+          threadId: ThreadId.make("thread-acp-job-probe"),
+          flavor: { restartRuntimeAfterInterrupt: true },
+          runtime: (index) => ({
+            agentScopeUnit: `t3code-acp-unit-${index + 1}.launch`,
+            onPrompt: () =>
+              promptCount++ === 0
+                ? Deferred.succeed(promptStarted, undefined).pipe(Effect.andThen(Effect.never))
+                : Effect.succeed(END_TURN),
+          }),
+        }).pipe(Effect.provideService(AgentScope, scopeWithJobs));
+
+        assert.isDefined(acp.harness.session.hasJobsEndingWithProcess);
+        assert.isTrue(yield* acp.harness.session.hasJobsEndingWithProcess!);
+
+        activeUnits.delete("t3code-acp-unit-1.launch");
+        assert.isFalse(yield* acp.harness.session.hasJobsEndingWithProcess!);
+
+        // Replacing the underlying runtime updates the scope unit probed for idle eviction.
+        const t1 = yield* acp.thread.startTurn("turn 1");
+        yield* Deferred.await(promptStarted);
+        yield* t1.interrupt({ requestRuntimeRestart: true });
+        assert.equal((yield* t1.awaitTerminal()).status, "interrupted");
+        const t2 = yield* acp.thread.turn("turn 2");
+        assert.equal(t2.terminal.status, "completed");
+        assert.equal(acp.spawnCount(), 2);
+
+        activeUnits.add("t3code-acp-unit-2.launch");
+        assert.isTrue(yield* acp.harness.session.hasJobsEndingWithProcess!);
+        assert.deepStrictEqual(probedUnits, [
+          "t3code-acp-unit-1.launch",
+          "t3code-acp-unit-1.launch",
+          "t3code-acp-unit-2.launch",
+        ]);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("creates a fresh ACP identity when recovering an exhausted target", () =>

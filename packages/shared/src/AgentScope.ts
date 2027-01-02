@@ -29,6 +29,12 @@ export interface AgentScopeShape {
   }) => Effect.Effect<AgentScopeCommand>;
   readonly oomKilled: (threadId: string) => Effect.Effect<boolean>;
   /**
+   * Whether stopping `unit` would end a live job the agent left running outside its own process
+   * (such as a detached `setsid` process on macOS). Keeps idle sessions alive until those jobs
+   * exit without blocking explicit Stop, Force stop, or shutdown.
+   */
+  readonly hasJobs?: (unit: string) => Effect.Effect<boolean>;
+  /**
    * Reaps processes left after the owning agent exits, including setsid
    * descendants outside its process group. `sigkill` says the agent died of a SIGKILL
    * T3 did not send, which `oomKilled` reports if the kernel counted an OOM kill.
@@ -165,6 +171,14 @@ export const AgentScopeThreadId = Context.Reference<string | undefined>(
 // to it: jobs agents detach with `systemd-run --user` get that default, so a detached
 // job using most of memory dies before an agent does.
 export const AGENT_OOM_SCORE_ADJ = 300;
+
+/**
+ * Launch-environment variable opting a process (and its descendants) out of macOS `agentScope`
+ * and Claude detached-job tracking/reaping when `"1"`. Linux systemd scopes and Windows job
+ * objects do not inspect this variable (use `systemd-run --user --scope` on Linux).
+ */
+export const AGENT_DETACHED_JOB_ENV = "T3CODE_DETACHED_JOB";
+export const AGENT_DETACHED_JOB_OPT_OUT = `${AGENT_DETACHED_JOB_ENV}=1`;
 
 export const RAISE_OOM_SCORE_LINE = `{ echo ${AGENT_OOM_SCORE_ADJ} >/proc/self/oom_score_adj; } 2>/dev/null`;
 

@@ -113,7 +113,12 @@ import {
   MCP_APP_OUTPUT_KEY,
   mcpAppToolResourceUri,
 } from "@t3tools/shared/mcpApp";
-import { AgentScope, createScopeStopper } from "@t3tools/shared/AgentScope";
+import {
+  AGENT_DETACHED_JOB_ENV,
+  AGENT_DETACHED_JOB_OPT_OUT,
+  AgentScope,
+  createScopeStopper,
+} from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
@@ -685,20 +690,45 @@ function killClaudeDescendant(row: ClaudeProcessRow) {
 const MACOS_APP_BUNDLE_EXECUTABLE = /^\/(?:.+\/)?[^/]+\.app\/Contents\/MacOS\/.+/i;
 const EMPTY_CLAUDE_MARKERS: ReadonlySet<string> = new Set();
 
-function parseMarkedMacOsPsPids(psEnvOutput: string, marker: string): ReadonlySet<number> {
-  return new Set(
-    psEnvOutput.split("\n").flatMap((line) => {
-      const [pid, ...words] = line.trim().split(/\s+/);
-      return words.includes(marker) ? [Number(pid)] : [];
-    }),
-  );
+interface ParsedClaudeProcessMarkers {
+  readonly markers: ReadonlySet<string>;
+  readonly detachedJob: boolean;
+}
+
+const EMPTY_CLAUDE_PROCESS_MARKERS: ParsedClaudeProcessMarkers = {
+  markers: EMPTY_CLAUDE_MARKERS,
+  detachedJob: false,
+};
+
+function parseMarkedMacOsPsOutput(
+  psEnvOutput: string,
+  marker: string,
+): { readonly marked: ReadonlySet<number>; readonly detachedJobs: ReadonlySet<number> } {
+  const marked = new Set<number>();
+  const detachedJobs = new Set<number>();
+  for (const line of psEnvOutput.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    const [pidText, ...words] = trimmed.split(/\s+/);
+    const pid = Number(pidText);
+    if (!Number.isInteger(pid) || pid <= 0) continue;
+    let hasMarker = false;
+    let isDetached = false;
+    for (const word of words) {
+      if (word === marker) hasMarker = true;
+      if (word === AGENT_DETACHED_JOB_OPT_OUT) isDetached = true;
+    }
+    if (isDetached) detachedJobs.add(pid);
+    if (hasMarker && !isDetached) marked.add(pid);
+  }
+  return { marked, detachedJobs };
 }
 
 function parseMacOsPsMarkersByPid(
   psEnvOutput: string,
   markerPrefix: string,
-): ReadonlyMap<number, ReadonlySet<string>> {
-  const markersByPid = new Map<number, ReadonlySet<string>>();
+): ReadonlyMap<number, ParsedClaudeProcessMarkers> {
+  const markersByPid = new Map<number, ParsedClaudeProcessMarkers>();
   for (const line of psEnvOutput.split("\n")) {
     const trimmed = line.trim();
     if (trimmed.length === 0) continue;
@@ -706,14 +736,39 @@ function parseMacOsPsMarkersByPid(
     const pid = Number(pidText);
     if (!Number.isInteger(pid) || pid <= 0) continue;
     let found: Set<string> | undefined;
+    let detachedJob = false;
     for (const word of words) {
       if (word.startsWith(markerPrefix)) {
         (found ??= new Set()).add(word);
       }
+      if (word === AGENT_DETACHED_JOB_OPT_OUT) {
+        detachedJob = true;
+      }
     }
-    markersByPid.set(pid, found ?? EMPTY_CLAUDE_MARKERS);
+    markersByPid.set(
+      pid,
+      found === undefined && !detachedJob
+        ? EMPTY_CLAUDE_PROCESS_MARKERS
+        : { markers: found ?? EMPTY_CLAUDE_MARKERS, detachedJob },
+    );
   }
   return markersByPid;
+}
+
+function hasDetachedJobAncestor(
+  row: ClaudeProcessRow,
+  byPid: ReadonlyMap<number, ClaudeProcessRow>,
+  isDetachedPid: (pid: number) => boolean,
+): boolean {
+  let current: ClaudeProcessRow | undefined = row;
+  const seen = new Set<number>();
+  while (current !== undefined && !seen.has(current.pid)) {
+    if (isDetachedPid(current.pid)) return true;
+    seen.add(current.pid);
+    if (current.ppid === 1) break;
+    current = byPid.get(current.ppid);
+  }
+  return false;
 }
 
 function parsePsExecutablePaths(psCommOutput: string): ReadonlyMap<number, string> {
@@ -771,8 +826,9 @@ function filterMarkedMacOsDescendants<E = never>(
 
 /**
  * Selects macOS processes carrying `marker` in `ps -E` output, except LaunchServices-launched
- * `.app` bundles (`ppid === 1` with an executable under `.app/Contents/MacOS/`) and their
- * descendants in `rows`. A launchd root whose executable is unknown is spared too.
+ * `.app` bundles (`ppid === 1` with an executable under `.app/Contents/MacOS/`), processes opted
+ * out with `T3CODE_DETACHED_JOB=1`, and their descendants in `rows`. A launchd root whose
+ * executable is unknown is spared too.
  */
 export function selectMarkedMacOsDescendants<E = never>(
   rows: ReadonlyArray<ClaudeProcessRow>,
@@ -780,11 +836,21 @@ export function selectMarkedMacOsDescendants<E = never>(
   marker: string,
   readExecutables: (pids: ReadonlyArray<number>) => Effect.Effect<string, E>,
 ): Effect.Effect<ReadonlyArray<ClaudeProcessRow>, E> {
-  return filterMarkedMacOsDescendants(
-    rows,
-    parseMarkedMacOsPsPids(psEnvOutput, marker),
-    readExecutables,
+  const { marked, detachedJobs } = parseMarkedMacOsPsOutput(psEnvOutput, marker);
+  if (detachedJobs.size === 0) {
+    return filterMarkedMacOsDescendants(rows, marked, readExecutables);
+  }
+  const byPid = new Map(rows.map((row) => [row.pid, row] as const));
+  const activeMarked = new Set(
+    [...marked].filter((pid) => {
+      const row = byPid.get(pid);
+      return (
+        row !== undefined &&
+        !hasDetachedJobAncestor(row, byPid, (candidate) => detachedJobs.has(candidate))
+      );
+    }),
   );
+  return filterMarkedMacOsDescendants(rows, activeMarked, readExecutables);
 }
 
 function sameClaudeProcessIdentity(
@@ -820,6 +886,7 @@ export function makeClaudeProcessMarkerReader(options: {
       readonly startTimeSeconds: number;
       readonly startTimeMicros?: number | undefined;
       readonly markers: ReadonlySet<string>;
+      readonly detachedJob: boolean;
     }
   >();
   const markerReadSemaphore = Semaphore.makeUnsafe(1);
@@ -837,29 +904,30 @@ export function makeClaudeProcessMarkerReader(options: {
     }
   };
 
-  const readMarked = <E>(
-    rows: ReadonlyArray<ClaudeProcessRow>,
+  const populateCache = (
+    rowByPid: ReadonlyMap<number, ClaudeProcessRow>,
     pids: ReadonlyArray<number>,
-    marker: string,
-    executables: (pids: ReadonlyArray<number>) => Effect.Effect<string, E>,
     readOptions?: { readonly ignoreReadErrors?: boolean },
-  ): Effect.Effect<
-    ReadonlyArray<ClaudeProcessRow>,
-    ProcessRunner.ProcessRunError | PlatformError.PlatformError | E
-  > => {
-    if (pids.length === 0) return Effect.succeed([]);
-    const rowByPid = new Map(rows.map((row) => [row.pid, row] as const));
+  ): Effect.Effect<void, ProcessRunner.ProcessRunError | PlatformError.PlatformError> => {
+    const pidsWithAncestors: Array<number> = [];
+    const seen = new Set<number>();
+    for (const pid of pids) {
+      let current = rowByPid.get(pid);
+      while (current !== undefined && !seen.has(current.pid)) {
+        seen.add(current.pid);
+        pidsWithAncestors.push(current.pid);
+        if (current.ppid === 1) break;
+        current = rowByPid.get(current.ppid);
+      }
+    }
     const findUncached = () =>
-      pids.flatMap((pid) => {
+      pidsWithAncestors.flatMap((pid) => {
         const row = rowByPid.get(pid);
         if (row === undefined) return [];
         const cached = cachedProcessMarkers.get(pid);
         return cached !== undefined && sameClaudeProcessIdentity(cached, row) ? [] : [row];
       });
-    const populateCache: Effect.Effect<
-      void,
-      ProcessRunner.ProcessRunError | PlatformError.PlatformError
-    > = Effect.suspend(() =>
+    return Effect.suspend(() =>
       findUncached().length === 0
         ? Effect.void
         : markerReadSemaphore.withPermits(1)(
@@ -872,29 +940,45 @@ export function makeClaudeProcessMarkerReader(options: {
                   missing,
                   (row) =>
                     options.readProcEnviron(row.pid).pipe(
-                      Effect.map((environ) => {
+                      Effect.map((environ): ParsedClaudeProcessMarkers => {
                         let found: Set<string> | undefined;
+                        let detachedJob = false;
                         for (const entry of environ.split("\0")) {
                           if (entry.startsWith(markerPrefix)) {
                             (found ??= new Set()).add(entry);
                           }
+                          if (entry === AGENT_DETACHED_JOB_OPT_OUT) {
+                            detachedJob = true;
+                          }
                         }
-                        return found ?? EMPTY_CLAUDE_MARKERS;
+                        return found === undefined && !detachedJob
+                          ? EMPTY_CLAUDE_PROCESS_MARKERS
+                          : { markers: found ?? EMPTY_CLAUDE_MARKERS, detachedJob };
                       }),
                       Effect.catch((error) => {
-                        // Cache only permanent outcomes (exited process or permanently denied);
-                        // transient errors (e.g. EMFILE/EAGAIN) must not poison the cache.
+                        // Cache only permanent outcomes (exited process, including ESRCH mid-read,
+                        // or permanently denied); transient errors (e.g. EMFILE/EAGAIN) must not
+                        // poison the cache.
+                        const cause = error.reason.cause;
+                        const causeCode =
+                          typeof cause === "object" &&
+                          cause !== null &&
+                          "code" in cause &&
+                          typeof cause.code === "string"
+                            ? cause.code
+                            : undefined;
                         if (
                           error.reason._tag === "NotFound" ||
-                          error.reason._tag === "PermissionDenied"
+                          error.reason._tag === "PermissionDenied" ||
+                          causeCode === "ESRCH"
                         ) {
-                          return Effect.succeed(EMPTY_CLAUDE_MARKERS);
+                          return Effect.succeed(EMPTY_CLAUDE_PROCESS_MARKERS);
                         }
                         transientError ??= error;
                         return Effect.succeed(null);
                       }),
-                      Effect.tap((markers) =>
-                        markers === null
+                      Effect.tap((parsed) =>
+                        parsed === null
                           ? Effect.void
                           : Effect.sync(() => {
                               cachedProcessMarkers.set(row.pid, {
@@ -902,7 +986,8 @@ export function makeClaudeProcessMarkerReader(options: {
                                 ...(row.startTimeMicros === undefined
                                   ? {}
                                   : { startTimeMicros: row.startTimeMicros }),
-                                markers,
+                                markers: parsed.markers,
+                                detachedJob: parsed.detachedJob,
                               });
                             }),
                       ),
@@ -928,21 +1013,51 @@ export function makeClaudeProcessMarkerReader(options: {
               }
               const parsed = parseMacOsPsMarkersByPid(result.stdout, markerPrefix);
               for (const row of missing) {
-                // Cache exited PIDs (including `ps -A` itself) as EMPTY_CLAUDE_MARKERS so sibling
-                // CLIs in the same sweep do not re-spawn `ps -E`; prune() evicts them next read.
+                const entry = parsed.get(row.pid) ?? EMPTY_CLAUDE_PROCESS_MARKERS;
+                // Cache exited PIDs (including `ps -A` itself) as EMPTY_CLAUDE_PROCESS_MARKERS so
+                // sibling CLIs in the same sweep do not re-spawn `ps -E`; prune() evicts them next read.
                 cachedProcessMarkers.set(row.pid, {
                   startTimeSeconds: row.startTimeSeconds,
                   ...(row.startTimeMicros === undefined
                     ? {}
                     : { startTimeMicros: row.startTimeMicros }),
-                  markers: parsed.get(row.pid) ?? EMPTY_CLAUDE_MARKERS,
+                  markers: entry.markers,
+                  detachedJob: entry.detachedJob,
                 });
               }
             }),
           ),
     );
-    return populateCache.pipe(
+  };
+
+  // Treats both explicitly opted-out PIDs and PIDs left uncached by transient read errors as
+  // spared so `stop` never kills a process whose opt-out status could not be confirmed.
+  const isDetachedOrUnreadablePid =
+    (rowByPid: ReadonlyMap<number, ClaudeProcessRow>) => (pid: number) => {
+      const row = rowByPid.get(pid);
+      if (row === undefined) return false;
+      const cached = cachedProcessMarkers.get(pid);
+      if (cached === undefined || !sameClaudeProcessIdentity(cached, row)) {
+        return true;
+      }
+      return cached.detachedJob;
+    };
+
+  const readMarked = <E>(
+    rows: ReadonlyArray<ClaudeProcessRow>,
+    pids: ReadonlyArray<number>,
+    marker: string,
+    executables: (pids: ReadonlyArray<number>) => Effect.Effect<string, E>,
+    readOptions?: { readonly ignoreReadErrors?: boolean },
+  ): Effect.Effect<
+    ReadonlyArray<ClaudeProcessRow>,
+    ProcessRunner.ProcessRunError | PlatformError.PlatformError | E
+  > => {
+    if (pids.length === 0) return Effect.succeed([]);
+    const rowByPid = new Map(rows.map((row) => [row.pid, row] as const));
+    return populateCache(rowByPid, pids, readOptions).pipe(
       Effect.flatMap(() => {
+        const isSparedPid = isDetachedOrUnreadablePid(rowByPid);
         const markedPids = new Set<number>();
         for (const pid of pids) {
           const row = rowByPid.get(pid);
@@ -951,7 +1066,8 @@ export function makeClaudeProcessMarkerReader(options: {
           if (
             cached !== undefined &&
             sameClaudeProcessIdentity(cached, row) &&
-            cached.markers.has(marker)
+            cached.markers.has(marker) &&
+            !hasDetachedJobAncestor(row, rowByPid, isSparedPid)
           ) {
             markedPids.add(pid);
           }
@@ -964,7 +1080,28 @@ export function makeClaudeProcessMarkerReader(options: {
     );
   };
 
-  return { prune, readMarked };
+  const filterNotDetached = (
+    rows: ReadonlyArray<ClaudeProcessRow>,
+    readOptions?: { readonly ignoreReadErrors?: boolean },
+  ): Effect.Effect<
+    ReadonlyArray<ClaudeProcessRow>,
+    ProcessRunner.ProcessRunError | PlatformError.PlatformError
+  > => {
+    if (rows.length === 0) return Effect.succeed([]);
+    const rowByPid = new Map(rows.map((row) => [row.pid, row] as const));
+    return populateCache(
+      rowByPid,
+      rows.map((row) => row.pid),
+      readOptions,
+    ).pipe(
+      Effect.map(() => {
+        const isSparedPid = isDetachedOrUnreadablePid(rowByPid);
+        return rows.filter((row) => !hasDetachedJobAncestor(row, rowByPid, isSparedPid));
+      }),
+    );
+  };
+
+  return { prune, readMarked, filterNotDetached };
 }
 
 function indexClaudeProcessTable(rows: ReadonlyArray<ClaudeProcessRow>) {
@@ -1242,6 +1379,10 @@ interface ClaudeJobCandidates {
  */
 export function makeClaudeJobProbe<E>(options: {
   readonly candidates: Effect.Effect<ClaudeJobCandidates | undefined>;
+  /** Filters tracked descendants, e.g. excluding processes opted out with `T3CODE_DETACHED_JOB=1`. */
+  readonly filterTracked?: (
+    rows: ReadonlyArray<ClaudeProcessRow>,
+  ) => Effect.Effect<ReadonlyArray<ClaudeProcessRow>, E>;
   /** Which of `pids` a close would stop, judged among `rows` exactly as the close judges them. */
   readonly selectMarked: (
     rows: ReadonlyArray<ClaudeProcessRow>,
@@ -1260,12 +1401,16 @@ export function makeClaudeJobProbe<E>(options: {
         return entry?.startTimeSeconds === row.startTimeSeconds ? entry : undefined;
       };
       const unread = startedSince.filter((row) => known(row) === undefined).map((row) => row.pid);
-      return (
+      const activeTracked =
+        tracked.length === 0 || options.filterTracked === undefined
+          ? Effect.succeed(tracked)
+          : options.filterTracked(tracked);
+      const markedStartedSince =
         unread.length === 0
           ? Effect.succeed<ReadonlyArray<ClaudeProcessRow>>([])
-          : options.selectMarked(startedSince, unread)
-      ).pipe(
-        Effect.flatMap((marked) => {
+          : options.selectMarked(startedSince, unread);
+      return Effect.all([activeTracked, markedStartedSince]).pipe(
+        Effect.flatMap(([filteredTracked, marked]) => {
           const markedPids = new Set(marked.map((row) => row.pid));
           settled = new Map(
             startedSince.map((row) => [
@@ -1276,7 +1421,10 @@ export function makeClaudeJobProbe<E>(options: {
               },
             ]),
           );
-          const jobs = [...tracked, ...startedSince.filter((row) => known(row)?.job === true)];
+          const jobs = [
+            ...filteredTracked,
+            ...startedSince.filter((row) => known(row)?.job === true),
+          ];
           return jobs.length === 0 ? Effect.succeed(false) : options.isAnyRunning(jobs);
         }),
       );
@@ -2354,6 +2502,11 @@ export const makeClaudeQueryRunner = (
         ),
       );
     };
+    // Fail safe on macOS `ps -E` errors so an unreadable batch never kills opted-out jobs.
+    const withoutDetachedJobs = (rows: ReadonlyArray<ClaudeProcessRow>) =>
+      processMarkers
+        .filterNotDetached(rows, { ignoreReadErrors: true })
+        .pipe(Effect.orElseSucceed(() => []));
     const trackDescendants = (cliPid: number, marker: string) => {
       const tracker = descendantPoll.track(cliPid);
       const work = () => {
@@ -2365,12 +2518,16 @@ export const makeClaudeQueryRunner = (
       // shell's group, so what started since the CLI is also checked for the CLI's marker.
       const stop = tracker.leftovers.pipe(
         Effect.flatMap(({ tracked, startedSince }) =>
-          killUnlessContainerHelper(tracked).pipe(Effect.andThen(withMarker(startedSince, marker))),
+          withoutDetachedJobs(tracked).pipe(
+            Effect.flatMap(killUnlessContainerHelper),
+            Effect.andThen(withMarker(startedSince, marker)),
+          ),
         ),
         Effect.flatMap(killUnlessContainerHelper),
       );
       const hasJobs = makeClaudeJobProbe({
         candidates: tracker.jobs,
+        filterTracked: (rows) => processMarkers.filterNotDetached(rows),
         selectMarked: (rows, pids) =>
           processMarkers.readMarked(rows, pids, marker, readExecutables),
         isAnyRunning,
@@ -2444,11 +2601,16 @@ export const makeClaudeQueryRunner = (
         endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
         resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
       }
+      const inheritedEnv = { ...(sdkOptions.env ?? hostEnvironment) };
+      // Clear any inherited opt-out so unmarked CLI descendants stay reaped unless a child opts out.
+      if (inheritedEnv[AGENT_DETACHED_JOB_ENV] === "1") {
+        delete inheritedEnv[AGENT_DETACHED_JOB_ENV];
+      }
       const queryOptions = {
         ...sdkOptions,
         ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
         env: {
-          ...(sdkOptions.env ?? hostEnvironment),
+          ...inheritedEnv,
           // The CLI would re-run a failed request by itself, then run the resume prompt as a second turn.
           ...(input.resume && !endsOnFailedRequest
             ? {

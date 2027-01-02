@@ -4,8 +4,12 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, expect, it } from "@effect/vitest";
-import { AgentScope } from "@t3tools/shared/AgentScope";
+import { assert, describe, expect, it, vi } from "@effect/vitest";
+import {
+  AGENT_DETACHED_JOB_ENV,
+  AGENT_DETACHED_JOB_OPT_OUT,
+  AgentScope,
+} from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -27,7 +31,7 @@ import {
   ownedAgentSlice,
   selectMacJobs,
 } from "./agentScope.ts";
-import { parseMacProcessLaunch } from "./macProcessEnvironment.ts";
+import * as MacProcessEnvironment from "./macProcessEnvironment.ts";
 
 const GiB = 1024 ** 3;
 
@@ -682,7 +686,7 @@ describe("macOS launch marker", () => {
     expect(isMacApp(executable)).toBe(app);
   });
 
-  it("stops a job and its children, but not an app a job launched or the app's helpers", () => {
+  it("stops a job and its children, but not an app a job launched, its helpers, or opted-out detached job subtrees", () => {
     const node = "/opt/homebrew/bin/node";
     const editor = "/Applications/Visual Studio Code.app/Contents/MacOS/Electron";
     const helper =
@@ -694,8 +698,13 @@ describe("macOS launch marker", () => {
       [12, row(11)], // editor helper, launched without the marker
       [20, row(1)], // detached job
       [21, row(20)], // its `/bin/sleep`, whose environment SIP hides
+      [22, row(20)], // opted-out child spawned by an unmarked job
+      [23, row(22)], // SIP child of the opted-out child
       [30, row(1, 50)], // the user's shell, older than the agent
       [31, row(30)],
+      [40, row(1)], // top-level opted-out detached job (T3CODE_DETACHED_JOB=1)
+      [41, row(40)], // child of opted-out job that cleared T3CODE_DETACHED_JOB
+      [42, row(40)], // SIP child of opted-out job
     ]);
     const executables = new Map([
       [10, node],
@@ -703,22 +712,636 @@ describe("macOS launch marker", () => {
       [12, helper],
       [20, node],
       [21, "/bin/sleep"],
+      [22, node],
+      [23, "/bin/sleep"],
+      [40, node],
+      [41, node],
+      [42, "/bin/sleep"],
     ]);
-    expect(macTreesStartedSince(table, 100)).toEqual([10, 11, 12, 20, 21]);
-    expect(selectMacJobs(table, [10, 11, 20], executables)).toEqual([10, 20, 21]);
+    expect(macTreesStartedSince(table, 100)).toEqual([10, 11, 12, 20, 21, 22, 23, 40, 41, 42]);
+    expect(selectMacJobs(table, [10, 11, 20, 22, 40, 41], executables, new Set([22, 40]))).toEqual([
+      10, 20, 21,
+    ]);
   });
 
-  it("reads the marker from the environment, never from an argument", () => {
+  it("reads both the scope unit and T3CODE_DETACHED_JOB=1 from the environment, never from arguments", () => {
     const launch = (args: ReadonlyArray<string>, env: ReadonlyArray<string>) => {
       const body = Buffer.from(["/usr/bin/job", "", "", ...args, ...env, ""].join("\0"));
       const output = Buffer.concat([Buffer.alloc(4), body]);
       output.writeInt32LE(args.length, 0);
-      return parseMacProcessLaunch(output, output.byteLength, "UNIT");
+      return MacProcessEnvironment.parseMacProcessLaunch(output, output.byteLength, "UNIT");
     };
-    expect(launch(["job", "UNIT=argument"], ["HOME=/", "UNIT=marked"])).toEqual({
+    expect(
+      launch(["job", "UNIT=argument", AGENT_DETACHED_JOB_OPT_OUT], ["HOME=/", "UNIT=marked"]),
+    ).toEqual({
       executable: "/usr/bin/job",
       value: "marked",
+      detachedJob: false,
+    });
+    expect(
+      launch(["job", "UNIT=argument"], ["HOME=/", "UNIT=marked", AGENT_DETACHED_JOB_OPT_OUT]),
+    ).toEqual({
+      executable: "/usr/bin/job",
+      value: "marked",
+      detachedJob: true,
+    });
+    expect(launch(["job"], ["HOME=/", "UNIT=marked", `${AGENT_DETACHED_JOB_ENV}=0`])).toEqual({
+      executable: "/usr/bin/job",
+      value: "marked",
+      detachedJob: false,
     });
     expect(launch(["job", "UNIT=argument"], ["HOME=/"]).value).toBeUndefined();
   });
+
+  const MAC_TEST_EPOCH_MS = Date.parse("2027-01-01T20:00:00.000Z");
+  const formatMacLstart = (ms: number) => {
+    const seconds = Math.floor((ms - MAC_TEST_EPOCH_MS) / 1000);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `Fri Jan  1 20:${pad(Math.floor(seconds / 60))}:${pad(seconds % 60)} 2027`;
+  };
+
+  const encodeMacProcArgs2 = (
+    executable: string,
+    args: ReadonlyArray<string>,
+    env: ReadonlyArray<string>,
+  ) => {
+    const body = Buffer.from([executable, "", "", ...args, ...env, ""].join("\0"));
+    const output = Buffer.concat([Buffer.alloc(4), body]);
+    output.writeInt32LE(args.length, 0);
+    return output;
+  };
+
+  const withFakeMac = <A, E>(
+    body: (input: {
+      readonly scope: Effect.Success<typeof make>;
+      readonly setPsRows: (
+        rows: ReadonlyArray<{
+          readonly pid: number;
+          readonly ppid: number;
+          readonly pgid?: number;
+          readonly startedAt: number;
+          readonly comm?: string;
+        }>,
+        code?: number,
+        extraLines?: ReadonlyArray<string>,
+      ) => void;
+      readonly setProcArgs: (
+        pid: number,
+        executable: string,
+        env: ReadonlyArray<string>,
+        args?: ReadonlyArray<string>,
+      ) => void;
+      readonly deleteProcArgs: (pid: number) => void;
+      readonly setBeforePs: (hook: (() => Effect.Effect<void>) | undefined) => void;
+      readonly psCalls: () => number;
+      readonly sysctlReads: ReadonlyArray<number>;
+      readonly baseTimeMs: number;
+    }) => Effect.Effect<A, E>,
+    options: { readonly hostEnv?: NodeJS.ProcessEnv } = {},
+  ) =>
+    Effect.suspend(() => {
+      const baseTimeMs = MAC_TEST_EPOCH_MS;
+      let psStdout = "";
+      let psExitCode = 0;
+      let psCallCount = 0;
+      let beforePs: (() => Effect.Effect<void>) | undefined;
+      const procArgsByPid = new Map<number, Buffer>();
+      const sysctlReads: Array<number> = [];
+
+      const setPsRows = (
+        rows: ReadonlyArray<{
+          readonly pid: number;
+          readonly ppid: number;
+          readonly pgid?: number;
+          readonly startedAt: number;
+          readonly comm?: string;
+        }>,
+        code = 0,
+        extraLines: ReadonlyArray<string> = [],
+      ) => {
+        psExitCode = code;
+        psStdout = [
+          ...rows.map(
+            (row) =>
+              `${row.pid} ${row.ppid} ${row.pgid ?? row.pid} ${formatMacLstart(row.startedAt)} ${row.comm ?? "/opt/homebrew/bin/node"}`,
+          ),
+          ...extraLines,
+        ].join("\n");
+      };
+      const setProcArgs = (
+        pid: number,
+        executable: string,
+        env: ReadonlyArray<string>,
+        args: ReadonlyArray<string> = [executable],
+      ) => {
+        procArgsByPid.set(pid, encodeMacProcArgs2(executable, args, env));
+      };
+      const deleteProcArgs = (pid: number) => {
+        procArgsByPid.delete(pid);
+      };
+      const setBeforePs = (hook: (() => Effect.Effect<void>) | undefined) => {
+        beforePs = hook;
+      };
+
+      const runner = ProcessRunner.ProcessRunner.of({
+        run: () =>
+          Effect.gen(function* () {
+            if (beforePs !== undefined) yield* beforePs();
+            psCallCount += 1;
+            return {
+              stdout: psStdout,
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(psExitCode),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            };
+          }),
+      });
+
+      const fakeBinding = {
+        DataType: { I32: 1, U32: 2, U8Array: 3, BigInt: 4 },
+        load: ({ paramsValue }: { readonly paramsValue: ReadonlyArray<unknown> }) => {
+          const mib = paramsValue[0] as Buffer;
+          const output = paramsValue[2] as Buffer;
+          const size = paramsValue[3] as Buffer;
+          const pid = mib.readInt32LE(8);
+          sysctlReads.push(pid);
+          const encoded = procArgsByPid.get(pid);
+          if (encoded === undefined) return -1;
+          encoded.copy(output);
+          size.writeBigUInt64LE(BigInt(encoded.byteLength));
+          return 0;
+        },
+      } as unknown as NonNullable<(typeof MacProcessEnvironment.NativeBinding)["Service"]>;
+
+      return Effect.gen(function* () {
+        yield* TestClock.setTime(baseTimeMs);
+        const scope = yield* make.pipe(
+          Effect.provideService(ProviderProcesses.ProviderProcesses, { hasOtherLiveOwner: false }),
+          Effect.provideService(ProcessRunner.ProcessRunner, runner),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(HostProcess.TotalMemoryBytes, () => 16 * GiB),
+          Effect.provideService(HostProcess.Environment, options.hostEnv ?? {}),
+        );
+        return yield* body({
+          scope,
+          setPsRows,
+          setProcArgs,
+          deleteProcArgs,
+          setBeforePs,
+          psCalls: () => psCallCount,
+          sysctlReads,
+          baseTimeMs,
+        });
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(MacProcessEnvironment.NativeBinding, fakeBinding),
+        Effect.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: "t3-agent-scope-mac-" }).pipe(
+            Layer.provideMerge(NodeServices.layer),
+          ),
+        ),
+      );
+    });
+
+  it.effect(
+    "coalesces concurrent hasJobs probes, caches launches by (pid, startedAt), honors T3CODE_DETACHED_JOB=1, and releases once jobs exit",
+    () =>
+      withFakeMac(
+        ({ scope, setPsRows, setProcArgs, psCalls, sysctlReads, baseTimeMs }) =>
+          Effect.gen(function* () {
+            const l1 = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
+            const l2 = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
+            const l3 = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
+            assert(l1.unit !== undefined && l2.unit !== undefined && l3.unit !== undefined);
+            // Host opt-out must never leak into spawned ACP agents.
+            expect(l1.env?.[AGENT_DETACHED_JOB_ENV]).toBe("");
+            yield* scope.hold(l1.unit, 4001);
+            yield* scope.hold(l2.unit, 4002);
+            yield* scope.hold(l3.unit, 4003);
+
+            const jobStart = baseTimeMs + 5_000;
+            setPsRows([
+              // Server + live agent processes launched in the same second must never count as jobs.
+              { pid: process.pid, ppid: 1, startedAt: baseTimeMs },
+              { pid: 4001, ppid: process.pid, startedAt: baseTimeMs },
+              { pid: 4002, ppid: 1, startedAt: baseTimeMs },
+              { pid: 4003, ppid: process.pid, startedAt: baseTimeMs },
+              // Unit 1: live unmarked detached job + SIP child.
+              { pid: 5001, ppid: 1, startedAt: jobStart },
+              { pid: 5002, ppid: 5001, startedAt: jobStart },
+              // Unit 2: opted-out T3CODE_DETACHED_JOB=1 job + child + SIP child.
+              { pid: 6001, ppid: 1, startedAt: jobStart },
+              { pid: 6002, ppid: 6001, startedAt: jobStart },
+              { pid: 6003, ppid: 6001, startedAt: jobStart },
+              // Unit 3: launched .app bundle (must be spared and not pin idle eviction).
+              { pid: 7001, ppid: 1, startedAt: jobStart },
+            ]);
+            setProcArgs(4001, "/opt/homebrew/bin/agy", [`T3CODE_AGENT_SCOPE_UNIT=${l1.unit}`]);
+            setProcArgs(4002, "/opt/homebrew/bin/agy", [`T3CODE_AGENT_SCOPE_UNIT=${l2.unit}`]);
+            setProcArgs(4003, "/opt/homebrew/bin/agy", [`T3CODE_AGENT_SCOPE_UNIT=${l3.unit}`]);
+            setProcArgs(5001, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${l1.unit}`]);
+            setProcArgs(5002, "/bin/sleep", []);
+            setProcArgs(6001, "/opt/homebrew/bin/node", [
+              `T3CODE_AGENT_SCOPE_UNIT=${l2.unit}`,
+              AGENT_DETACHED_JOB_OPT_OUT,
+            ]);
+            setProcArgs(6002, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${l2.unit}`]);
+            setProcArgs(6003, "/bin/sleep", []);
+            setProcArgs(7001, "/Applications/Preview.app/Contents/MacOS/Preview", [
+              `T3CODE_AGENT_SCOPE_UNIT=${l3.unit}`,
+            ]);
+
+            // Concurrent Stage-6 LRU probes coalesce into 1 `ps` and 1 `sysctl` read per candidate.
+            const firstSweep = yield* Effect.all(
+              [scope.hasJobs!(l1.unit), scope.hasJobs!(l2.unit), scope.hasJobs!(l3.unit)],
+              { concurrency: "unbounded" },
+            );
+            expect(firstSweep).toEqual([true, false, false]);
+            expect(psCalls()).toBe(1);
+            const firstReadCount = sysctlReads.length;
+            expect(new Set(sysctlReads).size).toBe(firstReadCount);
+
+            // Second sweep with unchanged `(pid, startedAt)` performs 0 additional `sysctl` reads.
+            const secondSweep = yield* Effect.all(
+              [scope.hasJobs!(l1.unit), scope.hasJobs!(l2.unit), scope.hasJobs!(l3.unit)],
+              { concurrency: "unbounded" },
+            );
+            expect(secondSweep).toEqual([true, false, false]);
+            expect(psCalls()).toBe(2);
+            expect(sysctlReads.length).toBe(firstReadCount);
+
+            // Once the detached job exits, unit 1 unpins immediately.
+            setPsRows([
+              { pid: process.pid, ppid: 1, startedAt: baseTimeMs },
+              { pid: 4001, ppid: process.pid, startedAt: baseTimeMs },
+              { pid: 6001, ppid: 1, startedAt: jobStart },
+              { pid: 6002, ppid: 6001, startedAt: jobStart },
+            ]);
+            expect(yield* scope.hasJobs!(l1.unit)).toBe(false);
+
+            // Reusing PID 5001 with a newer `startedAt` misses the cache and detects the new job.
+            setPsRows([
+              { pid: process.pid, ppid: 1, startedAt: baseTimeMs },
+              { pid: 5001, ppid: 1, startedAt: baseTimeMs + 15_000 },
+            ]);
+            expect(yield* scope.hasJobs!(l1.unit)).toBe(true);
+            expect(sysctlReads.at(-1)).toBe(5001);
+
+            // A failed `ps` read fails safe so a transient scan error does not trigger eviction.
+            setPsRows([], 1);
+            expect(yield* scope.hasJobs!(l1.unit)).toBe(true);
+
+            // Stopping the unit retires it from `hasJobs` immediately.
+            yield* scope.stop(l1.unit);
+            expect(yield* scope.hasJobs!(l1.unit)).toBe(false);
+          }),
+        { hostEnv: { [AGENT_DETACHED_JOB_ENV]: "1" } },
+      ),
+  );
+
+  it.effect(
+    "reapMacJobs skips T3CODE_DETACHED_JOB=1 subtrees and .app bundles while still reaping unmarked setsid orphans on stop",
+    () =>
+      withFakeMac(({ scope, setPsRows, setProcArgs, baseTimeMs }) => {
+        const signals: Array<readonly [number, string | number | undefined]> = [];
+        const killSpy = vi.spyOn(process, "kill").mockImplementation((pid, sig) => {
+          signals.push([pid, sig]);
+          return true;
+        });
+        return Effect.gen(function* () {
+          const launch = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
+          assert(launch.unit !== undefined);
+          const jobStart = baseTimeMs + 5_000;
+          setPsRows([
+            // Unmarked leaked setsid orphan + SIP child (must be reaped).
+            { pid: 8001, ppid: 1, startedAt: jobStart },
+            { pid: 8002, ppid: 8001, startedAt: jobStart },
+            // Explicitly opted-out detached job + child + SIP child (must survive).
+            { pid: 8010, ppid: 1, startedAt: jobStart },
+            { pid: 8011, ppid: 8010, startedAt: jobStart },
+            { pid: 8012, ppid: 8010, startedAt: jobStart },
+            // Launched GUI .app bundle (must survive).
+            { pid: 8020, ppid: 1, startedAt: jobStart },
+          ]);
+          setProcArgs(8001, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setProcArgs(8002, "/bin/sleep", []);
+          setProcArgs(8010, "/opt/homebrew/bin/node", [
+            `T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`,
+            AGENT_DETACHED_JOB_OPT_OUT,
+          ]);
+          setProcArgs(8011, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setProcArgs(8012, "/bin/sleep", []);
+          setProcArgs(8020, "/Applications/Safari.app/Contents/MacOS/Safari", [
+            `T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`,
+          ]);
+
+          yield* scope.stop(launch.unit);
+          yield* TestClock.adjust("2 seconds");
+          expect(signals).toEqual([
+            [8001, "SIGTERM"],
+            [8002, "SIGTERM"],
+          ]);
+
+          // 8002 exited after SIGTERM; 8001 ignored it and gets SIGKILL after the grace window.
+          setPsRows([
+            { pid: 8001, ppid: 1, startedAt: jobStart },
+            { pid: 8010, ppid: 1, startedAt: jobStart },
+            { pid: 8011, ppid: 8010, startedAt: jobStart },
+            { pid: 8012, ppid: 8010, startedAt: jobStart },
+            { pid: 8020, ppid: 1, startedAt: jobStart },
+          ]);
+          yield* TestClock.adjust("2 seconds");
+          expect(signals).toEqual([
+            [8001, "SIGTERM"],
+            [8002, "SIGTERM"],
+            [8001, "SIGKILL"],
+          ]);
+        }).pipe(Effect.ensuring(Effect.sync(() => killSpy.mockRestore())));
+      }),
+  );
+
+  it.effect(
+    "invalidates cached launches on execve comm change, retries transient sysctl misses, and reads fresh in reapMacJobs",
+    () =>
+      withFakeMac(({ scope, setPsRows, setProcArgs, deleteProcArgs, sysctlReads, baseTimeMs }) => {
+        const signals: Array<readonly [number, string | number | undefined]> = [];
+        const killSpy = vi.spyOn(process, "kill").mockImplementation((pid, sig) => {
+          signals.push([pid, sig]);
+          return true;
+        });
+        return Effect.gen(function* () {
+          const launch = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
+          assert(launch.unit !== undefined);
+          const jobStart = baseTimeMs + 5_000;
+
+          // 1. Transient `sysctl` failure for PID 8100 must not be cached.
+          setPsRows(
+            [
+              { pid: 8100, ppid: 1, pgid: 8100, startedAt: jobStart, comm: "/bin/sh" },
+              {
+                pid: 8101,
+                ppid: 1,
+                pgid: 8101,
+                startedAt: jobStart,
+                comm: "/opt/homebrew/bin/node",
+              },
+              {
+                pid: 8102,
+                ppid: 1,
+                pgid: 8102,
+                startedAt: jobStart,
+                comm: "/opt/homebrew/bin/node",
+              },
+            ],
+            0,
+            ["not-a-valid-ps-row", "0 1 0 Fri Jan  1 20:00:05 2027 /bad/pid"],
+          );
+          deleteProcArgs(8100);
+          setProcArgs(8101, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setProcArgs(8102, "/opt/homebrew/bin/node", [
+            `T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`,
+            AGENT_DETACHED_JOB_OPT_OUT,
+          ]);
+          expect(yield* scope.hasJobs!(launch.unit)).toBe(true);
+
+          // 2. PID 8100 becomes readable and PID 8101 execve's into a different `comm` with opt-out.
+          setProcArgs(8100, "/bin/sh", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setProcArgs(8101, "/opt/homebrew/bin/python3", [
+            `T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`,
+            AGENT_DETACHED_JOB_OPT_OUT,
+          ]);
+          setPsRows([
+            { pid: 8100, ppid: 1, pgid: 8100, startedAt: jobStart, comm: "/bin/sh" },
+            {
+              pid: 8101,
+              ppid: 1,
+              pgid: 8101,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/python3",
+            },
+            {
+              pid: 8102,
+              ppid: 1,
+              pgid: 8102,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+          ]);
+          const readsBeforeRetry = sysctlReads.length;
+          expect(yield* scope.hasJobs!(launch.unit)).toBe(true);
+          expect(sysctlReads.slice(readsBeforeRetry)).toEqual([8100, 8101]);
+
+          // Remove 8100: 8101's cache entry was invalidated by `comm` change so opt-out is honored.
+          setPsRows([
+            {
+              pid: 8101,
+              ppid: 1,
+              pgid: 8101,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/python3",
+            },
+            {
+              pid: 8102,
+              ppid: 1,
+              pgid: 8102,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+          ]);
+          expect(yield* scope.hasJobs!(launch.unit)).toBe(false);
+
+          // 3. Same-`comm` execve() keeps `(pid, startedAt, comm)` identical while swapping envp:
+          //    cache 8103 as unmarked and 8102 as opted-out, then flip BOTH envs before `stop()`.
+          setProcArgs(8103, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setPsRows([
+            {
+              pid: 8102,
+              ppid: 1,
+              pgid: 8102,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+            {
+              pid: 8103,
+              ppid: 1,
+              pgid: 8103,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+          ]);
+          expect(yield* scope.hasJobs!(launch.unit)).toBe(true);
+          // 8103 execve's same comm adding opt-out (must be spared); 8102 drops opt-out (reaped).
+          setProcArgs(8103, "/opt/homebrew/bin/node", [
+            `T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`,
+            AGENT_DETACHED_JOB_OPT_OUT,
+          ]);
+          setProcArgs(8102, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          yield* scope.stop(launch.unit);
+          yield* TestClock.adjust("2 seconds");
+          expect(signals).toEqual([[8102, "SIGTERM"]]);
+          // Drain the 2s SIGKILL grace window so the uninterruptible reap fiber completes cleanly.
+          setPsRows([
+            {
+              pid: 8103,
+              ppid: 1,
+              pgid: 8103,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+          ]);
+          yield* TestClock.adjust("2 seconds");
+          expect(signals).toEqual([[8102, "SIGTERM"]]);
+        }).pipe(Effect.ensuring(Effect.sync(() => killSpy.mockRestore())));
+      }),
+  );
+
+  it.effect(
+    "hasJobs ignores same-pgid agent helpers while counting separate-pgid children still parented by the live agent",
+    () =>
+      withFakeMac(({ scope, setPsRows, setProcArgs, baseTimeMs }) =>
+        Effect.gen(function* () {
+          const launch = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
+          assert(launch.unit !== undefined);
+          yield* scope.hold(launch.unit, 4001);
+          const jobStart = baseTimeMs + 5_000;
+
+          // Server runs inside a GUI `.app` bundle; agent + MCP helper share pgid 4001.
+          const baseRows = [
+            {
+              pid: 1000,
+              ppid: 1,
+              pgid: 1000,
+              startedAt: baseTimeMs - 60_000,
+              comm: "/Applications/T3 Code (Custom).app/Contents/MacOS/T3 Code (Custom)",
+            },
+            {
+              pid: process.pid,
+              ppid: 1000,
+              pgid: 1000,
+              startedAt: baseTimeMs - 60_000,
+              comm: "/Applications/T3 Code (Custom).app/Contents/MacOS/T3 Code (Custom)",
+            },
+            {
+              pid: 4001,
+              ppid: process.pid,
+              pgid: 4001,
+              startedAt: baseTimeMs,
+              comm: "/opt/homebrew/bin/agy",
+            },
+            {
+              pid: 4010,
+              ppid: 4001,
+              pgid: 4001,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+          ];
+          setProcArgs(4001, "/opt/homebrew/bin/agy", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setProcArgs(4010, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+
+          // Same-pgid MCP helper alone must NOT pin idle eviction.
+          setPsRows(baseRows);
+          expect(yield* scope.hasJobs!(launch.unit)).toBe(false);
+
+          // Separate-pgid background job directly parented by live agent pins idle eviction.
+          setProcArgs(4020, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setPsRows([
+            ...baseRows,
+            {
+              pid: 4020,
+              ppid: 4001,
+              pgid: 4020,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+          ]);
+          expect(yield* scope.hasJobs!(launch.unit)).toBe(true);
+
+          // Separate-pgid job spawned under a same-pgid helper (`lazy-mcp`) also pins eviction.
+          setProcArgs(4030, "/opt/homebrew/bin/python3", [
+            `T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`,
+          ]);
+          setPsRows([
+            ...baseRows,
+            {
+              pid: 4030,
+              ppid: 4010,
+              pgid: 4030,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/python3",
+            },
+          ]);
+          expect(yield* scope.hasJobs!(launch.unit)).toBe(true);
+
+          // Separate-pgid job opted out with T3CODE_DETACHED_JOB=1 (and its child) does not pin.
+          setProcArgs(4040, "/opt/homebrew/bin/python3", [
+            `T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`,
+            AGENT_DETACHED_JOB_OPT_OUT,
+          ]);
+          setProcArgs(4041, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${launch.unit}`]);
+          setPsRows([
+            ...baseRows,
+            {
+              pid: 4040,
+              ppid: 4010,
+              pgid: 4040,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/python3",
+            },
+            {
+              pid: 4041,
+              ppid: 4040,
+              pgid: 4040,
+              startedAt: jobStart,
+              comm: "/opt/homebrew/bin/node",
+            },
+          ]);
+          expect(yield* scope.hasJobs!(launch.unit)).toBe(false);
+        }),
+      ),
+  );
+
+  it.effect("wakes coalesced hasJobs joiners cleanly when the leader fiber is interrupted", () =>
+    withFakeMac(({ scope, setPsRows, setProcArgs, setBeforePs, psCalls, baseTimeMs }) =>
+      Effect.gen(function* () {
+        const l1 = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
+        const l2 = yield* scope.wrap({ command: "agy", args: ["acp"], name: "acp" });
+        assert(l1.unit !== undefined && l2.unit !== undefined);
+        const jobStart = baseTimeMs + 5_000;
+        setPsRows([
+          {
+            pid: 9100,
+            ppid: 1,
+            pgid: 9100,
+            startedAt: jobStart,
+            comm: "/opt/homebrew/bin/node",
+          },
+        ]);
+        setProcArgs(9100, "/opt/homebrew/bin/node", [`T3CODE_AGENT_SCOPE_UNIT=${l2.unit}`]);
+
+        const psStarted = yield* Deferred.make<void>();
+        const releasePs = yield* Deferred.make<void>();
+        let gated = true;
+        setBeforePs(() =>
+          gated
+            ? Deferred.succeed(psStarted, undefined).pipe(Effect.andThen(Deferred.await(releasePs)))
+            : Effect.void,
+        );
+
+        const leader = yield* Effect.forkChild(scope.hasJobs!(l1.unit), { startImmediately: true });
+        const joiner = yield* Effect.forkChild(scope.hasJobs!(l2.unit), { startImmediately: true });
+        yield* Deferred.await(psStarted);
+
+        // Interrupting the leader must wake the joiner to run a fresh ps read instead of hanging.
+        gated = false;
+        yield* Fiber.interrupt(leader);
+        expect(yield* Fiber.join(joiner)).toBe(true);
+        expect(psCalls()).toBe(1);
+      }),
+    ),
+  );
 });

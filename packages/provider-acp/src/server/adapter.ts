@@ -13787,6 +13787,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return false;
         });
         const sessionHasPendingBackgroundWork = pendingBackgroundWork();
+        const hasScopeJobs = agentScope.hasJobs;
         const sessionRuntime: ProviderAdapter.ProviderAdapterSessionRuntime = {
           instanceId: options.instanceId,
           driver,
@@ -13816,6 +13817,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           ...(flavor.backgroundTasksEndWithProcess === true
             ? { backgroundTasksEndWithProcess: true as const }
             : {}),
+          ...(hasScopeJobs === undefined
+            ? {}
+            : {
+                hasJobsEndingWithProcess: Effect.suspend(() => {
+                  const unit = runtime?.agentScopeUnit;
+                  return unit === undefined ? Effect.succeed(false) : hasScopeJobs(unit);
+                }),
+              }),
           // Root-subscription probe: only T3's own trailing transcript reads. Replacement checks
           // (includeSubagents) keep the session-wide answer they used before this probe existed.
           hasPendingBackgroundWorkForThread: (providerThread, options) =>
