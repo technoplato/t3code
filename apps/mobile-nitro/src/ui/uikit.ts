@@ -335,6 +335,24 @@ export function getChromePosture(): string {
   return native.chromePosture();
 }
 
+let cachedIsRunningOnVision: boolean | undefined;
+
+/** True when running as an iPad/iOS app on Apple Vision Pro (`ProcessInfo.isiOSAppOnVision`). */
+export function isRunningOnVision(): boolean {
+  if (cachedIsRunningOnVision !== undefined) return cachedIsRunningOnVision;
+  if (Platform.OS !== "ios") {
+    cachedIsRunningOnVision = false;
+    return false;
+  }
+  try {
+    native ??= new T3UIKit();
+    cachedIsRunningOnVision = native.isRunningOnVision();
+  } catch {
+    cachedIsRunningOnVision = false;
+  }
+  return cachedIsRunningOnVision;
+}
+
 /** See T3UIKit.setOnChromePostureChanged. */
 export function setOnChromePostureChanged(listener: ((posture: string) => void) | undefined): void {
   native ??= new T3UIKit();

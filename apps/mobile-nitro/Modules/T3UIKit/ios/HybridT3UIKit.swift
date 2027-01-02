@@ -105,6 +105,13 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     MainActor.assumeIsolated { ComposeTab.currentPosture() }
   }
 
+  func isRunningOnVision() throws -> Bool {
+    if #available(iOS 26.1, *) {
+      return ProcessInfo.processInfo.isiOSAppOnVision
+    }
+    return false
+  }
+
   func setOnChromePostureChanged(listener: (any Callback<(String), Void>)?) throws {
     DispatchQueue.main.async {
       MainActor.assumeIsolated {

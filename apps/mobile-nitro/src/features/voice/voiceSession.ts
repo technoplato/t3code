@@ -141,6 +141,8 @@ export type VoiceInputSnapshot = {
   readonly focusedOwners: ReadonlySet<string>;
   /** A send waits until the recording or transcript is in the owner's draft. */
   readonly pendingSend: { readonly ownerKey: string; readonly committed: boolean } | null;
+  /** The draft already held text when this recording began, so its meter must not cover it. */
+  readonly draftHadText: boolean;
   readonly rawAudio: boolean;
 };
 
@@ -152,6 +154,7 @@ const EMPTY_SNAPSHOT: VoiceInputSnapshot = {
   levels: SILENT_LEVELS,
   focusedOwners: new Set(),
   pendingSend: null,
+  draftHadText: false,
   rawAudio: false,
 };
 
@@ -176,7 +179,9 @@ class GlobalVoiceSession {
   private controller: VoiceInputController | null = null;
   private target: VoiceInputTarget | null = null;
   private snapshot: VoiceInputSnapshot = EMPTY_SNAPSHOT;
+  private liveLevels: ReadonlyArray<number> = SILENT_LEVELS;
   private readonly listeners = new Set<() => void>();
+  private readonly levelListeners = new Set<(levels: ReadonlyArray<number>) => void>();
   private meteringTimer: ReturnType<typeof setInterval> | null = null;
   private silenceTimer: ReturnType<typeof setTimeout> | null = null;
   private unsubscribeRoute: (() => void) | null = null;
@@ -198,6 +203,14 @@ class GlobalVoiceSession {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  /** Subscribes to 80 ms metering samples directly without re-rendering React subscribers. */
+  readonly subscribeLevels = (listener: (levels: ReadonlyArray<number>) => void): (() => void) => {
+    this.levelListeners.add(listener);
+    return () => this.levelListeners.delete(listener);
+  };
+
+  readonly getLevels = (): ReadonlyArray<number> => this.liveLevels;
 
   readonly getSnapshot = (): VoiceInputSnapshot => this.snapshot;
 
@@ -221,12 +234,21 @@ class GlobalVoiceSession {
     if (voiceInputBlocksSubmission(controller.currentState)) return Promise.resolve();
     this.target = target;
     this.setPendingSend(null);
-    this.publish({ ...this.snapshot, rawAudio });
+    const draft = target.readDraft();
+    this.publish({
+      ...this.snapshot,
+      rawAudio,
+      draftHadText: (draft?.text.trim().length ?? 0) > 0,
+    });
     return controller.start();
   }
 
   stop(): void {
     void this.controller?.stop();
+  }
+
+  skipPostProcessing(): void {
+    this.controller?.skipPostProcessing();
   }
 
   /** Finish recording and hold the send until the audio or transcript reaches the draft. */
@@ -360,7 +382,10 @@ class GlobalVoiceSession {
       if (previousPhase === "recording") this.stopRecordingActivity();
       if (capturesAudio(state.phase)) {
         levels = SILENT_LEVELS;
+        this.publishLevels(SILENT_LEVELS);
         elapsedSeconds = 0;
+      } else {
+        levels = this.liveLevels;
       }
     }
     const pendingSend =
@@ -419,15 +444,19 @@ class GlobalVoiceSession {
       return;
     }
     const nextLevel = normalizeDecibels(sample.metering);
-    const levelsChanged =
-      nextLevel !== 0 || this.snapshot.levels.some((existing) => existing !== 0);
-    const levels = levelsChanged
-      ? [...this.snapshot.levels.slice(1), nextLevel]
-      : this.snapshot.levels;
-    const elapsedSeconds = Math.max(0, Math.floor(sample.durationMillis / 1_000));
-    if (levelsChanged || elapsedSeconds !== this.snapshot.elapsedSeconds) {
-      this.publish({ ...this.snapshot, levels, elapsedSeconds });
+    const levelsChanged = nextLevel !== 0 || this.liveLevels.some((existing) => existing !== 0);
+    if (levelsChanged) {
+      this.publishLevels([...this.liveLevels.slice(1), nextLevel]);
     }
+    const elapsedSeconds = Math.max(0, Math.floor(sample.durationMillis / 1_000));
+    if (elapsedSeconds !== this.snapshot.elapsedSeconds) {
+      this.publish({ ...this.snapshot, levels: this.liveLevels, elapsedSeconds });
+    }
+  }
+
+  private publishLevels(levels: ReadonlyArray<number>): void {
+    this.liveLevels = levels;
+    for (const listener of this.levelListeners) listener(levels);
   }
 
   private publish(next: VoiceInputSnapshot): void {
@@ -449,6 +478,7 @@ class GlobalVoiceSession {
     this.stopRecordingActivity();
     this.controller?.dispose();
     this.controller = null;
+    this.levelListeners.clear();
   }
 }
 

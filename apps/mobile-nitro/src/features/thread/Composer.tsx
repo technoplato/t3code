@@ -167,7 +167,8 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
-import { showAlert } from "../../ui/uikit.ts";
+import { isRunningOnVision, showAlert } from "../../ui/uikit.ts";
+import { t3Platform } from "../../platform/native.ts";
 import { openAttachment } from "../files/openAttachment.ts";
 import { AttachButton, AttachmentStrip, CompactAttachments } from "./AttachmentStrip.tsx";
 import { openAttachmentSheet } from "./AttachmentSheet.tsx";
@@ -202,7 +203,13 @@ import {
 import { ComposerFeedback } from "./ComposerFeedback.tsx";
 import { ComposerUsageLimits } from "./ComposerUsageLimits.tsx";
 import { useDictation } from "./dictation.ts";
+import { DictationMorphDock, DictationOrbTrigger } from "./DictationMorphDock.tsx";
+import { resolveVoiceComposerPresentation } from "../voice/voiceInputPresentation.ts";
 import { globalVoiceSession } from "../voice/voiceSession.ts";
+import {
+  resolveDictationDockMode,
+  resolveMobileDictationDockMetrics,
+} from "@t3tools/client-runtime/voice-input";
 import {
   type ComposerSendPresentation,
   FOLLOW_UP_ACTION_LABEL,
@@ -433,63 +440,6 @@ function ComposerSurface(props: {
         )}
         {props.children}
       </View>
-    </View>
-  );
-}
-
-const LEVEL_PILL_WIDTH = 160;
-const LEVEL_PILL_HEIGHT = 36;
-// Clears the native scroll-to-latest button: on iOS it is centered in the 50 points above the composer.
-const LEVEL_PILL_GAP = 60;
-const LEVEL_PILL_BAR_HEIGHT = 20;
-const WAVEFORM_BAR_WIDTH = 3;
-const WAVEFORM_BAR_GAP = 2;
-const WAVEFORM_BAR_STEP = WAVEFORM_BAR_WIDTH + WAVEFORM_BAR_GAP;
-const WAVEFORM_BAR_MIN_HEIGHT = 3;
-const LEVEL_PILL_BARS = Math.floor((LEVEL_PILL_WIDTH + WAVEFORM_BAR_GAP) / WAVEFORM_BAR_STEP);
-
-/** Floats above the composer so its height doesn't change the conversation's inset. */
-function DictationLevelPill(props: { readonly levels: ReadonlyArray<number> }) {
-  const theme = useTheme();
-  const barStyle = { background: theme.secondary, cornerRadius: WAVEFORM_BAR_WIDTH / 2 };
-  const maxDelta = LEVEL_PILL_BAR_HEIGHT - WAVEFORM_BAR_MIN_HEIGHT;
-  return (
-    <View
-      isUserInteractionEnabled={false}
-      layout={{
-        position: "absolute",
-        left: 0,
-        right: 0,
-        top: -(LEVEL_PILL_HEIGHT + LEVEL_PILL_GAP),
-        alignItems: "center",
-      }}
-    >
-      <ComposerSurface radius={LEVEL_PILL_HEIGHT / 2}>
-        <View
-          layout={{
-            width: LEVEL_PILL_WIDTH,
-            height: LEVEL_PILL_HEIGHT,
-            marginLeft: 12,
-            marginRight: 12,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "space-between",
-          }}
-        >
-          {props.levels.slice(-LEVEL_PILL_BARS).map((value, index) => (
-            <View
-              // Bars are positional: index is the slot, its height the level shifting through it.
-              // oxlint-disable-next-line react/no-array-index-key
-              key={index}
-              layout={{
-                width: WAVEFORM_BAR_WIDTH,
-                height: WAVEFORM_BAR_MIN_HEIGHT + value * maxDelta,
-              }}
-              style={barStyle}
-            />
-          ))}
-        </View>
-      </ComposerSurface>
     </View>
   );
 }
@@ -1243,7 +1193,11 @@ export const Composer = memo(function Composer(props: {
   const recording = phase === "recording";
   const transcribing = phase === "transcribing" || phase === "post-processing";
   const dictating = phase === "preparing" || phase === "recording" || transcribing;
-  const dictationBusy = phase === "preparing" || transcribing;
+  const voicePresentation = resolveVoiceComposerPresentation(dictation.state, m);
+  const voiceStatusLabel =
+    dictation.rawAudio && phase === "transcribing"
+      ? m(msg("Saving…"))
+      : voicePresentation.statusLabel;
   const attachmentBlock = attachmentSendBlockReason(
     environmentId,
     [...keptAttachments.map(({ id }) => ({ id })), ...attachments],
@@ -1697,6 +1651,52 @@ export const Composer = memo(function Composer(props: {
       ? (props.run?.promptSuggestion?.text ?? null)
       : null;
   const isFullscreen = editable && props.run?.userInput == null && fullscreenKey === composerKey;
+  const onVision = isRunningOnVision();
+  const dictationPosture = onVision ? "vision" : chromePosture;
+  const hasDraftForDictation = hasContent || (dictating && dictation.draftHadText);
+  const dictationDockMode = resolveDictationDockMode({
+    phase,
+    errorCode: dictation.state.errorCode,
+    errorAction: dictation.state.errorAction,
+    isAvailable: dictation.isDestinationAvailable,
+    busyElsewhere: dictation.busyElsewhere,
+    disabled: !editable,
+    hasDraftText: hasDraftForDictation,
+    isFullscreen,
+    rawAudio: acceptsAudio && rawAudioEnabled === true,
+    sendPending: dictation.sendQueued,
+    canSendAfterDictation: canSendDictation,
+    supportsSkipPostProcessing: true,
+    activeRunBusy: controls?.busy === true,
+    posture: dictationPosture,
+  });
+  const dictationMetrics = resolveMobileDictationDockMetrics({
+    posture: dictationPosture,
+    emphasis:
+      dictationDockMode.kind === "trigger"
+        ? dictationDockMode.emphasis
+        : hasDraftForDictation
+          ? "compact-beside-draft"
+          : "oversized-primary",
+    usesLargeControls,
+  });
+  const isMorphedWaveform = dictationDockMode.kind === "morphed-waveform";
+  const isReplacingComposer =
+    isMorphedWaveform && dictationDockMode.placement === "replace-composer";
+  const isDockedBelowDraft =
+    isMorphedWaveform && dictationDockMode.placement === "dock-with-visible-draft";
+  const fullscreenDictationReserve =
+    isFullscreen && dictationDockMode.kind !== "hidden"
+      ? (isMorphedWaveform ? dictationMetrics.morphedHeight : dictationMetrics.triggerHeight) + 8
+      : 0;
+  const openVoiceSettings = () => {
+    if (dictation.state.errorAction === "settings") {
+      dictation.cancel();
+      t3Platform().openAppSettings();
+      return;
+    }
+    openAppLink({ kind: "settings", screen: { name: "Voice" } });
+  };
   const topSafeInset = useSafeArea(...(isFullscreen ? TOP_SAFE_EDGE : NO_SAFE_EDGES)).top;
   const keyboardHeight = useKeyboardInsetHeight(isFullscreen);
   const fullscreenHeight = isFullscreen
@@ -1704,7 +1704,7 @@ export const Composer = memo(function Composer(props: {
         viewportHeight: screenHeight,
         topInset: topSafeInset + 8,
         keyboardHeight,
-        bottomInset: composerBottom,
+        bottomInset: composerBottom + fullscreenDictationReserve,
         minHeight: 160,
       })
     : undefined;
@@ -1972,24 +1972,6 @@ export const Composer = memo(function Composer(props: {
           <Icon name="arrow.up.left.and.arrow.down.right" size={15} color={theme.secondary} />
         </Pressable>
       ) : null}
-      {dictation.isAvailable || dictating ? (
-        <RoundButton
-          icon={phase === "recording" ? "stop.fill" : "mic"}
-          title={
-            dictationBusy
-              ? m(msg("Preparing voice input"))
-              : phase === "recording"
-                ? m(msg("Stop voice input"))
-                : m(msg("Start dictation"))
-          }
-          onPress={phase === "recording" ? dictation.stop : () => void startVoiceInput()}
-          filled={false}
-          {...(phase === "recording" ? { tone: "secondary" as const } : {})}
-          large={usesLargeControls}
-          enabled={!dictation.sendQueued && (recording || editable)}
-          busy={dictationBusy}
-        />
-      ) : null}
       {dictating ? (
         <SendButton
           presentation={presentation}
@@ -2080,8 +2062,7 @@ export const Composer = memo(function Composer(props: {
       attachments.length > 0 ||
       keptAttachments.length > 0 ||
       queuedEdit !== null,
-    dictationActive:
-      recording || transcribing || dictation.sendQueued || dictation.state.error !== null,
+    dictationActive: dictating || dictation.sendQueued || dictation.state.error !== null,
     hasActivePromptOrNotice:
       props.run?.userInput != null ||
       (props.run?.approvals.length ?? 0) > 0 ||
@@ -2126,7 +2107,14 @@ export const Composer = memo(function Composer(props: {
         layout={outerLayout}
       >
         {props.accessory}
-        <View layout={{ alignSelf: "flex-end" }}>
+        <View
+          layout={{
+            alignSelf: "flex-end",
+            flexDirection: "row",
+            alignItems: "center",
+            gap: dictationMetrics.gap,
+          }}
+        >
           <ComposerSurface radius={26}>
             <View
               layout={{
@@ -2157,17 +2145,6 @@ export const Composer = memo(function Composer(props: {
                   filled
                   enabled={!resuming}
                 />
-              ) : dictation.isAvailable ? (
-                <RoundButton
-                  icon="mic"
-                  title={m(msg("Start dictation"))}
-                  onPress={() => {
-                    pendingOrbActionRef.current = "dictate";
-                    setSummonedKey(composerKey);
-                  }}
-                  filled={false}
-                  enabled={editable}
-                />
               ) : null}
               <RoundButton
                 icon="square.and.pencil"
@@ -2181,6 +2158,15 @@ export const Composer = memo(function Composer(props: {
               />
             </View>
           </ComposerSurface>
+          {dictationDockMode.kind === "trigger" ? (
+            <DictationOrbTrigger
+              mode={dictationDockMode}
+              metrics={dictationMetrics}
+              rawAudio={acceptsAudio && rawAudioEnabled === true}
+              onStart={() => void startVoiceInput()}
+              onOpenSettings={openVoiceSettings}
+            />
+          ) : null}
         </View>
       </View>
     );
@@ -2220,7 +2206,6 @@ export const Composer = memo(function Composer(props: {
         onExpandSkill={menuExpandSkill}
         onAddSecret={canAddSecret ? addSecret : null}
       />
-      {recording || transcribing ? <DictationLevelPill levels={dictation.levels} /> : null}
       {isFullscreen ? null : props.accessory}
       {props.run?.userInput ? (
         <PendingUserInputCard
@@ -2345,221 +2330,273 @@ export const Composer = memo(function Composer(props: {
           {message}
         </Text>
       )}
-      <ComposerSurface radius={pillRadius} fill={isFullscreen}>
-        {showAttachmentStrip ? (
-          <View layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 2 }}>
-            <AttachmentStrip
-              environmentId={environmentId}
-              attachments={attachments}
-              queued={keptAttachments}
-              enabled={editable}
-              onRemove={(id) => removeDraftAttachment(draftKey, environmentId, id)}
-              onRemoveQueued={(id) => {
-                removeQueuedRunEditAttachment(props.threadRef, id);
-                // The native editor holds its own text, so it takes the draft without that chip.
-                const text = readComposerDraft(draftKey).text;
-                if (text !== draftRef.current) replaceDraft(text);
-              }}
-              onPreview={(id) => {
-                if (editable) void previewDraftAttachments(attachments, id);
-              }}
-              onPreviewQueued={(attachment) => {
-                if (editable) openAttachment(navigation, props.threadRef, attachment);
-              }}
-            />
-          </View>
-        ) : null}
-        <View ref={pillRow} layout={pillContainerLayout}>
-          <View
-            layout={{
-              flexDirection: "row",
-              alignItems: isFullscreen ? "stretch" : "flex-end",
-              gap: 2,
-              ...(isFullscreen ? { flex: 1 } : {}),
-            }}
-          >
-            {expanded ? null : attachButton}
-            <View layout={textLayout}>
-              <ComposerEditor
-                placeholder={offeredPromptSuggestion ?? placeholder}
-                placeholderHint={offeredPromptSuggestion === null ? undefined : suggestionHint}
-                textColor={theme.foreground}
-                placeholderColor={theme.secondary}
-                fontSize={fontSize}
-                font={uiFonts.regular}
-                lineHeight={lineHeight}
-                contentInsetVertical={textInset}
-                editable={editable}
-                scrollEnabled={editorScrolls}
-                enterBehavior={composerEnterBehavior}
-                submitTitle={presentation.label}
-                alternateSubmitTitle={
-                  presentation.alternate === null
-                    ? presentation.label
-                    : m(FOLLOW_UP_ACTION_LABEL[presentation.alternate])
-                }
-                textPasteThresholdBytes={PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES}
-                maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
-                onFocusChange={(nextFocused) => {
-                  setFocused(nextFocused);
-                  props.onFocusChange?.(nextFocused);
-                  if (
-                    !nextFocused &&
-                    draftRef.current.trim().length === 0 &&
-                    attachments.length === 0 &&
-                    keptAttachments.length === 0 &&
-                    queuedEdit === null &&
-                    !recording &&
-                    !transcribing
-                  ) {
-                    setSummonedKey(null);
-                  }
-                }}
-                onAttach={(handle) => {
-                  editor.current = handle;
-                  const text = draftRef.current;
-                  handle.setDocument(
-                    {
-                      text,
-                      selectionStart: selection.current?.start ?? text.length,
-                      selectionEnd: selection.current?.end ?? text.length,
-                    },
-                    chipsFor(text),
-                  );
-                  if (pendingOrbActionRef.current === "focus") {
-                    pendingOrbActionRef.current = null;
-                    handle.focus();
-                  }
-                  return () => {
-                    if (editor.current === handle) editor.current = null;
-                    setFocused(false);
-                    props.onFocusChange?.(false);
-                  };
-                }}
-                onChange={(state) => {
-                  // Mobile has no Tab key; a leading space has no other use in an empty draft.
-                  if (
-                    offeredPromptSuggestion !== null &&
-                    (state.text === " " || state.text === "\u3000")
-                  ) {
-                    const end = offeredPromptSuggestion.length;
-                    replaceDraft(offeredPromptSuggestion);
-                    // UIKit places its caret after the typed space once this edit returns.
-                    requestAnimationFrame(() => editor.current?.setSelection(end, end));
-                    return;
-                  }
-                  const previous = draftRef.current;
-                  draftRef.current = state.text;
-                  setDraft(state.text);
-                  setComposerDraftText(draftKey, state.text);
-                  props.onEdit?.();
-                  track(state.text, { start: state.selectionStart, end: state.selectionEnd });
-                  editor.current?.setChips(state.text, chipsFor(state.text));
-                  offerToSecurePastedKeys(previous, state.text);
-                }}
-                onSelectionChange={(state) =>
-                  track(state.text, { start: state.selectionStart, end: state.selectionEnd })
-                }
-                onSubmit={(alternate) =>
-                  void (dictating ? sendDictation : send)(
-                    alternate && presentation.alternate !== null
-                      ? presentation.alternate
+      <View
+        layout={{
+          position: "relative",
+          ...(isFullscreen
+            ? { flex: 1, minHeight: 0 }
+            : {
+                minHeight:
+                  dictationDockMode.kind === "trigger"
+                    ? dictationMetrics.triggerHeight
+                    : isReplacingComposer
+                      ? dictationMetrics.morphedHeight
                       : undefined,
-                  )
-                }
-                onPasteImages={(fileURLs, loading, providerFailed) => {
-                  if (
-                    (editable || dictation.sendQueued) &&
-                    (fileURLs.length > 0 || providerFailed)
-                  ) {
-                    void addPastedImages({
-                      key: draftKey,
-                      environmentId,
-                      existingCount: keptAttachments.length,
-                      fileURLs,
-                      providerFailed,
-                      onFailure: () => globalVoiceSession.cancelPendingSend(composerKey),
-                    });
-                  }
-                  loadingPasteRef.current = loading;
-                  setLoadingPaste(loading);
+                justifyContent: "flex-end",
+              }),
+        }}
+      >
+        <View
+          isUserInteractionEnabled={!isReplacingComposer}
+          style={isReplacingComposer ? { opacity: 0 } : undefined}
+          layout={{
+            ...(isFullscreen ? { flex: 1, minHeight: 0 } : {}),
+            marginRight:
+              !isFullscreen && (dictationDockMode.kind === "trigger" || isReplacingComposer)
+                ? dictationMetrics.triggerWidth + dictationMetrics.gap
+                : 0,
+            marginBottom: isDockedBelowDraft
+              ? dictationMetrics.morphedHeight + 8
+              : fullscreenDictationReserve,
+          }}
+        >
+          <ComposerSurface radius={pillRadius} fill={isFullscreen}>
+            {showAttachmentStrip ? (
+              <View
+                layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 2 }}
+              >
+                <AttachmentStrip
+                  environmentId={environmentId}
+                  attachments={attachments}
+                  queued={keptAttachments}
+                  enabled={editable}
+                  onRemove={(id) => removeDraftAttachment(draftKey, environmentId, id)}
+                  onRemoveQueued={(id) => {
+                    removeQueuedRunEditAttachment(props.threadRef, id);
+                    // The native editor holds its own text, so it takes the draft without that chip.
+                    const text = readComposerDraft(draftKey).text;
+                    if (text !== draftRef.current) replaceDraft(text);
+                  }}
+                  onPreview={(id) => {
+                    if (editable) void previewDraftAttachments(attachments, id);
+                  }}
+                  onPreviewQueued={(attachment) => {
+                    if (editable) openAttachment(navigation, props.threadRef, attachment);
+                  }}
+                />
+              </View>
+            ) : null}
+            <View ref={pillRow} layout={pillContainerLayout}>
+              <View
+                layout={{
+                  flexDirection: "row",
+                  alignItems: isFullscreen ? "stretch" : "flex-end",
+                  gap: 2,
+                  ...(isFullscreen ? { flex: 1 } : {}),
                 }}
-                onPasteText={(text, state) => void pasteText(text, state)}
-                onChipPress={openChip}
-                onContentSizeChange={(width, height, viewWidth) => {
-                  setTextSize((size) =>
-                    nextComposerTextSize(
-                      size,
-                      { width, height, viewWidth },
-                      draftRef.current || (offeredPromptSuggestion ?? ""),
-                      {
-                        lineHeight,
-                        minMeasurableWidth,
-                      },
-                    ),
-                  );
-                }}
-                layout={EDITOR_FILL_LAYOUT}
-              />
-            </View>
-            {expanded ? null : (
-              <>
-                {attachments.length > 0 && !showAttachmentStrip ? (
-                  <CompactAttachments
-                    attachments={attachments}
-                    environmentId={environmentId}
-                    limit={splitExpanded ? 3 : 1}
-                    {...(editable
-                      ? {
-                          onRemove: (id) => removeDraftAttachment(draftKey, environmentId, id),
-                        }
-                      : {})}
-                    onPreview={(id) => {
-                      if (editable) void previewDraftAttachments(attachments, id);
+              >
+                {expanded ? null : attachButton}
+                <View layout={textLayout}>
+                  <ComposerEditor
+                    placeholder={offeredPromptSuggestion ?? placeholder}
+                    placeholderHint={offeredPromptSuggestion === null ? undefined : suggestionHint}
+                    textColor={theme.foreground}
+                    placeholderColor={theme.secondary}
+                    fontSize={fontSize}
+                    font={uiFonts.regular}
+                    lineHeight={lineHeight}
+                    contentInsetVertical={textInset}
+                    editable={editable}
+                    scrollEnabled={editorScrolls}
+                    enterBehavior={composerEnterBehavior}
+                    submitTitle={presentation.label}
+                    alternateSubmitTitle={
+                      presentation.alternate === null
+                        ? presentation.label
+                        : m(FOLLOW_UP_ACTION_LABEL[presentation.alternate])
+                    }
+                    textPasteThresholdBytes={PASTED_TEXT_ATTACHMENT_THRESHOLD_BYTES}
+                    maxInputChars={PROVIDER_SEND_TURN_MAX_INPUT_CHARS}
+                    onFocusChange={(nextFocused) => {
+                      setFocused(nextFocused);
+                      props.onFocusChange?.(nextFocused);
+                      if (
+                        !nextFocused &&
+                        draftRef.current.trim().length === 0 &&
+                        attachments.length === 0 &&
+                        keptAttachments.length === 0 &&
+                        queuedEdit === null &&
+                        !recording &&
+                        !transcribing
+                      ) {
+                        setSummonedKey(null);
+                      }
                     }}
+                    onAttach={(handle) => {
+                      editor.current = handle;
+                      const text = draftRef.current;
+                      handle.setDocument(
+                        {
+                          text,
+                          selectionStart: selection.current?.start ?? text.length,
+                          selectionEnd: selection.current?.end ?? text.length,
+                        },
+                        chipsFor(text),
+                      );
+                      if (pendingOrbActionRef.current === "focus") {
+                        pendingOrbActionRef.current = null;
+                        handle.focus();
+                      }
+                      return () => {
+                        if (editor.current === handle) editor.current = null;
+                        setFocused(false);
+                        props.onFocusChange?.(false);
+                      };
+                    }}
+                    onChange={(state) => {
+                      // Mobile has no Tab key; a leading space has no other use in an empty draft.
+                      if (
+                        offeredPromptSuggestion !== null &&
+                        (state.text === " " || state.text === "\u3000")
+                      ) {
+                        const end = offeredPromptSuggestion.length;
+                        replaceDraft(offeredPromptSuggestion);
+                        // UIKit places its caret after the typed space once this edit returns.
+                        requestAnimationFrame(() => editor.current?.setSelection(end, end));
+                        return;
+                      }
+                      const previous = draftRef.current;
+                      draftRef.current = state.text;
+                      setDraft(state.text);
+                      setComposerDraftText(draftKey, state.text);
+                      props.onEdit?.();
+                      track(state.text, { start: state.selectionStart, end: state.selectionEnd });
+                      editor.current?.setChips(state.text, chipsFor(state.text));
+                      offerToSecurePastedKeys(previous, state.text);
+                    }}
+                    onSelectionChange={(state) =>
+                      track(state.text, { start: state.selectionStart, end: state.selectionEnd })
+                    }
+                    onSubmit={(alternate) =>
+                      void (dictating ? sendDictation : send)(
+                        alternate && presentation.alternate !== null
+                          ? presentation.alternate
+                          : undefined,
+                      )
+                    }
+                    onPasteImages={(fileURLs, loading, providerFailed) => {
+                      if (
+                        (editable || dictation.sendQueued) &&
+                        (fileURLs.length > 0 || providerFailed)
+                      ) {
+                        void addPastedImages({
+                          key: draftKey,
+                          environmentId,
+                          existingCount: keptAttachments.length,
+                          fileURLs,
+                          providerFailed,
+                          onFailure: () => globalVoiceSession.cancelPendingSend(composerKey),
+                        });
+                      }
+                      loadingPasteRef.current = loading;
+                      setLoadingPaste(loading);
+                    }}
+                    onPasteText={(text, state) => void pasteText(text, state)}
+                    onChipPress={openChip}
+                    onContentSizeChange={(width, height, viewWidth) => {
+                      setTextSize((size) =>
+                        nextComposerTextSize(
+                          size,
+                          { width, height, viewWidth },
+                          draftRef.current || (offeredPromptSuggestion ?? ""),
+                          {
+                            lineHeight,
+                            minMeasurableWidth,
+                          },
+                        ),
+                      );
+                    }}
+                    layout={EDITOR_FILL_LAYOUT}
                   />
-                ) : null}
-                {trailingControls}
-              </>
-            )}
-          </View>
-          {expanded ? (
-            <View layout={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-              {attachButton}
-              {trailingControls}
+                </View>
+                {expanded ? null : (
+                  <>
+                    {attachments.length > 0 && !showAttachmentStrip ? (
+                      <CompactAttachments
+                        attachments={attachments}
+                        environmentId={environmentId}
+                        limit={splitExpanded ? 3 : 1}
+                        {...(editable
+                          ? {
+                              onRemove: (id) => removeDraftAttachment(draftKey, environmentId, id),
+                            }
+                          : {})}
+                        onPreview={(id) => {
+                          if (editable) void previewDraftAttachments(attachments, id);
+                        }}
+                      />
+                    ) : null}
+                    {trailingControls}
+                  </>
+                )}
+              </View>
+              {expanded ? (
+                <View layout={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                  {attachButton}
+                  {trailingControls}
+                </View>
+              ) : null}
+              {editable && expanded ? (
+                <Pressable
+                  onPress={toggleFullscreen}
+                  accessibilityTitle={
+                    isFullscreen
+                      ? m(msg("Exit full-screen composer"))
+                      : m(msg("Expand composer to full screen"))
+                  }
+                  layout={{
+                    position: "absolute",
+                    top: rowPaddingVertical,
+                    right: rowPadding + 2,
+                    width: 44,
+                    height: 44,
+                    justifyContent: "center",
+                    alignItems: "center",
+                  }}
+                >
+                  <Icon
+                    name={
+                      isFullscreen
+                        ? "arrow.down.right.and.arrow.up.left"
+                        : "arrow.up.left.and.arrow.down.right"
+                    }
+                    size={15}
+                    color={theme.secondary}
+                  />
+                </Pressable>
+              ) : null}
             </View>
-          ) : null}
-          {editable && expanded ? (
-            <Pressable
-              onPress={toggleFullscreen}
-              accessibilityTitle={
-                isFullscreen
-                  ? m(msg("Exit full-screen composer"))
-                  : m(msg("Expand composer to full screen"))
-              }
-              layout={{
-                position: "absolute",
-                top: rowPaddingVertical,
-                right: rowPadding + 2,
-                width: 44,
-                height: 44,
-                justifyContent: "center",
-                alignItems: "center",
-              }}
-            >
-              <Icon
-                name={
-                  isFullscreen
-                    ? "arrow.down.right.and.arrow.up.left"
-                    : "arrow.up.left.and.arrow.down.right"
-                }
-                size={15}
-                color={theme.secondary}
-              />
-            </Pressable>
-          ) : null}
+          </ComposerSurface>
         </View>
-      </ComposerSurface>
+        {dictationDockMode.kind !== "hidden" ? (
+          <DictationMorphDock
+            mode={dictationDockMode}
+            metrics={dictationMetrics}
+            getLevels={dictation.getLevels}
+            subscribeLevels={dictation.subscribeLevels}
+            elapsedSeconds={dictation.elapsedSeconds}
+            statusLabel={voiceStatusLabel}
+            rawAudio={acceptsAudio && rawAudioEnabled === true}
+            sendPresentation={presentation}
+            onStart={() => void startVoiceInput()}
+            onStop={dictation.stop}
+            onCancel={dictation.cancel}
+            onSend={sendDictation}
+            onSkipPostProcessing={dictation.skipPostProcessing}
+            onOpenSettings={openVoiceSettings}
+          />
+        ) : null}
+      </View>
       {operateDenied ? (
         <Text fontSize={12} color={theme.muted} layout={{ paddingLeft: 16, paddingRight: 16 }}>
           {m(msg("This connection cannot control this task. You can still edit your draft."))}

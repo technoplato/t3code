@@ -127,7 +127,7 @@ import {
   useState,
 } from "react";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
-import { createPortal, flushSync } from "react-dom";
+import { flushSync } from "react-dom";
 import {
   clampCollapsedComposerCursor,
   type ComposerTrigger,
@@ -216,15 +216,17 @@ import {
 import { attachmentUploadBlockReason } from "../../lib/attachmentUploadState";
 import { useDictationShortcut } from "../../speech/useDictationShortcut";
 import { useDictationSubmissionShortcut } from "../../speech/useDictationSubmissionShortcut";
+import { resolveDictationDockMode } from "@t3tools/client-runtime/voice-input";
+import { IDLE_VOICE_STATE } from "../../speech/voiceInputSession";
 import {
   useEnvironmentSpeechInput,
   type VoiceInputPersistentDraft,
 } from "../../speech/useEnvironmentSpeechInput";
+import { ComposerSpeechNotice } from "./ComposerSpeechButton";
 import {
-  ComposerDictationLevelPill,
-  ComposerSpeechControls,
-  ComposerSpeechNotice,
-} from "./ComposerSpeechButton";
+  ComposerDictationMorphDock,
+  ComposerDictationOrbTrigger,
+} from "./ComposerDictationMorphDock";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
 import {
@@ -333,7 +335,6 @@ import {
   ArrowRightIcon,
   BuildingIcon,
   Maximize2Icon,
-  MicIcon,
   Minimize2Icon,
   PenSquareIcon,
   PlayIcon,
@@ -2622,74 +2623,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     modelPickerOpen: isComposerModelPickerOpen,
     ...(backgroundThread ? { targetRef: composerFormRef } : {}),
   });
-  const dictationLevelFloats =
-    speechInput.state.phase === "recording" || speechInput.state.phase === "transcribing";
-  // The stack holds this form and the cards a parent renders above it, so the meter clears them all.
-  const [dictationPillHost, setDictationPillHost] = useState<HTMLElement | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- finds the composer stack a parent renders, in the DOM
-  useLayoutEffect(() => {
-    setDictationPillHost(
-      dictationLevelFloats
-        ? (composerFormRef.current?.closest<HTMLElement>('[data-chat-composer-stack="true"]') ??
-            null)
-        : null,
-    );
-  }, [dictationLevelFloats]);
-  const dictationPill = dictationLevelFloats ? (
-    <div
-      data-chat-composer-dictation-pill="true"
-      className={cn(
-        "pointer-events-none absolute inset-x-0 bottom-full z-20 flex justify-center",
-        // Both sit centered above the composer, so the pill moves above the button.
-        props.scrollToEndShown && !composerSuggestionsVisible ? "mb-12" : "mb-2",
-      )}
-    >
-      <ComposerDictationLevelPill
-        ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
-        live={speechInput.state.phase === "recording"}
-      />
-    </div>
-  ) : null;
   const speechDownload = speechInput.state.phase === "idle" ? (speechInput.download ?? null) : null;
   const downloadSpeechModel = useStableCallback(() => void speechInput.setup.download());
   const cancelSpeechModelDownload = useStableCallback(
     () => void speechInput.setup.cancelDownload(),
   );
   const startSetupRecording = useStableCallback(() => void speechInput.setup.startRecording());
-  // Another draft's recording dims this mic in place, so the footer keeps its width.
-  const showMic = speechInput.available || speechDownload || speechInput.busyElsewhere;
-  const speechControls =
-    showMic || speechInput.state.phase === "error" ? (
-      <>
-        <ComposerSpeechNotice
-          state={speechInput.state}
-          download={speechDownload}
-          disabled={
-            dictationDisabled ||
-            (!speechInput.available && speechInput.state.errorAction !== "settings")
-          }
-          onStart={() => void speechInput.start()}
-          onCancel={() => speechInput.cancel()}
-          onCancelDownload={() => void speechInput.setup.cancelDownload()}
-          onSkipPostProcessing={() => speechInput.skipPostProcessing()}
-        />
-        {showMic ? (
-          <ComposerSpeechControls
-            floatingStatus
-            download={speechDownload}
-            state={speechInput.state}
-            shortcutLabel={dictationShortcutLabel}
-            rawAudio={speechInput.rawAudio}
-            disabled={dictationDisabled || speechInput.busyElsewhere}
-            onStart={() => void speechInput.start()}
-            onPrewarm={speechInput.prewarm}
-            onStop={() => void speechInput.stop()}
-            onCancel={() => speechInput.cancel()}
-            onSkipPostProcessing={() => speechInput.skipPostProcessing()}
-          />
-        ) : null}
-      </>
-    ) : null;
+  const openVoiceSettings = useStableCallback(() => {
+    speechInput.cancel();
+    void navigate({ to: "/settings/voice" });
+  });
 
   const resolveActiveComposerTrigger = (): {
     snapshot: { value: string; cursor: number; expandedCursor: number };
@@ -5347,6 +5290,62 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const showFullscreenToggle =
     onFullscreenChange !== undefined &&
     (isFullscreen || (!isComposerCollapsedMobile && canEnterFullscreen));
+  const isTurnRunning = (phase === "running" || phase === "connecting") && !draftRunsLocally;
+  const hasDraftForDictation =
+    prompt.trim().length > 0 ||
+    (activePendingProgress?.customAnswer.trim().length ?? 0) > 0 ||
+    composerImages.length > 0 ||
+    composerFiles.length > 0 ||
+    (queuedTiles !== undefined && queuedTiles.length > 0) ||
+    (voiceInputActive && speechInput.draftHadText);
+  const dictationDockMode = resolveDictationDockMode({
+    phase: speechInput.state.phase,
+    errorCode: speechInput.state.errorCode,
+    errorAction: speechInput.state.errorAction,
+    isAvailable: speechInput.available,
+    isDownloadingModel: speechDownload !== null,
+    busyElsewhere: speechInput.busyElsewhere,
+    disabled: dictationDisabled,
+    hasDraftText: hasDraftForDictation,
+    isFullscreen,
+    isHiddenAsOrb: isComposerHiddenMobileOrb,
+    rawAudio: speechInput.rawAudio,
+    sendPending: speechInput.sendPending || isSendBusy || composerSendHeld,
+    canSendAfterDictation:
+      canOperateThread &&
+      !primaryActionEnvironmentUnavailable &&
+      primaryActionSendDisabledReason === null,
+    supportsSkipPostProcessing: true,
+    activeRunBusy: isTurnRunning,
+    posture: isMobileViewport ? "web-mobile" : "web-desktop",
+  });
+  const isMorphedDictationWaveform = dictationDockMode.kind === "morphed-waveform";
+  const isDictationReplacingComposer =
+    isMorphedDictationWaveform && dictationDockMode.placement === "replace-composer";
+  const isDictationDockedBelowDraft =
+    isMorphedDictationWaveform && dictationDockMode.placement === "dock-with-visible-draft";
+  const dictationSendLabel = isEditingQueuedMessage
+    ? gt`Update queued message`
+    : isTurnRunning && followUpBehavior === "queue"
+      ? gt`Queue message`
+      : isTurnRunning
+        ? gt`Steer message`
+        : gt`Submit message`;
+  const dictationNotice =
+    speechInput.state.phase === "error" ? (
+      <ComposerSpeechNotice
+        state={isMorphedDictationWaveform ? IDLE_VOICE_STATE : speechInput.state}
+        download={null}
+        disabled={
+          dictationDisabled ||
+          (!speechInput.available && speechInput.state.errorAction !== "settings")
+        }
+        onStart={() => void speechInput.start()}
+        onCancel={() => speechInput.cancel()}
+        onCancelDownload={cancelSpeechModelDownload}
+        onSkipPostProcessing={() => speechInput.skipPostProcessing()}
+      />
+    ) : null;
   const composerForm = (
     <form
       ref={composerFormRef}
@@ -5448,12 +5447,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
-      {dictationPill === null || composerSuggestionsVisible ? null : dictationPillHost ? (
-        createPortal(dictationPill, dictationPillHost)
-      ) : (
-        // Zero height, so the composer and its banners keep their place under the floating meter.
-        <div className="relative">{dictationPill}</div>
-      )}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
@@ -5498,13 +5491,31 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onPickFiles={addComposerAttachmentsAndFocus}
         />
       ) : null}
-      <div className={cn("relative", isFullscreen && "flex min-h-0 flex-1 flex-col")}>
+      <div
+        data-chat-composer-dock-row="true"
+        data-chat-dictation-dock-companion={
+          !isComposerHiddenMobileOrb && dictationDockMode.kind !== "hidden" ? "true" : undefined
+        }
+        className={cn(
+          "relative",
+          isFullscreen
+            ? "flex min-h-0 flex-1 flex-col gap-2"
+            : isComposerHiddenMobileOrb
+              ? undefined
+              : isDictationDockedBelowDraft
+                ? "flex flex-col gap-2"
+                : "flex items-end gap-2 sm:items-stretch sm:gap-2.5",
+        )}
+      >
+        {dictationNotice}
         <div
           data-chat-composer-main-surface="true"
           data-composer-fullscreen={isFullscreen ? "true" : undefined}
           data-composer-desktop-compact={isDesktopCompactResting ? "true" : "false"}
           data-composer-hover-preview={isDesktopHoverPreview ? "true" : undefined}
           data-composer-scaled={composerScale.chromeScale < 1 ? "true" : undefined}
+          aria-hidden={isDictationReplacingComposer ? true : undefined}
+          inert={isDictationReplacingComposer || undefined}
           style={
             composerScale.chromeScale < 1
               ? ({ "--composer-scale": String(composerScale.chromeScale) } as React.CSSProperties)
@@ -5513,6 +5524,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           className={composerMainSurfaceClassName(
             cn(
               composerProviderState.composerFrameClassName,
+              !isComposerHiddenMobileOrb && "min-w-0 flex-1",
+              isDictationReplacingComposer && "pointer-events-none opacity-0",
               isFullscreen && "flex min-h-0 flex-1 flex-col",
             ),
           )}
@@ -5535,7 +5548,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             {isComposerHiddenMobileOrb ? (
               <div
                 data-chat-composer-mobile-orb="true"
-                className="pointer-events-none flex w-full justify-end py-0.5"
+                className="pointer-events-none flex w-full items-center justify-end gap-2 py-0.5"
               >
                 <div className="pointer-events-auto flex items-center gap-1.5 rounded-full border border-(--chat-composer-contrast-outline) bg-(--chat-composer-glass-surface)/(--glass-opacity) p-1 shadow-composer glass-backdrop dark:shadow-none">
                   {canInterrupt ? (
@@ -5566,23 +5579,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     >
                       <PlayIcon className="size-4 fill-current" aria-hidden="true" />
                     </button>
-                  ) : speechInput.available &&
-                    !speechInput.freezesEditor &&
-                    !dictationDisabled &&
-                    !speechInput.busyElsewhere ? (
-                    <button
-                      type="button"
-                      className="flex size-10 shrink-0 items-center justify-center rounded-full text-foreground/80 hover:bg-accent hover:text-foreground"
-                      aria-label={gt`Start voice input`}
-                      onPointerDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        expandMobileComposerStable();
-                        void speechInput.start();
-                      }}
-                    >
-                      <MicIcon className="size-4" aria-hidden="true" />
-                    </button>
                   ) : null}
                   <button
                     type="button"
@@ -5595,6 +5591,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     <PenSquareIcon className="size-4" aria-hidden="true" />
                   </button>
                 </div>
+                {dictationDockMode.kind === "trigger" ? (
+                  <ComposerDictationOrbTrigger
+                    mode={dictationDockMode}
+                    rawAudio={speechInput.rawAudio}
+                    onStart={() => void speechInput.start()}
+                    onPrewarm={speechInput.prewarm}
+                    onOpenSettings={openVoiceSettings}
+                  />
+                ) : null}
               </div>
             ) : showCollapsedMobilePromptRow ? (
               <div className="flex flex-col gap-1.5 px-3 py-2">
@@ -5734,7 +5739,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 open={composerSuggestionsVisible}
                 anchor={composerMenuAnchor}
               >
-                {dictationPill}
                 <ComposerCommandMenu
                   listId={composerSuggestionListId}
                   composerFormRef={composerFormRef}
@@ -6049,7 +6053,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     keepFullHistory={props.keepFullHistory}
                     onToggleKeepFullHistory={props.onToggleKeepFullHistory}
                   >
-                    {speechControls}
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}
@@ -6092,6 +6095,41 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ) : null}
           </div>
         </div>
+        {!isComposerHiddenMobileOrb && dictationDockMode.kind !== "hidden" ? (
+          <div
+            className={cn(
+              isDictationReplacingComposer
+                ? "absolute inset-0 z-20 flex items-center"
+                : isDictationDockedBelowDraft
+                  ? "w-full"
+                  : isFullscreen
+                    ? "flex justify-end"
+                    : "flex shrink-0 self-end sm:self-stretch",
+            )}
+          >
+            <ComposerDictationMorphDock
+              mode={dictationDockMode}
+              voiceState={speechInput.state}
+              ownerKey={questionAttachmentTarget ?? composerDraftTargetKey}
+              recordingStartedAt={speechInput.recordingStartedAt}
+              download={speechDownload}
+              rawAudio={speechInput.rawAudio}
+              shortcutLabel={dictationShortcutLabel}
+              isFullscreen={isFullscreen}
+              isRunning={isTurnRunning}
+              isQueuing={followUpBehavior === "queue"}
+              sendLabel={dictationSendLabel}
+              onStart={() => void speechInput.start()}
+              onPrewarm={speechInput.prewarm}
+              onStop={() => void speechInput.stop()}
+              onCancel={() => speechInput.cancel()}
+              onCancelDownload={cancelSpeechModelDownload}
+              onSend={() => submitComposer()}
+              onSkipPostProcessing={() => speechInput.skipPostProcessing()}
+              onOpenSettings={openVoiceSettings}
+            />
+          </div>
+        ) : null}
       </div>
     </form>
   );

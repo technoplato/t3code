@@ -126,10 +126,11 @@ export function useVoiceInputController(input: {
   const globalNote = !global.ownerFocused && global.state.errorCode === "no-speech";
   const state = owns && !globalNote ? global.state : IDLE_STATE;
   const isBusy = voiceInputBlocksSubmission(state);
+  const busyElsewhere = !owns && global.isBusy;
   const sendPending =
     global.pendingSendOwnerKey !== null && global.pendingSendOwnerKey === input.ownerKey;
-  const isAvailable =
-    isBusy || ((global.isAvailable || !!input.recordingHandler) && !global.isBusy);
+  const isDestinationAvailable = isBusy || global.isAvailable || !!input.recordingHandler;
+  const isAvailable = isBusy || (isDestinationAvailable && !global.isBusy);
   const micVisible =
     isAvailable && !isBusy && input.ownerKey !== null && !input.hidden && !input.recordingHandler;
   const prewarmConnection = useAtomValue(voicePrewarmConnectionAtom);
@@ -145,6 +146,8 @@ export function useVoiceInputController(input: {
   return {
     dictationEdit: session.dictationEditFor(input.ownerKey),
     isAvailable,
+    isDestinationAvailable,
+    busyElsewhere,
     state,
     audioLevels: global.audioLevels,
     elapsedSeconds: global.elapsedSeconds,
@@ -160,6 +163,7 @@ export function useVoiceInputController(input: {
     start,
     stop: global.stop,
     cancel: global.cancel,
+    skipPostProcessing: useCallback(() => session.controller.skipPostProcessing(), [session]),
     discard: useCallback(() => session.cancel(input.ownerKey), [session, input.ownerKey]),
     sendPending,
     /** Finishes dictation and calls `send` once the transcript is in the draft. */
