@@ -33,6 +33,10 @@ const REDACTED_THREAD_ID = ThreadId.make("redacted");
 const SHELL_SHEBANG_REGEX =
   /^#!\s*(?:\/(?:usr\/)?bin\/(?:sh|bash|dash|zsh|ksh)|\/usr\/bin\/env\s+(?:-S\s+)?(?:sh|bash|dash|zsh|ksh))(?:\s|$)/;
 const CHERRY_PICK_TRAILER_REGEX = /\(cherry picked from commit ([0-9a-fA-F]{7,40})\)/gi;
+// Matches GitVcsDriver.REF_MOVE_REFLOG_SUBJECT: ref moves that point HEAD at existing commits
+// rather than authoring a new commit in this checkout.
+const REF_MOVE_REFLOG_SUBJECT =
+  /^(?:$|(?:checkout|reset|branch|clone|fetch)\b|[^:]*\((?:start|finish|abort|reset)\): |(?:merge|pull|rebase|cherry-pick)\b[^()]*: fast-forward$)/i;
 
 const decodeNote = Schema.decodeUnknownOption(NoteJson);
 const encodeFullNote = Schema.encodeSync(FullNoteJson);
@@ -51,14 +55,18 @@ export interface PostCommitHookInstallOptions {
 export function buildPostCommitHookBlock(options?: PostCommitHookInstallOptions): string {
   const defaultBin = options?.cliPath?.trim() || "t3";
   const baseDir = options?.baseDir?.trim();
-  const baseDirEnvLine =
+  const stateDirLines =
     baseDir && baseDir.length > 0
-      ? `T3_STATE_DIR="\${T3CODE_HOME:-${shellSingleQuote(baseDir)}}"`
-      : 'T3_STATE_DIR="${T3CODE_HOME:-}"';
+      ? [
+          `DEFAULT_T3_STATE_DIR=${shellSingleQuote(baseDir)}`,
+          'T3_STATE_DIR="${T3CODE_HOME:-$DEFAULT_T3_STATE_DIR}"',
+        ]
+      : ['T3_STATE_DIR="${T3CODE_HOME:-}"'];
   const lines = [
     POST_COMMIT_HOOK_START_MARKER,
-    `T3_BIN="\${T3CODE_CLI_PATH:-${shellSingleQuote(defaultBin)}}"`,
-    baseDirEnvLine,
+    `DEFAULT_T3_BIN=${shellSingleQuote(defaultBin)}`,
+    'T3_BIN="${T3CODE_CLI_PATH:-$DEFAULT_T3_BIN}"',
+    ...stateDirLines,
     'if [ -x "$T3_BIN" ] || command -v "$T3_BIN" >/dev/null 2>&1; then',
     '  T3_TOPLEVEL="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"',
     '  if [ -n "$T3_STATE_DIR" ]; then',
@@ -542,96 +550,292 @@ export const resolveCommitInfo = Effect.fn("Provenance.resolveCommitInfo")(funct
   return { commitSha, subject, fileRanges, patchId };
 });
 
-/**
- * Finds commits made directly on `HEAD` during a turn (between baseline and turn end).
- * Uses ancestry from `baselineRef` (or its first parent) when available, falling back to
- * first-parent commits whose committer timestamp falls inside the turn window.
- */
-export const listMidTurnCommits = Effect.fn("Provenance.listMidTurnCommits")(function* (input: {
+function parseNulPaths(stdout: string): ReadonlySet<string> {
+  const paths = new Set<string>();
+  for (const entry of stdout.split("\0")) {
+    const normalized = normalizeRepoRelativePath(entry);
+    if (normalized.length > 0) paths.add(normalized);
+  }
+  return paths;
+}
+
+export interface TurnGitAuthorship {
+  /** Whether `HEAD` advanced or moved during this turn. */
+  readonly headMoved: boolean;
+  /** Commits authored directly in this checkout's `HEAD` reflog (excludes ff/pull/imported). */
+  readonly authoredCommits: ReadonlyArray<string>;
+  /** Exact authored paths when `headMoved` is true, or `null` when `HEAD` did not move. */
+  readonly authoredPaths: ReadonlySet<string> | null;
+}
+
+const listCommitAuthoredPaths = Effect.fnUntraced(function* (input: {
   readonly cwd: string;
-  readonly baselineRef: string | null;
-  readonly requestedAtMs: number;
-  readonly completedAtMs: number;
-}): Effect.fn.Return<ReadonlyArray<string>, never, VcsProcess.VcsProcess> {
-  const headSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: "HEAD" }).pipe(
-    Effect.orElseSucceed(() => null),
-  );
-  if (headSha === null) return [];
-
-  if (input.baselineRef !== null) {
-    const candidateAncestors = [input.baselineRef, `${input.baselineRef}^1`];
-    for (const candidate of candidateAncestors) {
-      const candidateSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: candidate }).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (candidateSha === null) continue;
-      if (candidateSha === headSha) return [];
-      const isAncestor = yield* runGit({
-        operation: "Provenance.isBaselineAncestor",
-        cwd: input.cwd,
-        args: ["merge-base", "--is-ancestor", candidateSha, headSha],
-      }).pipe(Effect.orElseSucceed(() => null));
-      if (isAncestor && isAncestor.exitCode === 0) {
-        const revList = yield* runGit({
-          operation: "Provenance.listCommitsSinceBaseline",
-          cwd: input.cwd,
-          args: [
-            "rev-list",
-            "--first-parent",
-            "--reverse",
-            "-n",
-            "20",
-            `${candidateSha}..${headSha}`,
-          ],
-        }).pipe(Effect.orElseSucceed(() => null));
-        if (!revList || revList.exitCode !== 0) return [];
-        return revList.stdout
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => /^[0-9a-f]{40}$/i.test(line));
-      }
+  readonly commitSha: string;
+  readonly isMerge: boolean;
+}): Effect.fn.Return<ReadonlySet<string>, never, VcsProcess.VcsProcess> {
+  if (input.isMerge) {
+    // Clean merge commits author zero files; remerge/cc retains only conflict-resolution edits.
+    const remerge = yield* runGit({
+      operation: "Provenance.mergeAuthoredPaths",
+      cwd: input.cwd,
+      args: [
+        "-c",
+        "diff.relative=false",
+        "-c",
+        "log.showSignature=false",
+        "show",
+        "--format=",
+        "--diff-merges=remerge",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        input.commitSha,
+      ],
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (remerge && remerge.exitCode === 0) {
+      return parseNulPaths(remerge.stdout);
     }
+    const combined = yield* runGit({
+      operation: "Provenance.mergeAuthoredPathsCc",
+      cwd: input.cwd,
+      args: [
+        "-c",
+        "diff.relative=false",
+        "-c",
+        "log.showSignature=false",
+        "show",
+        "--format=",
+        "--cc",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        input.commitSha,
+      ],
+    }).pipe(Effect.orElseSucceed(() => null));
+    return combined && combined.exitCode === 0 ? parseNulPaths(combined.stdout) : new Set();
   }
 
-  const startSec = Math.floor(Math.min(input.requestedAtMs, input.completedAtMs) / 1000) - 1;
-  const endSec = Math.ceil(Math.max(input.requestedAtMs, input.completedAtMs) / 1000) + 5;
-  const logResult = yield* runGit({
-    operation: "Provenance.listCommitsInWindow",
+  const single = yield* runGit({
+    operation: "Provenance.commitAuthoredPaths",
     cwd: input.cwd,
-    args: ["log", "--first-parent", "-n", "20", "--format=%H %ct", headSha],
+    args: [
+      "-c",
+      "diff.relative=false",
+      "diff-tree",
+      "--no-commit-id",
+      "-r",
+      "--root",
+      "--name-only",
+      "-z",
+      "--no-renames",
+      "--no-ext-diff",
+      input.commitSha,
+    ],
   }).pipe(Effect.orElseSucceed(() => null));
-  if (!logResult || logResult.exitCode !== 0) return [];
-  const matches: string[] = [];
-  for (const line of logResult.stdout.split(/\r?\n/)) {
-    const [sha, tsRaw] = line.trim().split(/\s+/);
-    if (!sha || !tsRaw || !/^[0-9a-f]{40}$/i.test(sha)) continue;
-    const ts = Number.parseInt(tsRaw, 10);
-    if (!Number.isFinite(ts)) continue;
-    if (ts >= startSec && ts <= endSec) {
-      matches.push(sha);
-    } else if (ts < startSec) {
-      break;
-    }
-  }
-  return matches.toReversed();
+  return single && single.exitCode === 0 ? parseNulPaths(single.stdout) : new Set();
 });
 
-/** Lists paths currently dirty (staged or unstaged) relative to `HEAD`. */
+/**
+ * Classifies `HEAD` movement during a turn so fast-forward merges, `git pull`, and clean merges
+ * never claim teammate/worker commits or leave merged-in files pending for later human commits.
+ */
+export const inspectTurnGitAuthorship = Effect.fn("Provenance.inspectTurnGitAuthorship")(
+  function* (input: {
+    readonly cwd: string;
+    readonly baselineRef: string | null;
+    readonly checkpointRef: string;
+    readonly requestedAtMs: number;
+    readonly completedAtMs: number;
+  }): Effect.fn.Return<TurnGitAuthorship, never, VcsProcess.VcsProcess> {
+    const headSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: "HEAD" }).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (headSha === null) {
+      return { headMoved: false, authoredCommits: [], authoredPaths: null };
+    }
+
+    let baselineHeadSha: string | null = null;
+    if (input.baselineRef !== null) {
+      for (const candidate of [input.baselineRef, `${input.baselineRef}^1`]) {
+        const candidateSha = yield* resolveCommitShaRef({ cwd: input.cwd, ref: candidate }).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (candidateSha === null) continue;
+        if (candidateSha === headSha) {
+          return { headMoved: false, authoredCommits: [], authoredPaths: null };
+        }
+        const isAncestor = yield* runGit({
+          operation: "Provenance.isBaselineAncestor",
+          cwd: input.cwd,
+          args: ["merge-base", "--is-ancestor", candidateSha, headSha],
+        }).pipe(Effect.orElseSucceed(() => null));
+        if (isAncestor && isAncestor.exitCode === 0) {
+          baselineHeadSha = candidateSha;
+          break;
+        }
+      }
+    }
+
+    interface CandidateCommit {
+      readonly sha: string;
+      readonly parentCount: number;
+    }
+
+    const candidates: CandidateCommit[] = [];
+    if (baselineHeadSha !== null) {
+      const revList = yield* runGit({
+        operation: "Provenance.listCommitsSinceBaseline",
+        cwd: input.cwd,
+        args: [
+          "rev-list",
+          "--first-parent",
+          "--reverse",
+          "--parents",
+          "-n",
+          "50",
+          `${baselineHeadSha}..${headSha}`,
+        ],
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (revList && revList.exitCode === 0) {
+        for (const line of revList.stdout.split(/\r?\n/)) {
+          const parts = line.trim().split(/\s+/);
+          const sha = parts[0];
+          if (sha && /^[0-9a-f]{40}$/i.test(sha)) {
+            candidates.push({ sha: sha.toLowerCase(), parentCount: Math.max(0, parts.length - 1) });
+          }
+        }
+      }
+    } else {
+      const startSec = Math.floor(Math.min(input.requestedAtMs, input.completedAtMs) / 1000) - 1;
+      const endSec = Math.ceil(Math.max(input.requestedAtMs, input.completedAtMs) / 1000) + 5;
+      const logResult = yield* runGit({
+        operation: "Provenance.listCommitsInWindow",
+        cwd: input.cwd,
+        args: [
+          "-c",
+          "log.showSignature=false",
+          "log",
+          "--first-parent",
+          "-n",
+          "20",
+          "--format=%H %ct %P",
+          headSha,
+        ],
+      }).pipe(Effect.orElseSucceed(() => null));
+      if (logResult && logResult.exitCode === 0) {
+        const matched: CandidateCommit[] = [];
+        for (const line of logResult.stdout.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (trimmed.length === 0) continue;
+          const parts = trimmed.split(/\s+/);
+          const sha = parts[0];
+          const tsRaw = parts[1];
+          if (!sha || !tsRaw || !/^[0-9a-f]{40}$/i.test(sha)) continue;
+          const ts = Number.parseInt(tsRaw, 10);
+          if (!Number.isFinite(ts)) continue;
+          if (ts >= startSec && ts <= endSec) {
+            matched.push({ sha: sha.toLowerCase(), parentCount: Math.max(0, parts.length - 2) });
+          } else if (ts < startSec) {
+            break;
+          }
+        }
+        candidates.push(...matched.toReversed());
+      }
+    }
+
+    if (candidates.length === 0) {
+      return { headMoved: false, authoredCommits: [], authoredPaths: null };
+    }
+
+    // Only commits explicitly created in THIS checkout's HEAD reflog (excluding ref moves such as
+    // `pull: Fast-forward`, `merge ...: Fast-forward`, `checkout`, `reset`) count as created here.
+    const reflogResult = yield* runGit({
+      operation: "Provenance.readHeadReflog",
+      cwd: input.cwd,
+      args: [
+        "-c",
+        "log.showSignature=false",
+        "log",
+        "--walk-reflogs",
+        "-n",
+        "100",
+        "--format=%H %gs",
+        "HEAD",
+      ],
+    }).pipe(Effect.orElseSucceed(() => null));
+
+    const createdInThisCheckout = new Set<string>();
+    const baselineLower = baselineHeadSha?.toLowerCase() ?? null;
+    if (reflogResult && reflogResult.exitCode === 0) {
+      for (const line of reflogResult.stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) continue;
+        const spaceIdx = trimmed.indexOf(" ");
+        const sha = (spaceIdx === -1 ? trimmed : trimmed.slice(0, spaceIdx)).toLowerCase();
+        const subject = spaceIdx === -1 ? "" : trimmed.slice(spaceIdx + 1).trim();
+        if (!/^[0-9a-f]{40}$/.test(sha)) continue;
+        if (baselineLower !== null && sha === baselineLower) break;
+        if (!REF_MOVE_REFLOG_SUBJECT.test(subject)) {
+          createdInThisCheckout.add(sha);
+        }
+      }
+    }
+
+    const authoredCommits: string[] = [];
+    const authoredPaths = new Set<string>();
+    for (const candidate of candidates) {
+      if (!createdInThisCheckout.has(candidate.sha)) continue;
+      const isMerge = candidate.parentCount >= 2;
+      const paths = yield* listCommitAuthoredPaths({
+        cwd: input.cwd,
+        commitSha: candidate.sha,
+        isMerge,
+      });
+      if (paths.size === 0) continue;
+      authoredCommits.push(candidate.sha);
+      for (const filePath of paths) {
+        authoredPaths.add(filePath);
+      }
+    }
+
+    // Also include any uncommitted working-tree edits captured in the turn checkpoint above HEAD.
+    const aboveHeadDiff = yield* runGit({
+      operation: "Provenance.diffHeadToCheckpoint",
+      cwd: input.cwd,
+      args: [
+        "-c",
+        "diff.relative=false",
+        "diff",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        `${headSha}^{commit}`,
+        `${input.checkpointRef}^{commit}`,
+      ],
+    }).pipe(Effect.orElseSucceed(() => null));
+    if (aboveHeadDiff && aboveHeadDiff.exitCode === 0) {
+      for (const filePath of parseNulPaths(aboveHeadDiff.stdout)) {
+        authoredPaths.add(filePath);
+      }
+    }
+
+    return { headMoved: true, authoredCommits, authoredPaths };
+  },
+);
+
+/** Lists paths currently dirty (staged or unstaged) relative to `HEAD` using NUL-delimited output. */
 export const listDirtyPathsRelativeToHead = Effect.fn("Provenance.listDirtyPathsRelativeToHead")(
   function* (cwd: string): Effect.fn.Return<ReadonlySet<string>, never, VcsProcess.VcsProcess> {
     const result = yield* runGit({
       operation: "Provenance.listDirtyPaths",
       cwd,
-      args: ["-c", "diff.relative=false", "diff", "--name-only", "HEAD"],
+      args: ["-c", "diff.relative=false", "diff", "--name-only", "-z", "HEAD"],
     }).pipe(Effect.orElseSucceed(() => null));
-    const dirty = new Set<string>();
-    if (result && result.exitCode === 0) {
-      for (const line of result.stdout.split(/\r?\n/)) {
-        const normalized = normalizeRepoRelativePath(line);
-        if (normalized.length > 0) dirty.add(normalized);
-      }
-    }
-    return dirty;
+    if (!result || result.exitCode !== 0) return new Set();
+    return parseNulPaths(result.stdout);
   },
 );
 

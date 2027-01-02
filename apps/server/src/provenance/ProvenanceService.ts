@@ -38,9 +38,9 @@ import {
   computeCommitPatchId,
   diffRefsUnifiedZero,
   extractCherryPickSourceShas,
+  inspectTurnGitAuthorship,
   installPostCommitHook,
   listDirtyPathsRelativeToHead,
-  listMidTurnCommits,
   listProvenanceNoteCommitShas,
   postCommitHookStatus,
   readCommitMessage,
@@ -351,6 +351,36 @@ const make = Effect.gen(function* () {
       const environmentId = yield* readEnvironmentId();
       const formatLink = (id: ThreadId) => threadLinkHref({ environmentId, threadId: id });
 
+      // Read the triggering run message up front so reused child threads anchor their parent's
+      // prompt cutoff to this turn's incoming delegation/follow-up message rather than thread birth.
+      let leafAgentTriggerAtIso: string | null = null;
+      let directPromptRow: {
+        readonly message_id: string;
+        readonly thread_id: string;
+        readonly created_at: string;
+        readonly payload_json: string;
+      } | null = null;
+      if (input.userMessageId !== undefined && input.userMessageId !== null) {
+        const directRows = yield* sql<{
+          readonly message_id: string;
+          readonly thread_id: string;
+          readonly created_at: string;
+          readonly payload_json: string;
+        }>`
+          SELECT message_id, thread_id, created_at, payload_json
+          FROM orchestration_v2_projection_messages
+          WHERE message_id = ${input.userMessageId}
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => []));
+        directPromptRow = directRows[0] ?? null;
+        if (directPromptRow !== null && directPromptRow.thread_id === input.threadId) {
+          const decodedDirect = decodeMessagePayload(directPromptRow.payload_json);
+          if (decodedDirect._tag === "Some" && decodedDirect.value.createdBy !== "user") {
+            leafAgentTriggerAtIso = decodedDirect.value.createdAt ?? directPromptRow.created_at;
+          }
+        }
+      }
+
       const chainLeafToRoot: Array<{
         readonly threadId: ThreadId;
         readonly title: string;
@@ -424,13 +454,42 @@ const make = Effect.gen(function* () {
         const parentId =
           payload?.lineage?.parentThreadId?.trim() || subagentRow?.thread_id?.trim() || null;
 
-        // Anchor the parent's prompt cutoff to when THIS child was delegated/created so later
-        // messages on the parent captain/chief cannot contaminate this child's provenance.
-        const nextCutoff = minIsoTimestamp([
-          cursorCutoffIso,
-          row.created_at,
-          subagentRow?.started_at,
-        ]);
+        // Anchor the parent's prompt cutoff to the incoming agent/delegation trigger message for
+        // THIS turn so follow-up work on a reused child thread credits the new ask, falling back
+        // to thread/subagent creation time only when no incoming trigger message exists.
+        let triggerAtIso: string | null = depth === 0 ? leafAgentTriggerAtIso : null;
+        if (triggerAtIso === null && parentId !== null) {
+          const triggerRows: ReadonlyArray<{
+            readonly created_at: string;
+            readonly payload_json: string;
+          }> = yield* sql<{
+            readonly created_at: string;
+            readonly payload_json: string;
+          }>`
+            SELECT created_at, payload_json
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${currentThreadId}
+              AND role = 'user'
+              AND json_valid(payload_json)
+              AND json_extract(payload_json, '$.createdBy') != 'user'
+              AND created_at <= ${cursorCutoffIso}
+            ORDER BY created_at DESC, message_id DESC
+            LIMIT 1
+          `.pipe(Effect.orElseSucceed(() => []));
+          const latestTrigger = triggerRows[0];
+          if (latestTrigger !== undefined) {
+            const decodedTrigger = decodeMessagePayload(latestTrigger.payload_json);
+            triggerAtIso =
+              decodedTrigger._tag === "Some"
+                ? (decodedTrigger.value.createdAt ?? latestTrigger.created_at)
+                : latestTrigger.created_at;
+          }
+        }
+
+        const nextCutoff =
+          triggerAtIso !== null
+            ? minIsoTimestamp([cursorCutoffIso, triggerAtIso])
+            : minIsoTimestamp([cursorCutoffIso, row.created_at, subagentRow?.started_at]);
         if (nextCutoff !== null) {
           cursorCutoffIso = nextCutoff;
         }
@@ -465,36 +524,23 @@ const make = Effect.gen(function* () {
 
       // Check the direct run userMessageId first so direct human requests into the thread
       // always rank ahead of unrelated earlier captain chatter.
-      if (input.userMessageId !== undefined && input.userMessageId !== null) {
-        const directRows = yield* sql<{
-          readonly message_id: string;
-          readonly thread_id: string;
-          readonly created_at: string;
-          readonly payload_json: string;
-        }>`
-          SELECT message_id, thread_id, created_at, payload_json
-          FROM orchestration_v2_projection_messages
-          WHERE message_id = ${input.userMessageId}
-          LIMIT 1
-        `.pipe(Effect.orElseSucceed(() => []));
-        const direct = directRows[0];
-        if (direct) {
-          const decoded = decodeMessagePayload(direct.payload_json);
-          const text = decoded._tag === "Some" ? (decoded.value.text?.trim() ?? "") : "";
-          if (decoded._tag === "Some" && text.length > 0) {
-            const directThreadId = ThreadId.make(direct.thread_id);
-            const promptEntry: Prompt = {
-              messageId: MessageId.make(direct.message_id),
-              threadId: directThreadId,
-              threadLink: formatLink(directThreadId),
-              text: truncatePrompt(text),
-              createdAt: decoded.value.createdAt ?? direct.created_at,
-            };
-            if (decoded.value.createdBy === "user") {
-              humanPrompts.push(promptEntry);
-            } else {
-              fallbackAgentPrompt = promptEntry;
-            }
+      if (directPromptRow !== null) {
+        const direct = directPromptRow;
+        const decoded = decodeMessagePayload(direct.payload_json);
+        const text = decoded._tag === "Some" ? (decoded.value.text?.trim() ?? "") : "";
+        if (decoded._tag === "Some" && text.length > 0) {
+          const directThreadId = ThreadId.make(direct.thread_id);
+          const promptEntry: Prompt = {
+            messageId: MessageId.make(direct.message_id),
+            threadId: directThreadId,
+            threadLink: formatLink(directThreadId),
+            text: truncatePrompt(text),
+            createdAt: decoded.value.createdAt ?? direct.created_at,
+          };
+          if (decoded.value.createdBy === "user") {
+            humanPrompts.push(promptEntry);
+          } else {
+            fallbackAgentPrompt = promptEntry;
           }
         }
       }
@@ -669,6 +715,16 @@ const make = Effect.gen(function* () {
       limit: 50,
     });
 
+    const existingEntries = yield* store
+      .findByCommit({ repoDir: repo.repoDir, commitSha: commitInfo.commitSha })
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
+    const existingCommit =
+      existingEntries.find(
+        (item): item is CommitProvenance =>
+          item.kind === "commit" &&
+          item.commitSha.toLowerCase() === commitInfo.commitSha.toLowerCase(),
+      ) ?? null;
+
     const now = yield* DateTime.now;
     const recordedAt = DateTime.formatIso(now);
 
@@ -679,14 +735,32 @@ const make = Effect.gen(function* () {
       const turnSpansForCommit = uncommittedTurns.flatMap((turn) =>
         turn.fileRanges.filter((span) => commitPathSet.has(normalizeRepoRelativePath(span.path))),
       );
+      const candidateRanges =
+        commitInfo.fileRanges.length > 0 ? commitInfo.fileRanges : turnSpansForCommit;
       const fileRanges = ProvenanceStore.capSpansForPersistence(
         mergeAndSortSpans(
-          commitInfo.fileRanges.length > 0 ? commitInfo.fileRanges : turnSpansForCommit,
+          existingCommit ? [...existingCommit.fileRanges, ...candidateRanges] : candidateRanges,
         ),
       );
-      const prompts = deduplicatePrompts(uncommittedTurns.flatMap((turn) => turn.prompts));
+      const newPrompts = uncommittedTurns.flatMap((turn) => turn.prompts);
+      const newMoments = uncommittedTurns.flatMap((turn) => turn.tandemMoments);
+      const keepExistingPrimary =
+        existingCommit !== null && existingCommit.sourceTurnIds.length > 0;
+      const prompts = deduplicatePrompts(
+        keepExistingPrimary
+          ? [...existingCommit.prompts, ...newPrompts]
+          : [...newPrompts, ...(existingCommit?.prompts ?? [])],
+      );
       const tandemMoments = deduplicateMoments(
-        uncommittedTurns.flatMap((turn) => turn.tandemMoments),
+        keepExistingPrimary
+          ? [...existingCommit.tandemMoments, ...newMoments]
+          : [...newMoments, ...(existingCommit?.tandemMoments ?? [])],
+      );
+      const sourceTurnIds = Array.from(
+        new Set([
+          ...(existingCommit?.sourceTurnIds ?? []),
+          ...uncommittedTurns.map((turn) => turn.id),
+        ]),
       );
 
       entry = {
@@ -694,27 +768,40 @@ const make = Effect.gen(function* () {
         schemaVersion: PROVENANCE_SCHEMA_VERSION,
         kind: "commit",
         repoDir: repo.repoDir,
-        cwd: repo.topLevel,
-        branch: input.branch ?? repo.branch,
+        cwd: keepExistingPrimary ? existingCommit.cwd : repo.topLevel,
+        branch: (keepExistingPrimary ? existingCommit.branch : null) ?? input.branch ?? repo.branch,
         commitSha: commitInfo.commitSha,
-        commitSubject: input.subject ?? commitInfo.subject,
-        patchId: commitInfo.patchId,
-        sourceTurnIds: uncommittedTurns.map((turn) => turn.id),
-        threadId: latestTurn.threadId,
-        threadLink: latestTurn.threadLink,
-        rootThreadId: latestTurn.rootThreadId,
-        rootThreadLink: latestTurn.rootThreadLink,
-        ancestorChain: latestTurn.ancestorChain,
-        runId: latestTurn.runId,
-        checkpointRef: latestTurn.checkpointRef,
-        providerInstanceId: latestTurn.providerInstanceId,
-        model: latestTurn.model,
-        promptText: prompts[0]?.text ?? latestTurn.promptText,
+        commitSubject: existingCommit?.commitSubject ?? input.subject ?? commitInfo.subject,
+        patchId: existingCommit?.patchId ?? commitInfo.patchId,
+        sourceTurnIds,
+        threadId: keepExistingPrimary ? existingCommit.threadId : latestTurn.threadId,
+        threadLink: keepExistingPrimary ? existingCommit.threadLink : latestTurn.threadLink,
+        rootThreadId: keepExistingPrimary ? existingCommit.rootThreadId : latestTurn.rootThreadId,
+        rootThreadLink: keepExistingPrimary
+          ? existingCommit.rootThreadLink
+          : latestTurn.rootThreadLink,
+        ancestorChain: keepExistingPrimary
+          ? existingCommit.ancestorChain
+          : latestTurn.ancestorChain,
+        runId: keepExistingPrimary ? (existingCommit.runId ?? latestTurn.runId) : latestTurn.runId,
+        checkpointRef: keepExistingPrimary
+          ? (existingCommit.checkpointRef ?? latestTurn.checkpointRef)
+          : latestTurn.checkpointRef,
+        providerInstanceId: keepExistingPrimary
+          ? (existingCommit.providerInstanceId ?? latestTurn.providerInstanceId)
+          : latestTurn.providerInstanceId,
+        model: keepExistingPrimary ? (existingCommit.model ?? latestTurn.model) : latestTurn.model,
+        promptText:
+          prompts[0]?.text ??
+          (keepExistingPrimary ? existingCommit.promptText : latestTurn.promptText),
         prompts,
         fileRanges,
         tandemMoments,
-        recordedAt,
+        recordedAt: keepExistingPrimary ? existingCommit.recordedAt : recordedAt,
       };
+    } else if (existingCommit !== null) {
+      // Never downgrade or overwrite an existing commit record when re-bound with zero new turns.
+      entry = existingCommit;
     } else if (input.threadId !== undefined) {
       const lineage = yield* resolveLineageAndPrompts({
         threadId: input.threadId,
@@ -764,7 +851,9 @@ const make = Effect.gen(function* () {
       };
     }
 
-    yield* store.upsert(entry);
+    if (entry !== existingCommit) {
+      yield* store.upsert(entry);
+    }
     if (uncommittedTurns.length > 0) {
       const pathsToMarkBound =
         input.dirtyPathsToKeepPending === undefined || input.dirtyPathsToKeepPending.size === 0
@@ -830,12 +919,26 @@ const make = Effect.gen(function* () {
     }
 
     const fromRef = resolvedBaselineRef ?? "HEAD";
-    const diffSpans = yield* provideEnv(
-      diffRefsUnifiedZero({
-        cwd: repo.topLevel,
-        fromRef,
-        toRef: input.checkpointRef,
-      }),
+    const [diffSpans, authorship] = yield* Effect.all(
+      [
+        provideEnv(
+          diffRefsUnifiedZero({
+            cwd: repo.topLevel,
+            fromRef,
+            toRef: input.checkpointRef,
+          }),
+        ),
+        provideEnv(
+          inspectTurnGitAuthorship({
+            cwd: repo.topLevel,
+            baselineRef: resolvedBaselineRef,
+            checkpointRef: input.checkpointRef,
+            requestedAtMs: DateTime.toEpochMillis(input.requestedAt),
+            completedAtMs: DateTime.toEpochMillis(input.completedAt),
+          }),
+        ),
+      ],
+      { concurrency: 2 },
     );
 
     const fallbackSpans: ReadonlyArray<Span> = (input.fallbackPaths ?? [])
@@ -843,9 +946,17 @@ const make = Effect.gen(function* () {
       .filter((value) => value.length > 0)
       .map((filePath) => ({ path: filePath, startLine: 0, endLine: 0 }));
 
-    const fileRanges = ProvenanceStore.capSpansForPersistence(
-      diffSpans.length > 0 ? diffSpans : mergeAndSortSpans(fallbackSpans),
-    );
+    const rawRanges = diffSpans.length > 0 ? diffSpans : mergeAndSortSpans(fallbackSpans);
+    // When HEAD moved during the turn (e.g., fast-forward merge, `git pull`, or clean merge),
+    // restrict turn spans strictly to paths authored by THIS turn so merged/pulled files never
+    // get attributed to this turn or left pending for later human commits.
+    const authoredRanges =
+      authorship.authoredPaths === null
+        ? rawRanges
+        : rawRanges.filter((span) =>
+            authorship.authoredPaths!.has(normalizeRepoRelativePath(span.path)),
+          );
+    const fileRanges = ProvenanceStore.capSpansForPersistence(authoredRanges);
     if (fileRanges.length === 0) return null;
 
     const requestedIso = DateTime.formatIso(input.requestedAt);
@@ -888,21 +999,24 @@ const make = Effect.gen(function* () {
 
     yield* store.upsert(entry);
 
-    // If the agent committed files directly to HEAD during the turn, bind those commits right now
-    // so committed edits do not stay pending for a later unrelated commit to steal.
-    const midTurnCommits = yield* provideEnv(
-      listMidTurnCommits({
-        cwd: repo.topLevel,
-        baselineRef: resolvedBaselineRef,
-        requestedAtMs: DateTime.toEpochMillis(input.requestedAt),
-        completedAtMs: DateTime.toEpochMillis(input.completedAt),
-      }),
-    );
-    if (midTurnCommits.length > 0) {
+    // Bind only commits directly authored in this checkout's HEAD reflog during the turn, and
+    // never overwrite a commit already attributed to another thread.
+    if (authorship.authoredCommits.length > 0) {
       const dirtyPaths = yield* provideEnv(listDirtyPathsRelativeToHead(repo.topLevel));
       let lastBoundCommitSha: string | null = null;
       const boundCleanPaths = new Set<string>();
-      for (const midSha of midTurnCommits) {
+      for (const midSha of authorship.authoredCommits) {
+        const existingForCommit = yield* store
+          .findByCommit({ repoDir: repo.repoDir, commitSha: midSha })
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
+        const alreadyAttributed = existingForCommit.some(
+          (existing) =>
+            existing.kind === "commit" &&
+            existing.commitSha.toLowerCase() === midSha.toLowerCase() &&
+            existing.threadId !== input.threadId,
+        );
+        if (alreadyAttributed) continue;
+
         const bound = yield* bindCommitInternal({
           cwd: repo.topLevel,
           commitSha: midSha,
@@ -1063,38 +1177,63 @@ const make = Effect.gen(function* () {
           Effect.provideService(Path.Path, path),
         );
 
-        const sqliteMatches = yield* store
-          .findByFile({
-            repoDir: repo.repoDir,
-            path: repoRelPath,
-            line: input.line,
-            limit,
-          })
-          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
-
         const annotatedShas = yield* provideEnv(listProvenanceNoteCommitShas(repo.topLevel));
-        const noteMatches: Provenance[] = [];
-        const extraSqliteMatches: Provenance[] = [];
-        let authoritativeCommitShas: ReadonlySet<string> | undefined;
-        let preferUncommitted = true;
 
         if (input.line !== undefined) {
           const blame = yield* provideEnv(
             blameFileLine({ cwd: repo.topLevel, relativePath: repoRelPath, line: input.line }),
           );
           if (blame !== null) {
-            preferUncommitted = false;
+            // Committed line: `git blame` is authoritative. Never fall back to stale line-range
+            // matches when the blamed commit has no provenance (for example, a human-authored line).
             const blamed = yield* lookupCommitWithFallbacks({
               repoDir: repo.repoDir,
               topLevel: repo.topLevel,
               commitSha: blame.commitSha,
               annotatedShas,
             });
-            authoritativeCommitShas = blamed.authoritativeShas;
-            extraSqliteMatches.push(...blamed.sqliteEntries);
-            noteMatches.push(...blamed.noteEntries);
+            const merged = mergeLookupEntries(blamed.sqliteEntries, blamed.noteEntries, limit, {
+              authoritativeCommitShas: blamed.authoritativeShas,
+              preferUncommitted: false,
+              filterRelativePath: repoRelPath,
+            });
+            return {
+              schemaVersion: PROVENANCE_SCHEMA_VERSION,
+              entries: merged.entries,
+              source: merged.source,
+            };
           }
-        } else if (annotatedShas.size > 0) {
+
+          // Uncommitted line (`git blame` returned all-zero SHA or file is untracked): match local turns.
+          const uncommittedMatches = yield* store
+            .findByFile({
+              repoDir: repo.repoDir,
+              path: repoRelPath,
+              line: input.line,
+              limit,
+            })
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
+          const merged = mergeLookupEntries(uncommittedMatches, [], limit, {
+            preferUncommitted: true,
+            filterRelativePath: repoRelPath,
+          });
+          return {
+            schemaVersion: PROVENANCE_SCHEMA_VERSION,
+            entries: merged.entries,
+            source: merged.source,
+          };
+        }
+
+        const sqliteMatches = yield* store
+          .findByFile({
+            repoDir: repo.repoDir,
+            path: repoRelPath,
+            limit,
+          })
+          .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<Provenance>));
+
+        const noteMatches: Provenance[] = [];
+        if (annotatedShas.size > 0) {
           // Only query `git log` + `git notes show` when `refs/notes/t3-provenance` actually has notes.
           const commits = yield* provideEnv(
             recentCommitsForFile({
@@ -1123,16 +1262,10 @@ const make = Effect.gen(function* () {
           }
         }
 
-        const merged = mergeLookupEntries(
-          [...sqliteMatches, ...extraSqliteMatches],
-          noteMatches,
-          limit,
-          {
-            authoritativeCommitShas,
-            preferUncommitted,
-            filterRelativePath: repoRelPath,
-          },
-        );
+        const merged = mergeLookupEntries(sqliteMatches, noteMatches, limit, {
+          preferUncommitted: true,
+          filterRelativePath: repoRelPath,
+        });
         return {
           schemaVersion: PROVENANCE_SCHEMA_VERSION,
           entries: merged.entries,
