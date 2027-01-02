@@ -686,78 +686,72 @@ describe("macOS launch marker", () => {
     expect(isMacApp(executable)).toBe(app);
   });
 
-  it(
-    "stops a job and its children, but not an app a job launched, its helpers, or opted-out detached job subtrees",
-    () => {
-      const node = "/opt/homebrew/bin/node";
-      const editor = "/Applications/Visual Studio Code.app/Contents/MacOS/Electron";
-      const helper =
-        "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper";
-      const row = (ppid: number, startedAt = 100) => ({ ppid, startedAt });
-      const table = new Map([
-        [10, row(1)], // launcher the agent detached, waiting for the editor
-        [11, row(10)], // editor
-        [12, row(11)], // editor helper, launched without the marker
-        [20, row(1)], // detached job
-        [21, row(20)], // its `/bin/sleep`, whose environment SIP hides
-        [22, row(20)], // opted-out child spawned by an unmarked job
-        [23, row(22)], // SIP child of the opted-out child
-        [30, row(1, 50)], // the user's shell, older than the agent
-        [31, row(30)],
-        [40, row(1)], // top-level opted-out detached job (T3CODE_DETACHED_JOB=1)
-        [41, row(40)], // child of opted-out job that cleared T3CODE_DETACHED_JOB
-        [42, row(40)], // SIP child of opted-out job
-      ]);
-      const executables = new Map([
-        [10, node],
-        [11, editor],
-        [12, helper],
-        [20, node],
-        [21, "/bin/sleep"],
-        [22, node],
-        [23, "/bin/sleep"],
-        [40, node],
-        [41, node],
-        [42, "/bin/sleep"],
-      ]);
-      expect(macTreesStartedSince(table, 100)).toEqual([10, 11, 12, 20, 21, 22, 23, 40, 41, 42]);
-      expect(
-        selectMacJobs(table, [10, 11, 20, 22, 40, 41], executables, new Set([22, 40])),
-      ).toEqual([10, 20, 21]);
-    },
-  );
+  it("stops a job and its children, but not an app a job launched, its helpers, or opted-out detached job subtrees", () => {
+    const node = "/opt/homebrew/bin/node";
+    const editor = "/Applications/Visual Studio Code.app/Contents/MacOS/Electron";
+    const helper =
+      "/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper";
+    const row = (ppid: number, startedAt = 100) => ({ ppid, startedAt });
+    const table = new Map([
+      [10, row(1)], // launcher the agent detached, waiting for the editor
+      [11, row(10)], // editor
+      [12, row(11)], // editor helper, launched without the marker
+      [20, row(1)], // detached job
+      [21, row(20)], // its `/bin/sleep`, whose environment SIP hides
+      [22, row(20)], // opted-out child spawned by an unmarked job
+      [23, row(22)], // SIP child of the opted-out child
+      [30, row(1, 50)], // the user's shell, older than the agent
+      [31, row(30)],
+      [40, row(1)], // top-level opted-out detached job (T3CODE_DETACHED_JOB=1)
+      [41, row(40)], // child of opted-out job that cleared T3CODE_DETACHED_JOB
+      [42, row(40)], // SIP child of opted-out job
+    ]);
+    const executables = new Map([
+      [10, node],
+      [11, editor],
+      [12, helper],
+      [20, node],
+      [21, "/bin/sleep"],
+      [22, node],
+      [23, "/bin/sleep"],
+      [40, node],
+      [41, node],
+      [42, "/bin/sleep"],
+    ]);
+    expect(macTreesStartedSince(table, 100)).toEqual([10, 11, 12, 20, 21, 22, 23, 40, 41, 42]);
+    expect(selectMacJobs(table, [10, 11, 20, 22, 40, 41], executables, new Set([22, 40]))).toEqual([
+      10, 20, 21,
+    ]);
+  });
 
-  it(
-    "reads both the scope unit and T3CODE_DETACHED_JOB=1 from the environment, never from arguments",
-    () => {
-      const launch = (args: ReadonlyArray<string>, env: ReadonlyArray<string>) => {
-        const body = Buffer.from(["/usr/bin/job", "", "", ...args, ...env, ""].join("\0"));
-        const output = Buffer.concat([Buffer.alloc(4), body]);
-        output.writeInt32LE(args.length, 0);
-        return MacProcessEnvironment.parseMacProcessLaunch(output, output.byteLength, "UNIT");
-      };
-      expect(
-        launch(["job", "UNIT=argument", AGENT_DETACHED_JOB_OPT_OUT], ["HOME=/", "UNIT=marked"]),
-      ).toEqual({
-        executable: "/usr/bin/job",
-        value: "marked",
-        detachedJob: false,
-      });
-      expect(
-        launch(["job", "UNIT=argument"], ["HOME=/", "UNIT=marked", AGENT_DETACHED_JOB_OPT_OUT]),
-      ).toEqual({
-        executable: "/usr/bin/job",
-        value: "marked",
-        detachedJob: true,
-      });
-      expect(launch(["job"], ["HOME=/", "UNIT=marked", `${AGENT_DETACHED_JOB_ENV}=0`])).toEqual({
-        executable: "/usr/bin/job",
-        value: "marked",
-        detachedJob: false,
-      });
-      expect(launch(["job", "UNIT=argument"], ["HOME=/"]).value).toBeUndefined();
-    },
-  );
+  it("reads both the scope unit and T3CODE_DETACHED_JOB=1 from the environment, never from arguments", () => {
+    const launch = (args: ReadonlyArray<string>, env: ReadonlyArray<string>) => {
+      const body = Buffer.from(["/usr/bin/job", "", "", ...args, ...env, ""].join("\0"));
+      const output = Buffer.concat([Buffer.alloc(4), body]);
+      output.writeInt32LE(args.length, 0);
+      return MacProcessEnvironment.parseMacProcessLaunch(output, output.byteLength, "UNIT");
+    };
+    expect(
+      launch(["job", "UNIT=argument", AGENT_DETACHED_JOB_OPT_OUT], ["HOME=/", "UNIT=marked"]),
+    ).toEqual({
+      executable: "/usr/bin/job",
+      value: "marked",
+      detachedJob: false,
+    });
+    expect(
+      launch(["job", "UNIT=argument"], ["HOME=/", "UNIT=marked", AGENT_DETACHED_JOB_OPT_OUT]),
+    ).toEqual({
+      executable: "/usr/bin/job",
+      value: "marked",
+      detachedJob: true,
+    });
+    expect(launch(["job"], ["HOME=/", "UNIT=marked", `${AGENT_DETACHED_JOB_ENV}=0`])).toEqual({
+      executable: "/usr/bin/job",
+      value: "marked",
+      detachedJob: false,
+    });
+    expect(launch(["job", "UNIT=argument"], ["HOME=/"]).value).toBeUndefined();
+  });
 
   const formatMacLstart = (ms: number) => {
     const [dow, day, mon, year, time] = new Date(ms).toUTCString().replace(",", "").split(/\s+/);
