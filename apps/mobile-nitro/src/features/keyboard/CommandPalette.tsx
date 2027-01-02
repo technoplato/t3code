@@ -1,3 +1,7 @@
+import {
+  findLatestReadableAssistantMessage,
+  isReadAloudActive,
+} from "@t3tools/client-runtime/read-aloud";
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import { threadCanChangeProject } from "@t3tools/client-runtime/state/peerLinks";
@@ -24,6 +28,7 @@ import {
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
 import {
   buildOpenOnDeviceSubmenu,
+  buildReadAloudPaletteActions,
   type CurrentThreadPaletteIcon,
 } from "@t3tools/client-runtime/state/thread-command-palette-actions";
 import { unreadNotificationCountSubtitle } from "@t3tools/client-runtime/state/unread-notifications";
@@ -117,6 +122,7 @@ import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { useThreadSearch } from "../../state/threadList.ts";
 import {
   environmentProjects,
+  environmentThreadDetails,
   environmentThreadShells,
   steadyNavigationThreadShellsAtom,
   threadEnvironment,
@@ -132,6 +138,13 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { setHardwareKeyboardCapture } from "../../ui/uikit.ts";
 import { nitroThemeDisplayName } from "../settings/AppearanceScreen.tsx";
+import { readAloudController } from "../readAloud/playback.ts";
+import { alertReadAloudError } from "../readAloud/ReadAloudButton.tsx";
+import {
+  enableNitroReadAloud,
+  toggleNitroReadAloud,
+  useNitroReadAloudSettings,
+} from "../readAloud/readAloudSync.ts";
 import { useCanMoveThreadWorkspace } from "../thread/useThreadWorkspace.ts";
 import { startTriage } from "../triage/useStartTriage.ts";
 import {
@@ -218,6 +231,12 @@ function nitroDeviceIcon(icon: CurrentThreadPaletteIcon): string {
       return "eye";
     case "device-web":
       return "globe";
+    case "read-aloud":
+      return Platform.OS === "ios" ? "speaker.wave.2" : "waveform";
+    case "read-aloud-off":
+      return "slash.circle";
+    case "read-aloud-stop":
+      return "stop.fill";
     default:
       return "square.and.arrow.up";
   }
@@ -473,6 +492,17 @@ function OpenCommandPaletteContent() {
     activeThreadRef
       ? environmentThreadShells.quietThreadShellAtom(activeThreadRef)
       : NO_THREAD_SHELL,
+  );
+  const activeThreadProjection = useAtomValue(
+    activeThreadRef
+      ? environmentThreadDetails.quietThreadAtom(activeThreadRef)
+      : NO_THREAD_PROJECTION,
+  );
+  const readAloudSettings = useNitroReadAloudSettings();
+  const readAloudState = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
+    readAloudController.getSnapshot,
   );
   const connectedEnvironments = useMemo(
     () => presentations.filter((entry) => entry.connection.phase === "connected"),
@@ -924,6 +954,51 @@ function OpenCommandPaletteContent() {
       });
     }
 
+    const latestAssistantReply =
+      activeThreadRef !== null && activeThreadProjection !== null
+        ? findLatestReadableAssistantMessage(activeThreadProjection.projection.messages)
+        : null;
+    const readAloudDescriptors = buildReadAloudPaletteActions(
+      {
+        enabled: readAloudSettings.provider !== "off",
+        isReading: isReadAloudActive(readAloudState),
+        hasAssistantReply: latestAssistantReply !== null,
+      },
+      m,
+    );
+    for (const descriptor of readAloudDescriptors) {
+      actions.push({
+        key: `current-thread:${descriptor.id}`,
+        kind: "action",
+        icon: nitroDeviceIcon(descriptor.icon),
+        title: descriptor.title,
+        ...(descriptor.detail ? { detail: descriptor.detail } : {}),
+        searchTerms: descriptor.searchTerms,
+        run: () => {
+          if (descriptor.id === "read-aloud:toggle") {
+            toggleNitroReadAloud();
+          } else if (descriptor.id === "read-aloud:stop") {
+            readAloudController.stop();
+          } else if (
+            descriptor.id === "read-aloud:read-last" &&
+            activeThreadRef !== null &&
+            latestAssistantReply !== null
+          ) {
+            const activeSettings = enableNitroReadAloud();
+            const id = `${activeThreadRef.environmentId}:${activeThreadRef.threadId}:${latestAssistantReply.id}`;
+            const windowsDrivePaths = appAtomRegistry.get(
+              serverEnvironment.configValueAtom(activeThreadRef.environmentId),
+            )?.environment.capabilities.windowsDrivePaths;
+            void readAloudController
+              .start(id, latestAssistantReply.text, activeSettings, undefined, false, undefined, {
+                windowsDrivePaths,
+              })
+              .then(() => alertReadAloudError(id, m(msg("Could not read aloud"))));
+          }
+        },
+      });
+    }
+
     if (activeThreadRef) {
       const messageTraversalActions = [
         [
@@ -1120,11 +1195,14 @@ function OpenCommandPaletteContent() {
   }, [
     activeRoute.name,
     activeThread,
+    activeThreadProjection,
     activeThreadRef,
     boringSidebarEnabled,
     canMoveWorkspace,
     draft?.environmentId,
     draft?.projectId,
+    readAloudSettings.provider,
+    readAloudState,
     remoteOpenDevices,
     remoteOpenPermitted,
     shareWithGuestAllowed,
@@ -1916,6 +1994,7 @@ function OpenCommandPaletteContent() {
 }
 
 const NO_THREAD_SHELL = Atom.make(null);
+const NO_THREAD_PROJECTION = Atom.make(null);
 // Read only while the palette is open, so it reseeds from live rows on each open. The palette
 // ranks Recent Threads by recorded opens, so it follows them.
 // Home's project order, from the rows Home lists. Shells change on every agent tick but the order

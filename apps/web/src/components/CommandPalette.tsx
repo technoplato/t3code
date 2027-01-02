@@ -325,7 +325,10 @@ import {
   CommandPaletteThreadQueryContext,
   useCommandPaletteThreadItems,
 } from "./CommandPaletteThreadItems";
-import { useCommandPaletteCurrentThreadItems } from "./CommandPaletteThreadActions";
+import {
+  useCommandPaletteCurrentThreadItems,
+  useCommandPaletteGlobalReadAloudItems,
+} from "./CommandPaletteThreadActions";
 import {
   parseProjectThemePreviewItemValue,
   PROJECT_THEME_APP_OPTION_TOKEN,
@@ -770,6 +773,7 @@ function OpenCommandPaletteDialog(props: {
     onStartRenameThread: startRenameThreadFlow,
     onClosePalette: () => setOpen(false),
   });
+  const globalReadAloudItems = useCommandPaletteGlobalReadAloudItems(activeThread === null);
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
     query: deferredQuery,
@@ -2115,6 +2119,10 @@ function OpenCommandPaletteDialog(props: {
         useRightPanelStore.getState().open(threadRef, "pull-requests");
       },
     });
+  }
+
+  if (activeThread === null) {
+    actionItems.push(...globalReadAloudItems);
   }
 
   if (activeThread !== null) {

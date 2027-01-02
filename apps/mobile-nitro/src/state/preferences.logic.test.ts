@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 
 import {
   decodePreferences,
@@ -169,8 +170,43 @@ describe("decodePreferences", () => {
         windowOrder: { antigravity: ["session:gemini-5h", "weekly:gemini-weekly"] },
       },
       usageLimitAccountsUpdatedAt: 1_750_000_000_500,
+      readAloud: {
+        ...DEFAULT_READ_ALOUD_SETTINGS,
+        provider: "system",
+        speed: 1.25,
+        autoReadReplies: true,
+      },
+      readAloudUpdatedAt: 1_750_000_000_900,
+      threadScrollPositions: [],
     } as const;
     expect(decodePreferences(encodePreferences(preferences))).toEqual(preferences);
+  });
+
+  it("migrates legacy openai readAloud preferences and defaults missing autoReadReplies", () => {
+    const decoded = decodePreferences(
+      JSON.stringify({
+        readAloud: {
+          provider: "openai",
+          environmentId: null,
+          model: "",
+          voice: "",
+          speed: 1.5,
+          language: "auto",
+          skipCodeBlocks: false,
+          backgroundPlayback: true,
+        },
+        readAloudUpdatedAt: 42,
+      }),
+    );
+    expect(decoded.readAloud).toEqual({
+      ...DEFAULT_READ_ALOUD_SETTINGS,
+      provider: "system",
+      speed: 1.5,
+      skipCodeBlocks: false,
+      backgroundPlayback: true,
+      autoReadReplies: false,
+    });
+    expect(decoded.readAloudUpdatedAt).toBe(42);
   });
 });
 

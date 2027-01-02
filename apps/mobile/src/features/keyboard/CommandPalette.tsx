@@ -131,7 +131,10 @@ import {
   type CommandPaletteItem,
   type CommandPaletteResult,
 } from "./commandPaletteItems";
-import { useMobileCommandPaletteThreadActions } from "./useMobileCommandPaletteThreadActions";
+import {
+  useMobileCommandPaletteGlobalReadAloudActions,
+  useMobileCommandPaletteThreadActions,
+} from "./useMobileCommandPaletteThreadActions";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   getRegisteredHardwareKeyboardCommands,
@@ -495,6 +498,9 @@ export function CommandPalette(props: {
     nowMs: now,
     ...(props.onRequestCustomSnooze ? { onRequestCustomSnooze: props.onRequestCustomSnooze } : {}),
   });
+  const globalReadAloudActionItems = useMobileCommandPaletteGlobalReadAloudActions(
+    activeThread === null,
+  );
   const startTriage = useStartTriage();
   const draftEnvironmentId = useActiveNewTaskEnvironmentId();
   const triageEnvironmentId = pickTriageEnvironment({
@@ -880,6 +886,9 @@ export function CommandPalette(props: {
         run: () => runCommand("toggleFullscreenComposer"),
       });
     }
+    if (activeThread === null) {
+      actions.push(...globalReadAloudActionItems);
+    }
     if (activeThreadRef) {
       actions.push(...currentThreadActionItems);
       const messageTraversalActions = [
@@ -1092,6 +1101,7 @@ export function CommandPalette(props: {
     activeThreadRef,
     boringSidebarEnabled,
     currentThreadActionItems,
+    globalReadAloudActionItems,
     environments.length,
     canTriage,
     canShareWithGuest,

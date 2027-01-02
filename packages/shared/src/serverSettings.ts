@@ -1,5 +1,6 @@
 import type { McpServerName, McpServerProjectOverride } from "@t3tools/contracts/agentTools";
 import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { DEFAULT_READ_ALOUD_SETTINGS, type ReadAloudSettings } from "@t3tools/contracts/readAloud";
 import {
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
@@ -534,6 +535,8 @@ export function applyServerSettingsPatch(
     recordThreadScrollPositions,
     removeThreadScrollPosition,
     usageLimitAccounts: usageLimitAccountsPatch,
+    readAloud: readAloudPatch,
+    readAloudUpdatedAt: readAloudUpdatedAtPatch,
     providerModelPreferences,
     automaticGitFetchInterval,
     providerHealthRefreshInterval,
@@ -719,6 +722,16 @@ export function applyServerSettingsPatch(
       usageLimitAccountsPatch.updatedAt >= (current.usageLimitAccounts?.updatedAt ?? -Infinity)
         ? usageLimitAccountsPatch
         : current.usageLimitAccounts,
+    ...(readAloudPatch !== undefined &&
+    (readAloudUpdatedAtPatch === undefined || readAloudUpdatedAtPatch >= current.readAloudUpdatedAt)
+      ? {
+          readAloud: readAloudPatch,
+          readAloudUpdatedAt: readAloudUpdatedAtPatch ?? current.readAloudUpdatedAt,
+        }
+      : {
+          readAloud: current.readAloud,
+          readAloudUpdatedAt: current.readAloudUpdatedAt,
+        }),
     ...(worktreeCleanupPatch === undefined
       ? {}
       : {
@@ -939,6 +952,109 @@ export function applyServerSettingsPatch(
   return {
     ...nextWithReplacements,
     textGenerationModelSelection: createModelSelection(instanceId, model, options),
+  };
+}
+
+export interface ReadAloudSyncCandidate {
+  readonly settings: ReadAloudSettings | null | undefined;
+  readonly updatedAt?: number | undefined;
+}
+
+export interface ResolvedReadAloudSettings {
+  readonly settings: ReadAloudSettings;
+  readonly updatedAt: number;
+  readonly source: "synced" | "local" | "default";
+}
+
+/**
+ * Resolves Read Aloud settings across local and server copies (LWW by `updatedAt`).
+ * Pre-sync local `"off"` with `updatedAt === 0` upgrades to `"system"`; explicit saves stamp `> 0`.
+ */
+export function resolveSyncedReadAloudSettings(input: {
+  readonly local?: ReadAloudSyncCandidate | null | undefined;
+  readonly synced?: ReadonlyArray<ReadAloudSyncCandidate | null | undefined> | undefined;
+}): ResolvedReadAloudSettings {
+  let best: ResolvedReadAloudSettings | null = null;
+  const consider = (
+    candidate: ReadAloudSyncCandidate | null | undefined,
+    source: "synced" | "local",
+  ) => {
+    if (!candidate?.settings) return;
+    const updatedAt =
+      typeof candidate.updatedAt === "number" && Number.isFinite(candidate.updatedAt)
+        ? candidate.updatedAt
+        : 0;
+    if (updatedAt <= 0) return;
+    if (best === null || updatedAt > best.updatedAt) {
+      best = { settings: candidate.settings, updatedAt, source };
+    }
+  };
+  consider(input.local, "local");
+  for (const candidate of input.synced ?? []) {
+    consider(candidate, "synced");
+  }
+  if (best !== null) return best;
+
+  // Hand-edited server settings (`readAloud` present without a timestamp) are always explicit.
+  for (const candidate of input.synced ?? []) {
+    if (candidate?.settings) {
+      return { settings: candidate.settings, updatedAt: 0, source: "synced" };
+    }
+  }
+
+  const localSettings = input.local?.settings;
+  if (localSettings) {
+    if (localSettings.provider === "off") {
+      return {
+        settings: { ...localSettings, provider: DEFAULT_READ_ALOUD_SETTINGS.provider },
+        updatedAt: 0,
+        source: "local",
+      };
+    }
+    return { settings: localSettings, updatedAt: 0, source: "local" };
+  }
+
+  return { settings: DEFAULT_READ_ALOUD_SETTINGS, updatedAt: 0, source: "default" };
+}
+
+export function stampReadAloudSettings(
+  settings: ReadAloudSettings,
+  previousUpdatedAt: number,
+  now: () => number = Date.now,
+): ResolvedReadAloudSettings {
+  const baseline =
+    typeof previousUpdatedAt === "number" && Number.isFinite(previousUpdatedAt)
+      ? Math.max(0, previousUpdatedAt)
+      : 0;
+  return {
+    settings,
+    updatedAt: Math.max(now(), baseline + 1),
+    source: "local",
+  };
+}
+
+export function resolveServerReadAloudPreference(
+  serverSettings: Pick<ServerSettings, "readAloud" | "readAloudUpdatedAt">,
+  clientSettings: {
+    readonly readAloud?: ReadAloudSettings | null | undefined;
+    readonly readAloudUpdatedAt?: number | undefined;
+  } = {},
+): { readonly readAloud: ReadAloudSettings; readonly readAloudUpdatedAt: number } {
+  const resolved = resolveSyncedReadAloudSettings({
+    local: {
+      settings: clientSettings.readAloud,
+      updatedAt: clientSettings.readAloudUpdatedAt,
+    },
+    synced: [
+      {
+        settings: serverSettings.readAloud,
+        updatedAt: serverSettings.readAloudUpdatedAt,
+      },
+    ],
+  });
+  return {
+    readAloud: resolved.settings,
+    readAloudUpdatedAt: resolved.updatedAt,
   };
 }
 

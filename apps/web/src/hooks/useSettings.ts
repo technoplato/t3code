@@ -37,6 +37,7 @@ import {
 import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
+  resolveServerReadAloudPreference,
 } from "@t3tools/shared/serverSettings";
 import * as Equal from "effect/Equal";
 import * as Struct from "effect/Struct";
@@ -332,6 +333,7 @@ export function mergeEnvironmentSettings(
     ...clientSettings,
     ...serverSettings,
     ...resolveModelPreferences(serverSettings, clientSettings),
+    ...resolveServerReadAloudPreference(serverSettings, clientSettings),
   };
 }
 

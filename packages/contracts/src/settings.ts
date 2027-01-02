@@ -1,4 +1,4 @@
-import { ReadAloudPreference } from "./readAloud.ts";
+import { ReadAloudPreference, ReadAloudSettings } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
   AuthOrchestrationOperateScope,
@@ -715,6 +715,8 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   voiceShortcutMode: VoiceShortcutMode.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   readAloud: ReadAloudPreference,
+  /** Timestamp of the latest Read Aloud save on this device (0 means pre-sync default/unset). */
+  readAloudUpdatedAt: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   speechLanguage: SpeechLanguage.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechTranslateToEnglish: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   speechCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1795,6 +1797,12 @@ export const ServerSettings = Schema.Struct({
   usageLimitAccounts: Schema.NullOr(SyncedLimitAccountsView).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
+  /** Read-aloud settings shared by every client of this server. Null until a client saves one. */
+  readAloud: Schema.NullOr(ReadAloudSettings).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Timestamp of the latest synced `readAloud` save (LWW guard so lagging clients never overwrite newer saves). */
+  readAloudUpdatedAt: Schema.Number.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   /** Recently visited threads, synced across all clients connected to this server. Bad entries drop alone so hand edits cannot reset settings. */
   threadNavigationHistory: Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
@@ -2502,7 +2510,8 @@ export class ServerSettingsError extends Schema.TaggedError<ServerSettingsError>
   }
 }
 
-export type UnifiedSettings = Omit<ServerSettings, keyof ModelPreferences> & ClientSettings;
+export type UnifiedSettings = Omit<ServerSettings, keyof ModelPreferences | "readAloud"> &
+  ClientSettings;
 export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   ...DEFAULT_SERVER_SETTINGS,
   ...DEFAULT_CLIENT_SETTINGS,
@@ -2639,6 +2648,9 @@ export const ServerSettingsPatch = Schema.Struct({
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   // Replaces the saved arrangement unless that one is newer. Null, the unset value, changes nothing.
   usageLimitAccounts: Schema.optionalKey(Schema.NullOr(SyncedLimitAccountsView)),
+  // Replaces synced read-aloud settings unless a newer `readAloudUpdatedAt` is already stored.
+  readAloud: Schema.optionalKey(ReadAloudSettings),
+  readAloudUpdatedAt: Schema.optionalKey(Schema.Number),
   threadNavigationHistory: Schema.optionalKey(ThreadNavigationHistory),
   recordThreadNavigationVisits: Schema.optionalKey(ThreadNavigationHistory),
   removeThreadNavigationVisit: Schema.optionalKey(

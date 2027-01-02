@@ -62,6 +62,7 @@ import { I18nProvider } from "./i18n/I18nProvider";
 import { appAtomRegistry } from "./state/atom-registry";
 import { startMobileThreadNavigationHistorySync } from "./state/thread-navigation-history";
 import { startMobileThreadScrollPositionSync } from "./state/thread-scroll-positions";
+import { startMobileReadAloudSettingsSync } from "./features/read-aloud/useReadAloudSettings";
 import {
   moveComposerDraftContent,
   subscribeComposerDraftModelReconciliation,
@@ -401,6 +402,7 @@ const appServiceDisposers = [
   installAgentThreadRowLayout(),
   startMobileThreadNavigationHistorySync(),
   startMobileThreadScrollPositionSync(),
+  startMobileReadAloudSettingsSync(),
   installSubscriptionUsageRefresh(),
   installPermissionUpdateNotice(),
   installThreadOutboxDelivery(),

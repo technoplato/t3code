@@ -32,10 +32,10 @@ import {
 import { CLOUD_SPEECH_PROVIDER_NAMES } from "@t3tools/contracts/speech";
 import { foldSearchText } from "@t3tools/shared/path";
 import {
-  getClientSettings,
-  useClientSettings,
-  updateClientSettings,
-} from "../../hooks/useSettings";
+  readReadAloudSyncState,
+  saveReadAloudSettings,
+  useReadAloudSettings,
+} from "../../hooks/useReadAloudSettings";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
@@ -549,15 +549,13 @@ function LocalSpeechModelBrowser({
             selectLock={selectLock}
             onDownloaded={() => {
               // Settings may have moved on while the model downloaded.
-              const current = getClientSettings().readAloud;
+              const current = readReadAloudSyncState().settings;
               if (
                 selectLock === undefined &&
                 current.provider === "local" &&
                 current.environmentId === prepared.environmentId
               )
-                void updateClientSettings({
-                  readAloud: { ...current, model: entry.id, voice: "" },
-                });
+                saveReadAloudSettings({ model: entry.id, voice: "" });
             }}
             onChanged={onChanged}
           />
@@ -578,7 +576,7 @@ function DeviceSelectionLock({ children }: { children: ReactNode }) {
 export function ReadAloudSettingsSection() {
   const gt = useGT();
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
-  const settings = useClientSettings((value) => value.readAloud);
+  const settings = useReadAloudSettings();
   const { environments } = useEnvironments();
 
   const prepared = Option.getOrNull(usePreparedConnection(settings.environmentId));
@@ -622,7 +620,7 @@ export function ReadAloudSettingsSection() {
   const remote = settings.provider !== "off" && settings.provider !== "system";
   const change = (patch: Partial<ReadAloudSettings>) => {
     readAloudController.stop();
-    void updateClientSettings({ readAloud: { ...settings, ...patch } });
+    saveReadAloudSettings(patch);
   };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The browser loads its installed voices asynchronously.
   useEffect(() => {
@@ -995,6 +993,18 @@ export function ReadAloudSettingsSection() {
               onChanged={refreshCatalog}
             />
           )}
+          <SettingsRow
+            title={gt`Auto-read replies`}
+            devicePreference
+            description={gt`Automatically read newly completed replies aloud in the open thread.`}
+            control={
+              <Switch
+                aria-label={gt`Auto-read completed replies`}
+                checked={settings.autoReadReplies}
+                onCheckedChange={(autoReadReplies) => change({ autoReadReplies })}
+              />
+            }
+          />
           <SettingsRow
             title={gt`Skip code blocks`}
             devicePreference

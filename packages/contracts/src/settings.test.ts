@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import { DEFAULT_READ_ALOUD_SETTINGS } from "./readAloud.ts";
+import { DEFAULT_READ_ALOUD_SETTINGS, ReadAloudSettings } from "./readAloud.ts";
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
   ProviderDriverKind,
@@ -23,6 +23,7 @@ import {
 } from "./settings.ts";
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
+const decodeReadAloudSettings = Schema.decodeSync(ReadAloudSettings);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
@@ -383,7 +384,7 @@ describe("server model preferences", () => {
 });
 
 it.each(["chatgpt", "openai"])(
-  "disables retired %s read aloud without resetting other preferences",
+  "migrates retired %s read aloud to system voices without resetting other preferences",
   (provider) => {
     const settings = decodeClientSettings({
       speechCorrectionWord: "correct",
@@ -396,10 +397,48 @@ it.each(["chatgpt", "openai"])(
     });
     expect(settings.readAloud).toEqual({
       ...DEFAULT_READ_ALOUD_SETTINGS,
-      provider: "off",
+      provider: "system",
       speed: 1.25,
       backgroundPlayback: false,
+      autoReadReplies: false,
     });
     expect(settings.speechCorrectionWord).toBe("correct");
   },
 );
+
+describe("synced readAloud settings", () => {
+  it("defaults read aloud to system voices with autoReadReplies off and decodes missing autoReadReplies", () => {
+    expect(DEFAULT_READ_ALOUD_SETTINGS.provider).toBe("system");
+    expect(DEFAULT_READ_ALOUD_SETTINGS.autoReadReplies).toBe(false);
+    const decoded = decodeReadAloudSettings({
+      provider: "system",
+      environmentId: null,
+      model: "",
+      voice: "Samantha",
+      speed: 1.25,
+      language: "auto",
+      skipCodeBlocks: true,
+      backgroundPlayback: true,
+    });
+    expect(decoded.autoReadReplies).toBe(false);
+    expect(decoded.voice).toBe("Samantha");
+  });
+
+  it("round-trips synced readAloud settings and timestamp on ServerSettings and patches", () => {
+    expect(decodeServerSettings({})).toMatchObject({
+      readAloud: null,
+      readAloudUpdatedAt: 0,
+    });
+    const synced = {
+      readAloud: {
+        ...DEFAULT_READ_ALOUD_SETTINGS,
+        provider: "off" as const,
+        autoReadReplies: true,
+        speed: 1.5,
+      },
+      readAloudUpdatedAt: 1_750_000_000_123,
+    };
+    expect(encodeServerSettings(decodeServerSettings(synced))).toMatchObject(synced);
+    expect(decodeServerSettingsPatch(synced)).toEqual(synced);
+  });
+});

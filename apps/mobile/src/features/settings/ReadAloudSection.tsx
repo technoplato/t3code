@@ -28,8 +28,6 @@ import {
   speechModelDownloadErrorDetail,
 } from "@t3tools/client-runtime/voice-input";
 import { useFormattingLocale } from "../../i18n/formattingLocale";
-import { saveMobilePreferences } from "../../state/preferences";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironments } from "../../state/environments";
 import { useEnvironmentScope, usePreparedConnection } from "../../state/session";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -44,12 +42,14 @@ import { OpenRouterSignIn } from "./OpenRouterSignIn";
 import { CatalogPicker } from "./CatalogPicker";
 import { runSpeech } from "../voice-input/voiceDestination";
 import { readAloudController } from "../read-aloud/playback";
-import { useReadAloudSettings } from "../read-aloud/useReadAloudSettings";
+import {
+  saveMobileReadAloudSettings,
+  useReadAloudSettings,
+} from "../read-aloud/useReadAloudSettings";
 
 export function ReadAloudSection() {
   const gt = useGT();
   const speedFormat = new Intl.NumberFormat(useFormattingLocale());
-  const savePreferences = useAtomCommand(saveMobilePreferences);
   const settings = useReadAloudSettings();
   const prepared = Option.getOrNull(usePreparedConnection(settings.environmentId));
   const canManage = useEnvironmentScope(settings.environmentId, AuthSettingsWriteScope);
@@ -109,7 +109,7 @@ export function ReadAloudSection() {
       setKey("");
       setError("");
     }
-    void savePreferences({ readAloud });
+    void saveMobileReadAloudSettings(patch);
   };
   const cloud = catalog.apiKeyProvider !== null;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Read installed system voices from the native speech engine.
@@ -316,6 +316,11 @@ export function ReadAloudSection() {
               label={gt`Speed`}
               detail={gt`${{ speed: speedFormat.format(settings.speed) }}×`}
               onPress={() => setSheet("speed")}
+            />
+            <ListToggleRow
+              label={gt`Auto-read replies`}
+              value={settings.autoReadReplies}
+              onValueChange={(autoReadReplies) => change({ autoReadReplies })}
             />
             <ListToggleRow
               label={gt`Background playback`}

@@ -4,7 +4,7 @@ import { useGT } from "gt-react";
 import { ArrowDownIcon, ArrowUpIcon, PauseIcon, PlayIcon, SquareIcon } from "lucide-react";
 import { useFormattingLocale } from "~/i18n/I18nProvider";
 import { useOwnerWindow } from "~/lib/ownerWindow";
-import { updateClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { saveReadAloudSettings, useReadAloudSettings } from "../../hooks/useReadAloudSettings";
 import { readAloudController } from "../../speech/readAloud";
 import {
   readAloudAway,
@@ -28,7 +28,7 @@ export function ReadAloudBar() {
     readAloudController.getSnapshot,
   );
   const away = useSyncExternalStore(subscribeReadAloudAway, readAloudAway);
-  const settings = useClientSettings((value) => value.readAloud);
+  const settings = useReadAloudSettings();
   const shown =
     state.status === "loading" || state.status === "playing" || state.status === "paused";
   const [level, setLevel] = useState(0);
@@ -92,7 +92,7 @@ export function ReadAloudBar() {
                 value={String(settings.speed)}
                 onValueChange={(value) => {
                   const speed = Number(value);
-                  void updateClientSettings({ readAloud: { ...settings, speed } });
+                  saveReadAloudSettings({ speed });
                   void readAloudController.setSpeed(speed);
                 }}
               >

@@ -347,6 +347,7 @@ import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
+import { ThreadAutoReadReplies } from "../read-aloud/ThreadAutoReadReplies";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
@@ -3066,6 +3067,21 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
+                    <ThreadAutoReadReplies
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThread.id}
+                      detailRef={props.selectedThreadDetailRef}
+                      active={
+                        (props.showContent ?? true) &&
+                        !props.draftMode &&
+                        screenIsFocused &&
+                        appIsActive
+                      }
+                      syncing={props.syncing === true}
+                      windowsDrivePaths={
+                        props.serverConfig?.environment.capabilities.windowsDrivePaths
+                      }
+                    />
                     <ReadAloudBar
                       environmentId={props.environmentId}
                       threadId={props.selectedThread.id}

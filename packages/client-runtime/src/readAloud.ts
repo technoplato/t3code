@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
+  DEFAULT_READ_ALOUD_SETTINGS,
   SPEECH_SYNTHESIS_MAX_TEXT,
   speechSpeedAppliedByProvider,
   type ReadAloudSettings,
@@ -8,6 +9,12 @@ import {
   type SpeechSynthesisTimings,
   type SpeechSynthesisWord,
 } from "@t3tools/contracts/readAloud";
+import {
+  resolveSyncedReadAloudSettings,
+  stampReadAloudSettings,
+  type ReadAloudSyncCandidate,
+  type ResolvedReadAloudSettings,
+} from "@t3tools/shared/serverSettings";
 import type * as Effect from "effect/Effect";
 import type * as HttpClient from "effect/http/HttpClient";
 import { setBackgroundUse } from "./connection/backgroundUse.ts";
@@ -871,4 +878,190 @@ export function createReadAloudController(
     },
   };
   return controller;
+}
+
+export {
+  resolveSyncedReadAloudSettings,
+  stampReadAloudSettings,
+  type ReadAloudSyncCandidate,
+  type ResolvedReadAloudSettings,
+};
+
+export type ActiveReadAloudProvider = Exclude<ReadAloudSettings["provider"], "off">;
+
+/** Whether the read-aloud controller is currently loading, playing, or paused. */
+export function isReadAloudActive(
+  state: ReadAloudState,
+): state is ReadAloudState & { readonly status: "loading" | "playing" | "paused" } {
+  return state.status === "loading" || state.status === "playing" || state.status === "paused";
+}
+
+/**
+ * Returns Read Aloud settings toggled off (preserving non-provider choices) or re-enabled with
+ * `rememberedProvider` (defaulting to `DEFAULT_READ_ALOUD_SETTINGS.provider`).
+ */
+export function toggleReadAloudSettings(
+  current: ReadAloudSettings,
+  rememberedProvider?: ActiveReadAloudProvider | null,
+): ReadAloudSettings {
+  if (current.provider !== "off") {
+    return { ...current, provider: "off" };
+  }
+  return enableReadAloudSettings(current, rememberedProvider);
+}
+
+/** Ensures Read Aloud is enabled, restoring `rememberedProvider` or falling back to the default. */
+export function enableReadAloudSettings(
+  current: ReadAloudSettings,
+  rememberedProvider?: ActiveReadAloudProvider | null,
+): ReadAloudSettings {
+  if (current.provider !== "off") return current;
+  return {
+    ...current,
+    provider: rememberedProvider ?? DEFAULT_READ_ALOUD_SETTINGS.provider,
+  };
+}
+
+export interface ReadableAssistantMessage {
+  readonly id: string;
+  readonly text: string;
+}
+
+/** Finds the latest completed assistant message with speakable text. */
+export function findLatestReadableAssistantMessage(
+  messages: ReadonlyArray<{
+    readonly id: string;
+    readonly role: string;
+    readonly text: string;
+    readonly streaming?: boolean | undefined;
+  }>,
+): ReadableAssistantMessage | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (
+      message &&
+      message.role === "assistant" &&
+      !message.streaming &&
+      message.text.trim().length > 0
+    ) {
+      return { id: message.id, text: message.text };
+    }
+  }
+  return null;
+}
+
+export interface AutoReadReplyCandidate {
+  readonly id: string;
+  readonly text: string;
+  readonly completed: boolean;
+}
+
+export interface AutoReadReplySyncInput {
+  readonly threadKey: string | null;
+  readonly hydrated: boolean;
+  readonly active: boolean;
+  readonly settings: ReadAloudSettings;
+  readonly isDictating: boolean;
+  readonly latestAssistantReply: AutoReadReplyCandidate | null;
+}
+
+export type AutoReadReplyDecision =
+  | { readonly action: "none" }
+  | { readonly action: "stop" }
+  | { readonly action: "speak"; readonly id: string; readonly text: string };
+
+/**
+ * Pure state machine deciding when `autoReadReplies` should speak a newly completed reply or stop
+ * active playback (on thread switch, dictation start, or Read Aloud disable).
+ *
+ * Historical messages already completed on thread open or when `autoReadReplies` is first turned on
+ * are seeded as seen and never spoken retroactively.
+ */
+export function createAutoReadRepliesTracker() {
+  let currentThreadKey: string | null = null;
+  let seededThreadKey: string | null = null;
+  let wasEnabled = false;
+  let wasDictating = false;
+  let wasProviderOff = false;
+  const seenCompletedIds = new Set<string>();
+
+  const seed = (reply: AutoReadReplyCandidate | null) => {
+    if (reply?.completed) seenCompletedIds.add(reply.id);
+  };
+
+  return {
+    evaluate(input: AutoReadReplySyncInput): AutoReadReplyDecision {
+      const switchedThread = input.threadKey !== currentThreadKey;
+      const hadThread = currentThreadKey !== null;
+      if (switchedThread) {
+        currentThreadKey = input.threadKey;
+        seededThreadKey = null;
+        seenCompletedIds.clear();
+      }
+
+      if (input.threadKey === null) {
+        wasEnabled = false;
+        wasDictating = input.isDictating;
+        wasProviderOff = input.settings.provider === "off";
+        return switchedThread && hadThread ? { action: "stop" } : { action: "none" };
+      }
+
+      const providerOff = input.settings.provider === "off";
+      const turnedOff = providerOff && !wasProviderOff;
+      wasProviderOff = providerOff;
+
+      const startedDictating = input.isDictating && !wasDictating;
+      wasDictating = input.isDictating;
+
+      if (input.isDictating) {
+        if (input.hydrated) seed(input.latestAssistantReply);
+        return startedDictating || (switchedThread && hadThread)
+          ? { action: "stop" }
+          : { action: "none" };
+      }
+
+      if (providerOff || !input.settings.autoReadReplies) {
+        wasEnabled = false;
+        if (input.hydrated) seed(input.latestAssistantReply);
+        return turnedOff || (switchedThread && hadThread) ? { action: "stop" } : { action: "none" };
+      }
+
+      if (!input.hydrated) {
+        return switchedThread && hadThread ? { action: "stop" } : { action: "none" };
+      }
+
+      if (seededThreadKey !== input.threadKey || !wasEnabled) {
+        seededThreadKey = input.threadKey;
+        wasEnabled = true;
+        seed(input.latestAssistantReply);
+        return switchedThread && hadThread ? { action: "stop" } : { action: "none" };
+      }
+
+      if (!input.active) {
+        return { action: "none" };
+      }
+
+      const reply = input.latestAssistantReply;
+      if (!reply || !reply.completed || !reply.text.trim()) {
+        return { action: "none" };
+      }
+      if (seenCompletedIds.has(reply.id)) {
+        return { action: "none" };
+      }
+      seenCompletedIds.add(reply.id);
+      return {
+        action: "speak",
+        id: `${input.threadKey}:${reply.id}`,
+        text: reply.text,
+      };
+    },
+    reset() {
+      currentThreadKey = null;
+      seededThreadKey = null;
+      wasEnabled = false;
+      wasDictating = false;
+      wasProviderOff = false;
+      seenCompletedIds.clear();
+    },
+  };
 }

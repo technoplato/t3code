@@ -4,11 +4,16 @@ import { DEFAULT_READ_ALOUD_SETTINGS } from "@t3tools/contracts/readAloud";
 import { readAloudTapAtShown } from "@t3tools/shared/read-aloud";
 import {
   appleSystemSpeechRate,
+  createAutoReadRepliesTracker,
   createReadAloudController,
   createReadAloudWarmup,
   createTimedWords,
+  enableReadAloudSettings,
+  findLatestReadableAssistantMessage,
   isAppleWebKit,
+  isReadAloudActive,
   readAloudButtonAction,
+  toggleReadAloudSettings,
   type SpeechPlayback,
   type SpokenWord,
 } from "./readAloud.ts";
@@ -785,4 +790,184 @@ it("scales Apple system speech rates above 1x and detects Apple WebKit user agen
   ]) {
     expect(isAppleWebKit(ua)).toBe(false);
   }
+});
+
+it("toggles and enables Read Aloud while remembering the prior active provider", () => {
+  const local = {
+    ...DEFAULT_READ_ALOUD_SETTINGS,
+    provider: "local" as const,
+    environmentId: EnvironmentId.make("host"),
+    speed: 1.5,
+  };
+  const turnedOff = toggleReadAloudSettings(local, "local");
+  expect(turnedOff).toEqual({ ...local, provider: "off" });
+
+  expect(toggleReadAloudSettings(turnedOff, "local")).toEqual(local);
+  expect(toggleReadAloudSettings(turnedOff, null)).toEqual({
+    ...turnedOff,
+    provider: DEFAULT_READ_ALOUD_SETTINGS.provider,
+  });
+  expect(enableReadAloudSettings(local, "system")).toBe(local);
+  expect(enableReadAloudSettings(turnedOff, "xai").provider).toBe("xai");
+  expect(isReadAloudActive({ id: "1", status: "playing" })).toBe(true);
+  expect(isReadAloudActive({ id: "1", status: "paused" })).toBe(true);
+  expect(isReadAloudActive({ id: "1", status: "loading" })).toBe(true);
+  expect(isReadAloudActive({ id: null, status: "idle" })).toBe(false);
+  expect(isReadAloudActive({ id: "1", status: "error", error: "fail" })).toBe(false);
+});
+
+it("finds the latest completed non-empty assistant reply", () => {
+  expect(
+    findLatestReadableAssistantMessage([
+      { id: "m1", role: "user", text: "Hi", streaming: false },
+      { id: "m2", role: "assistant", text: "First answer", streaming: false },
+      { id: "m3", role: "assistant", text: "   ", streaming: false },
+      { id: "m4", role: "assistant", text: "Still streaming", streaming: true },
+    ]),
+  ).toEqual({ id: "m2", text: "First answer" });
+  expect(
+    findLatestReadableAssistantMessage([{ id: "m1", role: "user", text: "Hi", streaming: false }]),
+  ).toBeNull();
+});
+
+it("auto-reads newly completed replies and stops cleanly on thread switch, dictation, or disable", () => {
+  const tracker = createAutoReadRepliesTracker();
+  const autoOn = { ...DEFAULT_READ_ALOUD_SETTINGS, autoReadReplies: true };
+  const autoOff = { ...DEFAULT_READ_ALOUD_SETTINGS, autoReadReplies: false };
+  const disabled = { ...autoOn, provider: "off" as const };
+
+  // Opening a thread with an already-completed message seeds it without speaking retroactively.
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t1",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m1", text: "Old reply", completed: true },
+    }),
+  ).toEqual({ action: "none" });
+
+  // While a new reply streams, do not speak yet.
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t1",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m2", text: "Halfway...", completed: false },
+    }),
+  ).toEqual({ action: "none" });
+
+  // Once completed in the active thread, speak it exactly once.
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t1",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m2", text: "Done!", completed: true },
+    }),
+  ).toEqual({ action: "speak", id: "env:t1:m2", text: "Done!" });
+
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t1",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m2", text: "Done!", completed: true },
+    }),
+  ).toEqual({ action: "none" });
+
+  // Starting dictation stops active playback and prevents speaking replies completed during dictation.
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t1",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: true,
+      latestAssistantReply: { id: "m3", text: "During dictation", completed: true },
+    }),
+  ).toEqual({ action: "stop" });
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t1",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m3", text: "During dictation", completed: true },
+    }),
+  ).toEqual({ action: "none" });
+
+  // Background/inactive thread does not auto-speak.
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t1",
+      hydrated: true,
+      active: false,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m4", text: "Background reply", completed: true },
+    }),
+  ).toEqual({ action: "none" });
+
+  // Switching threads stops active playback and seeds the new thread's existing reply.
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t2",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m10", text: "Thread 2 history", completed: true },
+    }),
+  ).toEqual({ action: "stop" });
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t2",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m10", text: "Thread 2 history", completed: true },
+    }),
+  ).toEqual({ action: "none" });
+
+  // Turning Read Aloud off stops playback; re-enabling auto-read does not retroactively speak m10.
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t2",
+      hydrated: true,
+      active: true,
+      settings: disabled,
+      isDictating: false,
+      latestAssistantReply: { id: "m10", text: "Thread 2 history", completed: true },
+    }),
+  ).toEqual({ action: "stop" });
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t2",
+      hydrated: true,
+      active: true,
+      settings: autoOff,
+      isDictating: false,
+      latestAssistantReply: { id: "m11", text: "While auto-read off", completed: true },
+    }),
+  ).toEqual({ action: "none" });
+  expect(
+    tracker.evaluate({
+      threadKey: "env:t2",
+      hydrated: true,
+      active: true,
+      settings: autoOn,
+      isDictating: false,
+      latestAssistantReply: { id: "m11", text: "While auto-read off", completed: true },
+    }),
+  ).toEqual({ action: "none" });
 });

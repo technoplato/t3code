@@ -92,6 +92,7 @@ import {
   rememberMicrophones,
 } from "../voice/microphonePriority.ts";
 import { deviceMicrophoneOrder, useLocalSpeechAvailable } from "../voice/voiceSession.ts";
+import { ReadAloudSettingsSection } from "../readAloud/ReadAloudSettingsSection.tsx";
 import {
   ActionRow,
   ChoiceRow,
@@ -872,6 +873,8 @@ export function VoiceScreen() {
           onChange={(value) => void saveToggle("rawAudioEnabled", value)}
         />
       </GroupedSection>
+
+      <ReadAloudSettingsSection />
 
       <GroupedSection>
         <GroupedRow
