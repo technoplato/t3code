@@ -169,6 +169,26 @@ export function formatDictationElapsed(seconds: number): string {
   return `${Math.floor(clamped / 60)}:${String(clamped % 60).padStart(2, "0")}`;
 }
 
+/** Target fraction of the morphed dictation bar width allocated to the Send + Stop action group on phones. */
+export const DICTATION_MORPH_ACTION_GROUP_WIDTH_SHARE = 0.5;
+/** Outer height (pt/px) of the morphed active dictation bar on phones (~2x the 48pt composer pill). */
+export const DICTATION_MORPH_PHONE_BAR_HEIGHT = 92;
+/** Outer height (pt/px) of the morphed active dictation bar on iPad, Duo portrait, and wide web. */
+export const DICTATION_MORPH_LARGE_BAR_HEIGHT = 96;
+/** Outer height (pt) of the morphed active dictation bar on Apple Vision Pro. */
+export const DICTATION_MORPH_VISION_BAR_HEIGHT = 100;
+/** Maximum single Send/Stop tile width on wide phones (landscape) before capping. */
+export const DICTATION_MORPH_PHONE_MAX_ACTION_BUTTON_WIDTH = 124;
+/** Maximum single Send/Stop tile width on wide iPad / Vision Pro surfaces before capping. */
+export const DICTATION_MORPH_LARGE_MAX_ACTION_BUTTON_WIDTH = 136;
+/** Maximum combined Send + Stop action-group width (px) on wide web / desktop viewports. */
+export const DICTATION_MORPH_WEB_MAX_ACTION_GROUP_WIDTH = 264;
+/** Minimum touch-target side length (pt) for Cancel and narrow-window action fallback. */
+export const DICTATION_MORPH_MIN_TOUCH_TARGET = 44;
+
+const DICTATION_MORPH_PHONE_FALLBACK_ROW_WIDTH = 366;
+const DICTATION_MORPH_LARGE_FALLBACK_ROW_WIDTH = 520;
+
 export type MobileDictationDockMetricsInput = {
   readonly posture: MobileDictationDockPosture;
   readonly emphasis: DictationDockTriggerEmphasis;
@@ -183,10 +203,58 @@ export type MobileDictationDockMetrics = {
   readonly gap: number;
   readonly morphedHeight: number;
   readonly morphedCornerRadius: number;
+  readonly morphedPadding: number;
+  readonly morphedSectionGap: number;
+  readonly morphedActionGap: number;
+  readonly morphedCancelGap: number;
   readonly waveformBarHeight: number;
+  /** Cancel touch-target diameter inside the morphed bar (always >= 44pt; 60pt on Vision Pro). */
   readonly morphedActionSize: number;
+  readonly morphedCancelIconSize: number;
+  readonly morphedSendIconSize: number;
+  readonly morphedStopIconSize: number;
+  readonly morphedMinActionButtonWidth: number;
+  readonly morphedMaxActionButtonWidth: number;
+  readonly morphedMinWaveformWidth: number;
   readonly orbSize: number;
   readonly isSpatialVision: boolean;
+};
+
+export type DictationMorphedLayout = {
+  /** Outer height of the morphed dictation bar. */
+  readonly barHeight: number;
+  /** Outer continuous corner radius of the morphed dictation bar. */
+  readonly barCornerRadius: number;
+  /** Uniform perimeter padding keeping outer bar and inner Send/Stop corners concentric. */
+  readonly barPadding: number;
+  /** Gap between the left info group (Cancel + waveform/timer) and the right Send+Stop group. */
+  readonly sectionGap: number;
+  /** Gap between the Send and Stop touch targets. */
+  readonly actionGap: number;
+  /** Gap between the Cancel target and the waveform/timer column. */
+  readonly cancelGap: number;
+  /** Cancel touch-target width and height (>= 44pt everywhere; 60pt on Vision Pro). */
+  readonly cancelSize: number;
+  /** Cancel glyph size. */
+  readonly cancelIconSize: number;
+  /** Width of each primary right-side action tile (Send and Stop). */
+  readonly actionButtonWidth: number;
+  /** Height of each primary right-side action tile (`barHeight - barPadding * 2`). */
+  readonly actionButtonHeight: number;
+  /** Concentric continuous corner radius for Send and Stop (`barCornerRadius - barPadding`). */
+  readonly actionCornerRadius: number;
+  /** Combined width of the 2-button Send + Stop action group (`actionButtonWidth * 2 + actionGap`). */
+  readonly actionGroupWidth: number;
+  /** Width remaining for the left region (Cancel + gap + waveform/timer) inside the bar. */
+  readonly leftRegionWidth: number;
+  /** Width remaining specifically for the live waveform & timer column beside Cancel. */
+  readonly waveformRegionWidth: number;
+  /** Live waveform height inside the stacked waveform + timer column. */
+  readonly waveformBarHeight: number;
+  /** Send glyph size proportional to the oversized touch target. */
+  readonly sendIconSize: number;
+  /** Stop glyph size optically matched to the Send glyph. */
+  readonly stopIconSize: number;
 };
 
 /**
@@ -203,10 +271,20 @@ export function resolveMobileDictationDockMetrics(
       triggerCornerRadius: 36,
       triggerIconSize: 28,
       gap: 12,
-      morphedHeight: 68,
-      morphedCornerRadius: 34,
-      waveformBarHeight: 32,
-      morphedActionSize: 56,
+      morphedHeight: DICTATION_MORPH_VISION_BAR_HEIGHT,
+      morphedCornerRadius: 32,
+      morphedPadding: 10,
+      morphedSectionGap: 12,
+      morphedActionGap: 10,
+      morphedCancelGap: 8,
+      waveformBarHeight: 38,
+      morphedActionSize: 60,
+      morphedCancelIconSize: 22,
+      morphedSendIconSize: 26,
+      morphedStopIconSize: 24,
+      morphedMinActionButtonWidth: 68,
+      morphedMaxActionButtonWidth: DICTATION_MORPH_LARGE_MAX_ACTION_BUTTON_WIDTH,
+      morphedMinWaveformWidth: 64,
       orbSize: 64,
       isSpatialVision: true,
     };
@@ -223,10 +301,20 @@ export function resolveMobileDictationDockMetrics(
       triggerCornerRadius: 34,
       triggerIconSize: 28,
       gap: 10,
-      morphedHeight: 68,
-      morphedCornerRadius: 34,
-      waveformBarHeight: 32,
-      morphedActionSize: 44,
+      morphedHeight: DICTATION_MORPH_LARGE_BAR_HEIGHT,
+      morphedCornerRadius: 30,
+      morphedPadding: 8,
+      morphedSectionGap: 10,
+      morphedActionGap: 8,
+      morphedCancelGap: 8,
+      waveformBarHeight: 38,
+      morphedActionSize: 48,
+      morphedCancelIconSize: 20,
+      morphedSendIconSize: 26,
+      morphedStopIconSize: 24,
+      morphedMinActionButtonWidth: 64,
+      morphedMaxActionButtonWidth: DICTATION_MORPH_LARGE_MAX_ACTION_BUTTON_WIDTH,
+      morphedMinWaveformWidth: 64,
       orbSize: 64,
       isSpatialVision: false,
     };
@@ -238,11 +326,93 @@ export function resolveMobileDictationDockMetrics(
     triggerCornerRadius: 28,
     triggerIconSize: 24,
     gap: 8,
-    morphedHeight: 56,
+    morphedHeight: DICTATION_MORPH_PHONE_BAR_HEIGHT,
     morphedCornerRadius: 28,
-    waveformBarHeight: 30,
-    morphedActionSize: 40,
+    morphedPadding: 8,
+    morphedSectionGap: 8,
+    morphedActionGap: 8,
+    morphedCancelGap: 6,
+    waveformBarHeight: 36,
+    morphedActionSize: DICTATION_MORPH_MIN_TOUCH_TARGET,
+    morphedCancelIconSize: 18,
+    morphedSendIconSize: 24,
+    morphedStopIconSize: 22,
+    morphedMinActionButtonWidth: 56,
+    morphedMaxActionButtonWidth: DICTATION_MORPH_PHONE_MAX_ACTION_BUTTON_WIDTH,
+    morphedMinWaveformWidth: 60,
     orbSize: 56,
     isSpatialVision: false,
+  };
+}
+
+/**
+ * Resolves exact responsive Send/Stop/Cancel/waveform geometry for the active morphed dictation bar.
+ * Allocates ~50% of the bar width to the Send + Stop action group on phones while capping button
+ * width gracefully on landscape/iPad/Vision Pro and preserving zero-overlap room for Cancel + live
+ * waveform + elapsed timer down to 320-375pt.
+ */
+export function resolveDictationMorphedLayout(
+  metrics: MobileDictationDockMetrics,
+  rowWidth: number,
+): DictationMorphedLayout {
+  const isLarge =
+    metrics.isSpatialVision || metrics.morphedHeight >= DICTATION_MORPH_LARGE_BAR_HEIGHT;
+  const fallbackRowWidth = isLarge
+    ? DICTATION_MORPH_LARGE_FALLBACK_ROW_WIDTH
+    : DICTATION_MORPH_PHONE_FALLBACK_ROW_WIDTH;
+  const effectiveRowWidth = Number.isFinite(rowWidth) && rowWidth > 0 ? rowWidth : fallbackRowWidth;
+
+  const barHeight = metrics.morphedHeight;
+  const barCornerRadius = metrics.morphedCornerRadius;
+  const barPadding = metrics.morphedPadding;
+  const sectionGap = metrics.morphedSectionGap;
+  const actionGap = metrics.morphedActionGap;
+  const cancelGap = metrics.morphedCancelGap;
+  const cancelSize = Math.max(DICTATION_MORPH_MIN_TOUCH_TARGET, metrics.morphedActionSize);
+
+  const innerWidth = Math.max(0, effectiveRowWidth - barPadding * 2);
+  const desiredGroupWidth = Math.round(
+    effectiveRowWidth * DICTATION_MORPH_ACTION_GROUP_WIDTH_SHARE,
+  );
+  const maxGroupWidthFromCap = metrics.morphedMaxActionButtonWidth * 2 + actionGap;
+  const hardMaxGroupWidth = Math.max(0, innerWidth - sectionGap - cancelSize);
+  const preferredMaxGroupWidth = Math.max(
+    metrics.morphedMinActionButtonWidth * 2 + actionGap,
+    innerWidth - sectionGap - cancelSize - cancelGap - metrics.morphedMinWaveformWidth,
+  );
+  const maxGroupWidthForLeftBudget = Math.min(hardMaxGroupWidth, preferredMaxGroupWidth);
+  const clampedGroupWidth = Math.min(
+    desiredGroupWidth,
+    maxGroupWidthFromCap,
+    maxGroupWidthForLeftBudget,
+  );
+  const actionButtonWidth = Math.max(
+    DICTATION_MORPH_MIN_TOUCH_TARGET,
+    Math.floor((clampedGroupWidth - actionGap) / 2),
+  );
+  const actionGroupWidth = actionButtonWidth * 2 + actionGap;
+  const actionButtonHeight = Math.max(DICTATION_MORPH_MIN_TOUCH_TARGET, barHeight - barPadding * 2);
+  const actionCornerRadius = Math.max(12, barCornerRadius - barPadding);
+  const leftRegionWidth = Math.max(0, innerWidth - sectionGap - actionGroupWidth);
+  const waveformRegionWidth = Math.max(0, leftRegionWidth - cancelSize - cancelGap);
+
+  return {
+    barHeight,
+    barCornerRadius,
+    barPadding,
+    sectionGap,
+    actionGap,
+    cancelGap,
+    cancelSize,
+    cancelIconSize: metrics.morphedCancelIconSize,
+    actionButtonWidth,
+    actionButtonHeight,
+    actionCornerRadius,
+    actionGroupWidth,
+    leftRegionWidth,
+    waveformRegionWidth,
+    waveformBarHeight: metrics.waveformBarHeight,
+    sendIconSize: metrics.morphedSendIconSize,
+    stopIconSize: metrics.morphedStopIconSize,
   };
 }

@@ -18,6 +18,7 @@ import { InspectorSheetContext } from "../layout/workspace-inspector-sheet";
 import { type VoiceAudioLevelsAtom, voiceInputAtom } from "./VoiceInputProvider";
 
 const WAVEFORM_BAR_HEIGHT = 32;
+const WAVEFORM_MAX_BAR_HEIGHT = 44;
 const WAVEFORM_MIN_BAR_HEIGHT = 2;
 
 const dictationBar: LevelBarLook = (level, height) => {
@@ -38,7 +39,7 @@ export function VoiceWaveform(props: {
 }) {
   const height = Math.max(
     WAVEFORM_MIN_BAR_HEIGHT,
-    Math.min(WAVEFORM_BAR_HEIGHT, props.height ?? WAVEFORM_BAR_HEIGHT),
+    Math.min(WAVEFORM_MAX_BAR_HEIGHT, props.height ?? WAVEFORM_BAR_HEIGHT),
   );
   return <LevelMeter levels={props.audioLevels} look={dictationBar} height={height} />;
 }

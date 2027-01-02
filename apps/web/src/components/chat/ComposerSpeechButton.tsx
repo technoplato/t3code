@@ -62,7 +62,7 @@ export function resolveSpeechPresentation(
 }
 
 /** The recording-stop square, the same shape as the composer's Interrupt glyph. */
-export function StopGlyph() {
+export function StopGlyph(props: { className?: string } = {}) {
   return (
     <svg
       width="12"
@@ -70,7 +70,7 @@ export function StopGlyph() {
       viewBox="0 0 12 12"
       fill="currentColor"
       aria-hidden="true"
-      className="size-3 text-destructive"
+      className={cn("size-3 text-destructive", props.className)}
     >
       <rect x="2" y="2" width="8" height="8" rx="1.5" />
     </svg>
@@ -287,7 +287,7 @@ export function ComposerDictationLevel(props: {
           : props.size === "compact"
             ? "h-5 min-w-6 flex-1"
             : props.size === "dock"
-              ? "h-7 w-full sm:h-10"
+              ? "h-9 w-full sm:h-10"
               : "h-8 w-full",
         !props.live && "opacity-45",
       )}

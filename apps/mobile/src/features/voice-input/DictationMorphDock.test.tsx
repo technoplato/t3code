@@ -8,7 +8,11 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 interface CapturedPressable {
+  readonly testID?: string;
   readonly accessibilityLabel?: string;
+  readonly style?:
+    | Record<string, unknown>
+    | ((state: { pressed: boolean }) => Record<string, unknown>);
   readonly onPress?: (event: unknown) => void;
   readonly onLongPress?: (event: unknown) => void;
   readonly onTouchStart?: (event: unknown) => void;
@@ -260,5 +264,115 @@ describe("DictationMorphDock (apps/mobile)", () => {
     const liveRegion = container.querySelector('[data-live-region="polite"]');
     expect(liveRegion).not.toBeNull();
     expect(liveRegion?.getAttribute("data-a11y-label")).toBe("Saving…");
+  });
+
+  it("renders oversized Send and Stop touch targets (~2x height, ~50% bar width) on 375/390/402pt phones and caps cleanly on iPad", () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    container = document.createElement("div");
+    root = createRoot(container);
+
+    const mode = resolveDictationDockMode({
+      phase: "recording",
+      isAvailable: true,
+      hasDraftText: false,
+      canSendAfterDictation: true,
+    });
+    if (mode.kind !== "morphed-waveform") throw new Error("Expected morphed-waveform");
+
+    const readStyle = (label: string) => {
+      const pressable = captured.pressables.get(label);
+      expect(pressable, `missing pressable ${label}`).toBeDefined();
+      return typeof pressable?.style === "function"
+        ? pressable.style({ pressed: false })
+        : (pressable?.style ?? {});
+    };
+
+    for (const { rowWidth, expectedWidth } of [
+      { rowWidth: 351, expectedWidth: 84 },
+      { rowWidth: 366, expectedWidth: 87 },
+      { rowWidth: 378, expectedWidth: 90 },
+    ]) {
+      captured.pressables.clear();
+      act(() => {
+        root!.render(
+          <DictationMorphDock
+            mode={mode}
+            metrics={resolveMobileDictationDockMetrics({
+              posture: "phone",
+              emphasis: "oversized-primary",
+            })}
+            rowWidth={rowWidth}
+            audioLevels={audioLevels}
+            elapsedSeconds={11}
+            statusLabel={null}
+            sendAccessibilityLabel="Send message"
+            sendPresentation={{
+              action: null,
+              alternate: null,
+              icon: "arrow.up",
+              label: "Send message",
+              offersFollowUpChoice: false,
+            }}
+            onStart={vi.fn()}
+            onStop={vi.fn()}
+            onCancel={vi.fn()}
+            onSend={vi.fn()}
+            onOpenSettings={vi.fn()}
+          />,
+        );
+      });
+
+      const cancelStyle = readStyle("Cancel dictation");
+      const sendStyle = readStyle("Send message");
+      const stopStyle = readStyle("Stop voice input");
+
+      expect(cancelStyle.width).toBeGreaterThanOrEqual(44);
+      expect(cancelStyle.height).toBeGreaterThanOrEqual(44);
+      expect(sendStyle).toMatchObject({ width: expectedWidth, height: 76, borderRadius: 20 });
+      expect(stopStyle).toMatchObject({ width: expectedWidth, height: 76, borderRadius: 20 });
+      const combinedRatio = (Number(sendStyle.width) * 2 + 8) / rowWidth;
+      expect(combinedRatio).toBeGreaterThanOrEqual(0.48);
+      expect(combinedRatio).toBeLessThanOrEqual(0.51);
+    }
+
+    // Wide iPad caps button width instead of stretching across the whole viewport.
+    captured.pressables.clear();
+    act(() => {
+      root!.render(
+        <DictationMorphDock
+          mode={mode}
+          metrics={resolveMobileDictationDockMetrics({
+            posture: "pad",
+            emphasis: "oversized-primary",
+            usesLargeControls: true,
+          })}
+          rowWidth={736}
+          audioLevels={audioLevels}
+          elapsedSeconds={11}
+          statusLabel={null}
+          sendAccessibilityLabel="Send message"
+          sendPresentation={{
+            action: null,
+            alternate: null,
+            icon: "arrow.up",
+            label: "Send message",
+            offersFollowUpChoice: false,
+          }}
+          onStart={vi.fn()}
+          onStop={vi.fn()}
+          onCancel={vi.fn()}
+          onSend={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />,
+      );
+    });
+
+    expect(readStyle("Cancel dictation")).toMatchObject({ width: 48, height: 48 });
+    expect(readStyle("Send message")).toMatchObject({ width: 136, height: 80, borderRadius: 22 });
+    expect(readStyle("Stop voice input")).toMatchObject({
+      width: 136,
+      height: 80,
+      borderRadius: 22,
+    });
   });
 });

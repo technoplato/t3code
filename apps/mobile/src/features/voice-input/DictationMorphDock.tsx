@@ -1,5 +1,6 @@
 import {
   formatDictationElapsed,
+  resolveDictationMorphedLayout,
   type DictationDockMode,
   type MobileDictationDockMetrics,
 } from "@t3tools/client-runtime/voice-input";
@@ -56,12 +57,56 @@ const AnimatedGlassSurface = Animated.createAnimatedComponent(GlassSurface);
 type TriggerMode = Extract<DictationDockMode, { readonly kind: "trigger" }>;
 type MorphedMode = Extract<DictationDockMode, { readonly kind: "morphed-waveform" }>;
 
-function MorphedActionCircle(props: {
+function MorphedCancelButton(props: {
   readonly accessibilityLabel: string;
-  readonly icon: AppSymbolName;
   readonly size: number;
   readonly iconSize: number;
-  readonly variant: "ghost" | "secondary" | "primary";
+  readonly isSpatialVision: boolean;
+  readonly onPress: PressableProps["onPress"];
+}) {
+  return (
+    <Pressable
+      testID="dictation-morph-cancel"
+      accessibilityLabel={props.accessibilityLabel}
+      accessibilityRole="button"
+      onPress={props.onPress}
+      style={({ pressed }) => ({
+        width: props.size,
+        height: props.size,
+        opacity: pressed ? (props.isSpatialVision ? 0.72 : 0.68) : 1,
+      })}
+      className="shrink-0 items-center justify-center rounded-full"
+    >
+      <HoverEffect shape="circle" effect="highlight" enabled />
+      <View
+        pointerEvents="none"
+        style={{ width: props.size, height: props.size }}
+        className={cn(
+          "items-center justify-center rounded-full",
+          props.isSpatialVision && "border border-border-subtle bg-subtle",
+        )}
+      >
+        <SymbolView
+          name="xmark"
+          size={props.iconSize}
+          weight="medium"
+          tintColorClassName="accent-icon-muted"
+          type="monochrome"
+        />
+      </View>
+    </Pressable>
+  );
+}
+
+function MorphedActionTile(props: {
+  readonly testID?: string;
+  readonly accessibilityLabel: string;
+  readonly icon: AppSymbolName;
+  readonly width: number;
+  readonly height: number;
+  readonly cornerRadius: number;
+  readonly iconSize: number;
+  readonly variant: "secondary" | "primary";
   readonly disabled?: boolean;
   readonly loading?: boolean;
   readonly onPress: PressableProps["onPress"];
@@ -70,19 +115,15 @@ function MorphedActionCircle(props: {
   readonly onTouchStart?: PressableProps["onTouchStart"];
   readonly android_disableSound?: PressableProps["android_disableSound"];
 }) {
-  const isVision = props.size >= 52;
-  const circleVisualSize =
-    props.variant === "ghost" ? props.size : isVision ? 46 : props.size >= 44 ? 42 : 34;
-
   const isDisabled = props.disabled === true;
   const isLoading = props.loading === true;
   return (
     <Pressable
+      testID={props.testID}
       accessibilityLabel={props.accessibilityLabel}
       accessibilityRole="button"
       accessibilityState={{ busy: isLoading, disabled: isDisabled && !isLoading }}
       disabled={isDisabled && !isLoading}
-      {...(props.size < 44 ? { hitSlop: 6 } : {})}
       onPress={isDisabled || isLoading ? undefined : props.onPress}
       {...(props.onLongPress !== undefined ? { onLongPress: props.onLongPress } : {})}
       {...(props.onTouchStart !== undefined ? { onTouchStart: props.onTouchStart } : {})}
@@ -90,62 +131,51 @@ function MorphedActionCircle(props: {
         ? { android_disableSound: props.android_disableSound }
         : {})}
       style={({ pressed }) => ({
-        width: props.size,
-        height: props.size,
-        opacity: isDisabled && !isLoading ? 0.38 : pressed ? (isVision ? 0.72 : 0.7) : 1,
+        width: props.width,
+        height: props.height,
+        borderRadius: props.cornerRadius,
+        borderCurve: "continuous",
+        opacity: isDisabled && !isLoading ? 0.38 : pressed ? 0.78 : 1,
+        transform: [{ scale: pressed && !(isDisabled || isLoading) ? 0.97 : 1 }],
       })}
-      className="shrink-0 items-center justify-center rounded-full"
+      className={cn(
+        "shrink-0 items-center justify-center",
+        props.variant === "primary"
+          ? isDisabled && !isLoading
+            ? "bg-foreground/12"
+            : "bg-primary"
+          : "border border-secondary-border bg-secondary",
+      )}
     >
-      <HoverEffect shape="circle" effect="highlight" enabled={!(isDisabled && !isLoading)} />
-      {props.loading ? (
-        <View
-          pointerEvents="none"
-          style={{ width: circleVisualSize, height: circleVisualSize }}
-          className={cn(
-            "items-center justify-center rounded-full",
-            props.variant === "primary" && "bg-primary",
-          )}
-        >
-          <AppActivityIndicator
-            size="small"
-            colorClassName={
-              props.variant === "primary" ? "accent-primary-foreground" : "accent-icon-muted"
-            }
-          />
-        </View>
-      ) : (
-        <View
-          pointerEvents="none"
-          style={{ width: circleVisualSize, height: circleVisualSize }}
-          className={cn(
-            "items-center justify-center rounded-full",
+      <HoverEffect
+        shape="rect"
+        cornerRadius={props.cornerRadius}
+        effect="highlight"
+        enabled={!(isDisabled && !isLoading)}
+      />
+      {isLoading ? (
+        <AppActivityIndicator
+          size="small"
+          colorClassName={
             props.variant === "primary"
-              ? props.disabled
-                ? "bg-foreground/12"
-                : "bg-primary"
-              : props.variant === "secondary"
-                ? "border border-secondary-border bg-secondary"
-                : isVision
-                  ? "border border-border-subtle bg-subtle"
-                  : undefined,
-          )}
-        >
-          <SymbolView
-            name={props.icon}
-            size={props.iconSize}
-            weight={props.variant === "primary" ? "semibold" : "medium"}
-            tintColorClassName={
-              props.variant === "primary"
-                ? props.disabled
-                  ? "accent-foreground"
-                  : "accent-primary-foreground"
-                : props.variant === "secondary"
-                  ? "accent-secondary-foreground"
-                  : "accent-icon-muted"
-            }
-            type="monochrome"
-          />
-        </View>
+              ? "accent-primary-foreground"
+              : "accent-secondary-foreground"
+          }
+        />
+      ) : (
+        <SymbolView
+          name={props.icon}
+          size={props.iconSize}
+          weight="semibold"
+          tintColorClassName={
+            props.variant === "primary"
+              ? isDisabled
+                ? "accent-foreground"
+                : "accent-primary-foreground"
+              : "accent-secondary-foreground"
+          }
+          type="monochrome"
+        />
       )}
     </Pressable>
   );
@@ -273,15 +303,21 @@ export function DictationMorphDock(props: {
   const morphedMode = isMorphed ? props.mode : null;
   const triggerMode = !isMorphed ? props.mode : null;
 
+  const morphedLayout = resolveDictationMorphedLayout(props.metrics, props.rowWidth);
+
   const targetWidth = isMorphed
     ? props.rowWidth > 0
       ? props.rowWidth
       : props.metrics.triggerWidth
     : props.metrics.triggerWidth;
-  const targetHeight = isMorphed ? props.metrics.morphedHeight : props.metrics.triggerHeight;
+  const targetHeight = isMorphed ? morphedLayout.barHeight : props.metrics.triggerHeight;
+  const targetRadius = isMorphed
+    ? morphedLayout.barCornerRadius
+    : props.metrics.triggerCornerRadius;
 
   const widthSV = useSharedValue(props.metrics.triggerWidth);
   const heightSV = useSharedValue(props.metrics.triggerHeight);
+  const radiusSV = useSharedValue(props.metrics.triggerCornerRadius);
   const morphedSV = useSharedValue(0);
   const pressScaleSV = useSharedValue(1);
   const prevMorphedRef = useRef<boolean>(false);
@@ -297,6 +333,7 @@ export function DictationMorphDock(props: {
       widthSV.set(withSpring(targetWidth, MORPH_SPRING));
     }
     heightSV.set(withSpring(targetHeight, MORPH_SPRING));
+    radiusSV.set(withSpring(targetRadius, MORPH_SPRING));
     morphedSV.set(withSpring(isMorphed ? 1 : 0, MORPH_SPRING));
     if (isMorphed) {
       pressScaleSV.set(withSpring(1, PRESS_SPRING));
@@ -305,27 +342,26 @@ export function DictationMorphDock(props: {
     isMorphed,
     targetWidth,
     targetHeight,
+    targetRadius,
     props.rowWidth,
     widthSV,
     heightSV,
+    radiusSV,
     morphedSV,
     pressScaleSV,
   ]);
 
-  const outerStyle = useAnimatedStyle(() => {
-    const height = heightSV.value;
-    return {
-      width: widthSV.value,
-      height,
-      borderRadius: height / 2,
-      borderCurve: "circular" as const,
-      transform: [{ scale: pressScaleSV.value }],
-    };
-  });
+  const outerStyle = useAnimatedStyle(() => ({
+    width: widthSV.value,
+    height: heightSV.value,
+    borderRadius: radiusSV.value,
+    borderCurve: "continuous" as const,
+    transform: [{ scale: pressScaleSV.value }],
+  }));
 
   const shapeStyle = useAnimatedStyle(() => ({
-    borderRadius: heightSV.value / 2,
-    borderCurve: "circular" as const,
+    borderRadius: radiusSV.value,
+    borderCurve: "continuous" as const,
   }));
 
   const triggerLayerStyle = useAnimatedStyle(() => ({
@@ -347,7 +383,6 @@ export function DictationMorphDock(props: {
     : gt`Start dictation`;
 
   const retryPending = triggerMode?.retryPending === true;
-  const actionSize = props.metrics.morphedActionSize;
   const isVision = props.metrics.isSpatialVision;
   const elapsedText = formatDictationElapsed(props.elapsedSeconds);
   const preparingOrRecoveringStatus =
@@ -360,11 +395,14 @@ export function DictationMorphDock(props: {
       : (props.statusLabel ?? gt({ context: "voice input status" })`Transcribing`);
 
   const sendButton = morphedMode ? (
-    <MorphedActionCircle
+    <MorphedActionTile
+      testID="dictation-morph-send"
       accessibilityLabel={props.sendAccessibilityLabel}
       icon={props.sendPresentation.icon}
-      size={actionSize}
-      iconSize={isVision ? 20 : props.metrics.morphedHeight >= 68 ? 19 : 16}
+      width={morphedLayout.actionButtonWidth}
+      height={morphedLayout.actionButtonHeight}
+      cornerRadius={morphedLayout.actionCornerRadius}
+      iconSize={morphedLayout.sendIconSize}
       variant="primary"
       disabled={!morphedMode.canSend}
       loading={morphedMode.sendPending}
@@ -401,6 +439,10 @@ export function DictationMorphDock(props: {
     ) : (
       sendButton
     );
+
+  const showsSendAction =
+    morphedMode !== null && (morphedMode.phase === "recording" || morphedMode.sendPending);
+  const showsStopAction = morphedMode?.canStop === true;
 
   return (
     <Animated.View
@@ -477,109 +519,138 @@ export function DictationMorphDock(props: {
         </Pressable>
       </Animated.View>
 
-      {/* Morphed Live Waveform Capsule Layer */}
+      {/* Morphed Live Waveform Layer */}
       {morphedMode ? (
         <Animated.View
           testID="dictation-morph-waveform"
           pointerEvents="auto"
-          className={cn(
-            "flex-1 flex-row items-center",
-            isVision
-              ? "gap-2.5 px-2.5"
-              : props.metrics.morphedHeight >= 68
-                ? "gap-2 px-2.5"
-                : "gap-1.5 px-2",
-          )}
-          style={waveformLayerStyle}
+          style={[
+            {
+              flex: 1,
+              flexDirection: "row",
+              alignItems: "center",
+              padding: morphedLayout.barPadding,
+              gap: morphedLayout.sectionGap,
+            },
+            waveformLayerStyle,
+          ]}
         >
-          {morphedMode.canCancel ? (
-            <MorphedActionCircle
-              accessibilityLabel={gt`Cancel dictation`}
-              icon="xmark"
-              size={actionSize}
-              iconSize={isVision ? 18 : 16}
-              variant="ghost"
-              onPress={props.onCancel}
-            />
-          ) : null}
-
-          <View className="min-w-0 flex-1 flex-row items-center gap-2">
-            {morphedMode.showsLiveBars ? (
-              <VoiceWaveform
-                audioLevels={props.audioLevels}
-                height={props.metrics.waveformBarHeight}
+          <View
+            style={{
+              flex: 1,
+              minWidth: 0,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: morphedLayout.cancelGap,
+            }}
+          >
+            {morphedMode.canCancel ? (
+              <MorphedCancelButton
+                accessibilityLabel={gt`Cancel dictation`}
+                size={morphedLayout.cancelSize}
+                iconSize={morphedLayout.cancelIconSize}
+                isSpatialVision={isVision}
+                onPress={props.onCancel}
               />
-            ) : morphedMode.holdsDimmedWaveform ? (
-              <View
-                accessible
-                accessibilityLiveRegion="polite"
-                accessibilityLabel={dimmedStatusLabel}
-                className="min-w-0 flex-1 flex-row items-center gap-2"
-              >
-                <View className="min-w-0 flex-1 opacity-45">
-                  <VoiceWaveform
-                    audioLevels={props.audioLevels}
-                    height={props.metrics.waveformBarHeight}
-                  />
-                </View>
-                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-              </View>
-            ) : (
-              <View
-                accessible
-                accessibilityLiveRegion="polite"
-                accessibilityLabel={preparingOrRecoveringStatus}
-                className="min-w-0 flex-1 flex-row items-center justify-center gap-2"
-              >
-                <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
-                <Text
-                  numberOfLines={1}
-                  className="shrink text-sm font-t3-medium text-foreground-muted"
-                >
-                  {preparingOrRecoveringStatus}
-                </Text>
-              </View>
-            )}
-          </View>
+            ) : null}
 
-          {morphedMode.phase === "recording" ? (
-            <Text
-              accessibilityLabel={elapsedText}
-              className={cn(
-                "shrink-0 font-t3-medium text-foreground-muted",
-                isVision ? "text-sm" : "text-xs",
+            <View className="min-w-0 flex-1 justify-center">
+              {morphedMode.showsLiveBars ? (
+                <View className="min-w-0 items-center justify-center gap-1">
+                  <View className="w-full flex-row items-center">
+                    <VoiceWaveform
+                      audioLevels={props.audioLevels}
+                      height={morphedLayout.waveformBarHeight}
+                    />
+                  </View>
+                  <Text
+                    accessibilityLabel={elapsedText}
+                    numberOfLines={1}
+                    className={cn(
+                      "font-t3-medium text-foreground-muted",
+                      isVision ? "text-sm" : "text-xs",
+                    )}
+                    style={{ fontVariant: ["tabular-nums"] }}
+                  >
+                    {elapsedText}
+                  </Text>
+                </View>
+              ) : morphedMode.holdsDimmedWaveform ? (
+                <View
+                  accessible
+                  accessibilityLiveRegion="polite"
+                  accessibilityLabel={dimmedStatusLabel}
+                  className="min-w-0 flex-row items-center gap-2"
+                >
+                  <View className="min-w-0 flex-1 flex-row items-center opacity-45">
+                    <VoiceWaveform
+                      audioLevels={props.audioLevels}
+                      height={morphedLayout.waveformBarHeight}
+                    />
+                  </View>
+                  {!morphedMode.sendPending ? (
+                    <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                  ) : null}
+                </View>
+              ) : (
+                <View
+                  accessible
+                  accessibilityLiveRegion="polite"
+                  accessibilityLabel={preparingOrRecoveringStatus}
+                  className="min-w-0 flex-row items-center justify-center gap-2"
+                >
+                  <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                  <Text
+                    numberOfLines={1}
+                    className="shrink text-sm font-t3-medium text-foreground-muted"
+                  >
+                    {preparingOrRecoveringStatus}
+                  </Text>
+                </View>
               )}
-              style={{ fontVariant: ["tabular-nums"] }}
-            >
-              {elapsedText}
-            </Text>
-          ) : null}
+            </View>
+          </View>
 
           {morphedMode.canSkipPostProcessing && props.onSkipPostProcessing ? (
             <Pressable
               accessibilityLabel={gt({ context: "verb, skips cleaning up the transcript" })`Skip`}
               accessibilityRole="button"
               onPress={props.onSkipPostProcessing}
-              className="h-[36px] shrink-0 items-center justify-center rounded-full border border-border-subtle bg-subtle px-3 active:opacity-70"
+              className="h-[44px] shrink-0 items-center justify-center rounded-full border border-border-subtle bg-subtle px-4 active:opacity-70"
             >
               <HoverEffect shape="capsule" effect="highlight" />
-              <Text className="text-xs font-t3-semibold text-foreground">
+              <Text className="text-sm font-t3-semibold text-foreground">
                 {gt({ context: "verb, skips cleaning up the transcript" })`Skip`}
               </Text>
             </Pressable>
           ) : null}
 
-          {morphedMode.phase === "recording" || morphedMode.sendPending ? sendControl : null}
+          {showsSendAction || showsStopAction ? (
+            <View
+              testID="dictation-morph-actions"
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: morphedLayout.actionGap,
+                flexShrink: 0,
+              }}
+            >
+              {showsSendAction ? sendControl : null}
 
-          {morphedMode.canStop ? (
-            <MorphedActionCircle
-              accessibilityLabel={gt`Stop voice input`}
-              icon="stop.fill"
-              size={actionSize}
-              iconSize={isVision ? 18 : 15}
-              variant="secondary"
-              onPress={props.onStop}
-            />
+              {showsStopAction ? (
+                <MorphedActionTile
+                  testID="dictation-morph-stop"
+                  accessibilityLabel={gt`Stop voice input`}
+                  icon="stop.fill"
+                  width={morphedLayout.actionButtonWidth}
+                  height={morphedLayout.actionButtonHeight}
+                  cornerRadius={morphedLayout.actionCornerRadius}
+                  iconSize={morphedLayout.stopIconSize}
+                  variant="secondary"
+                  onPress={props.onStop}
+                />
+              ) : null}
+            </View>
           ) : null}
         </Animated.View>
       ) : null}

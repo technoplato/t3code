@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  DICTATION_MORPH_LARGE_BAR_HEIGHT,
+  DICTATION_MORPH_LARGE_MAX_ACTION_BUTTON_WIDTH,
+  DICTATION_MORPH_MIN_TOUCH_TARGET,
+  DICTATION_MORPH_PHONE_BAR_HEIGHT,
+  DICTATION_MORPH_PHONE_MAX_ACTION_BUTTON_WIDTH,
+  DICTATION_MORPH_VISION_BAR_HEIGHT,
   formatDictationElapsed,
   resolveDictationDockMode,
+  resolveDictationMorphedLayout,
   resolveMobileDictationDockMetrics,
   type DictationDockInput,
 } from "./dictationMorph.ts";
@@ -361,7 +368,7 @@ describe("formatDictationElapsed", () => {
 });
 
 describe("resolveMobileDictationDockMetrics", () => {
-  it("returns exact oversized sizing across phone, iPad/Duo portrait, and Vision Pro", () => {
+  it("returns exact oversized trigger and ~2x morphed bar sizing across phone, iPad/Duo portrait, and Vision Pro", () => {
     expect(
       resolveMobileDictationDockMetrics({ posture: "phone", emphasis: "oversized-primary" }),
     ).toMatchObject({
@@ -369,8 +376,10 @@ describe("resolveMobileDictationDockMetrics", () => {
       triggerHeight: 56,
       triggerCornerRadius: 28,
       triggerIconSize: 24,
-      morphedHeight: 56,
+      morphedHeight: DICTATION_MORPH_PHONE_BAR_HEIGHT,
       morphedCornerRadius: 28,
+      morphedActionSize: DICTATION_MORPH_MIN_TOUCH_TARGET,
+      waveformBarHeight: 36,
       isSpatialVision: false,
     });
 
@@ -379,7 +388,7 @@ describe("resolveMobileDictationDockMetrics", () => {
     ).toMatchObject({
       triggerWidth: 56,
       triggerHeight: 56,
-      morphedHeight: 56,
+      morphedHeight: DICTATION_MORPH_PHONE_BAR_HEIGHT,
     });
 
     expect(
@@ -392,9 +401,10 @@ describe("resolveMobileDictationDockMetrics", () => {
       triggerHeight: 68,
       triggerCornerRadius: 34,
       triggerIconSize: 28,
-      morphedHeight: 68,
-      morphedCornerRadius: 34,
-      waveformBarHeight: 32,
+      morphedHeight: DICTATION_MORPH_LARGE_BAR_HEIGHT,
+      morphedCornerRadius: 30,
+      morphedActionSize: 48,
+      waveformBarHeight: 38,
     });
 
     expect(
@@ -404,10 +414,120 @@ describe("resolveMobileDictationDockMetrics", () => {
       triggerHeight: 72,
       triggerCornerRadius: 36,
       gap: 12,
-      morphedHeight: 68,
-      morphedActionSize: 56,
+      morphedHeight: DICTATION_MORPH_VISION_BAR_HEIGHT,
+      morphedCornerRadius: 32,
+      morphedActionSize: 60,
       orbSize: 64,
       isSpatialVision: true,
     });
+  });
+});
+
+describe("resolveDictationMorphedLayout", () => {
+  it("sizes Send + Stop at ~2x height and ~50% bar width on 375pt, 390pt, and 402pt iPhones with zero left-side overlap", () => {
+    const phoneMetrics = resolveMobileDictationDockMetrics({
+      posture: "phone",
+      emphasis: "oversized-primary",
+    });
+
+    for (const { viewport, rowWidth, expectedButtonWidth, expectedGroupWidth } of [
+      { viewport: 375, rowWidth: 351, expectedButtonWidth: 84, expectedGroupWidth: 176 },
+      { viewport: 390, rowWidth: 366, expectedButtonWidth: 87, expectedGroupWidth: 182 },
+      { viewport: 402, rowWidth: 378, expectedButtonWidth: 90, expectedGroupWidth: 188 },
+    ]) {
+      const layout = resolveDictationMorphedLayout(phoneMetrics, rowWidth);
+      expect(layout.barHeight, `viewport ${viewport}pt bar height`).toBe(92);
+      expect(layout.actionButtonHeight, `viewport ${viewport}pt button height`).toBe(76);
+      expect(layout.actionCornerRadius, `viewport ${viewport}pt concentric corner radius`).toBe(20);
+      expect(layout.actionButtonWidth, `viewport ${viewport}pt button width`).toBe(
+        expectedButtonWidth,
+      );
+      expect(layout.actionGroupWidth, `viewport ${viewport}pt group width`).toBe(
+        expectedGroupWidth,
+      );
+      const share = layout.actionGroupWidth / rowWidth;
+      expect(share, `viewport ${viewport}pt width share`).toBeGreaterThanOrEqual(0.48);
+      expect(share, `viewport ${viewport}pt width share`).toBeLessThanOrEqual(0.51);
+      expect(layout.cancelSize, `viewport ${viewport}pt cancel target`).toBeGreaterThanOrEqual(44);
+      expect(
+        layout.waveformRegionWidth,
+        `viewport ${viewport}pt waveform width`,
+      ).toBeGreaterThanOrEqual(100);
+      expect(
+        layout.barPadding * 2 +
+          layout.cancelSize +
+          layout.cancelGap +
+          layout.waveformRegionWidth +
+          layout.sectionGap +
+          layout.actionGroupWidth,
+        `viewport ${viewport}pt total horizontal budget`,
+      ).toBe(rowWidth);
+    }
+  });
+
+  it("preserves clean non-overlapping room down to 320pt split-view panes", () => {
+    const phoneMetrics = resolveMobileDictationDockMetrics({
+      posture: "phone",
+      emphasis: "oversized-primary",
+    });
+    const layout = resolveDictationMorphedLayout(phoneMetrics, 296);
+    expect(layout.actionButtonWidth).toBe(70);
+    expect(layout.actionButtonHeight).toBe(76);
+    expect(layout.cancelSize).toBe(44);
+    expect(layout.waveformRegionWidth).toBeGreaterThanOrEqual(70);
+    expect(
+      layout.barPadding * 2 + layout.leftRegionWidth + layout.sectionGap + layout.actionGroupWidth,
+    ).toBe(296);
+  });
+
+  it("caps Send and Stop widths gracefully on wide phone landscape, iPad, and Vision Pro", () => {
+    const phoneMetrics = resolveMobileDictationDockMetrics({
+      posture: "phone",
+      emphasis: "oversized-primary",
+    });
+    const landscape = resolveDictationMorphedLayout(phoneMetrics, 700);
+    expect(landscape.actionButtonWidth).toBe(DICTATION_MORPH_PHONE_MAX_ACTION_BUTTON_WIDTH);
+    expect(landscape.actionGroupWidth).toBe(256);
+    expect(landscape.waveformRegionWidth).toBeGreaterThan(300);
+
+    const padMetrics = resolveMobileDictationDockMetrics({
+      posture: "pad",
+      emphasis: "oversized-primary",
+      usesLargeControls: true,
+    });
+    const padHalfSplit = resolveDictationMorphedLayout(padMetrics, 480);
+    expect(padHalfSplit.barHeight).toBe(96);
+    expect(padHalfSplit.actionButtonHeight).toBe(80);
+    expect(padHalfSplit.actionButtonWidth).toBe(116);
+    expect(padHalfSplit.actionGroupWidth / 480).toBeCloseTo(0.5, 2);
+
+    const padFull = resolveDictationMorphedLayout(padMetrics, 736);
+    expect(padFull.actionButtonWidth).toBe(DICTATION_MORPH_LARGE_MAX_ACTION_BUTTON_WIDTH);
+    expect(padFull.actionButtonHeight).toBe(80);
+    expect(padFull.actionCornerRadius).toBe(22);
+    expect(padFull.actionGroupWidth).toBe(280);
+    expect(padFull.cancelSize).toBe(48);
+
+    const visionMetrics = resolveMobileDictationDockMetrics({
+      posture: "vision",
+      emphasis: "oversized-primary",
+    });
+    const vision = resolveDictationMorphedLayout(visionMetrics, 680);
+    expect(vision.barHeight).toBe(100);
+    expect(vision.actionButtonHeight).toBe(80);
+    expect(vision.actionButtonWidth).toBe(DICTATION_MORPH_LARGE_MAX_ACTION_BUTTON_WIDTH);
+    expect(vision.cancelSize).toBe(60);
+    expect(vision.actionCornerRadius).toBe(22);
+  });
+
+  it("falls back safely when rowWidth has not been measured yet", () => {
+    const phoneMetrics = resolveMobileDictationDockMetrics({
+      posture: "phone",
+      emphasis: "oversized-primary",
+    });
+    const unmeasured = resolveDictationMorphedLayout(phoneMetrics, 0);
+    expect(unmeasured.actionButtonWidth).toBe(87);
+    expect(unmeasured.actionButtonHeight).toBe(76);
+    expect(unmeasured.cancelSize).toBe(44);
   });
 });

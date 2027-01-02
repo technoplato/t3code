@@ -1,5 +1,6 @@
 import {
   formatDictationElapsed,
+  resolveDictationMorphedLayout,
   type DictationDockMode,
   type MobileDictationDockMetrics,
 } from "@t3tools/client-runtime/voice-input";
@@ -75,44 +76,96 @@ function DockGlassBackdrop(props: {
   );
 }
 
-function MorphedActionButton(props: {
-  readonly icon: string;
+function MorphedCancelButton(props: {
   readonly title: string;
   readonly size: number;
   readonly iconSize: number;
-  readonly variant: "ghost" | "secondary" | "primary";
+  readonly isSpatialVision: boolean;
+  readonly onPress: () => void;
+}) {
+  const theme = useTheme();
+  const buttonLayout = {
+    width: props.size,
+    height: props.size,
+    justifyContent: "center",
+    alignItems: "center",
+  } as const;
+
+  return (
+    <SpringMorphView
+      animateMorph={false}
+      hoverEnabled
+      hoverShape="circle"
+      hoverEffect="highlight"
+      layout={buttonLayout}
+    >
+      <Pressable onPress={props.onPress} accessibilityTitle={props.title} layout={buttonLayout}>
+        <View
+          layout={{
+            width: props.size,
+            height: props.size,
+            justifyContent: "center",
+            alignItems: "center",
+            ...(props.isSpatialVision ? { borderWidth: 1 } : {}),
+          }}
+          style={{
+            cornerRadius: props.size / 2,
+            ...(props.isSpatialVision
+              ? { background: theme.subtle, borderColor: theme.borderSubtle }
+              : {}),
+          }}
+        >
+          <Icon name="xmark" size={props.iconSize} color={theme.iconMuted} />
+        </View>
+      </Pressable>
+    </SpringMorphView>
+  );
+}
+
+function MorphedActionTile(props: {
+  readonly icon: string;
+  readonly title: string;
+  readonly width: number;
+  readonly height: number;
+  readonly cornerRadius: number;
+  readonly iconSize: number;
+  readonly variant: "secondary" | "primary";
   readonly disabled?: boolean;
   readonly busy?: boolean;
   readonly onPress: () => void;
   readonly menu?: React.ReactNode;
 }) {
   const theme = useTheme();
+  const [pressed, setPressed] = useState(false);
   const busy = props.busy === true;
   const enabled = props.disabled !== true && !busy;
-  const isVision = props.size >= 52;
-  const visualSize =
-    props.variant === "ghost" ? props.size : isVision ? 46 : props.size >= 44 ? 42 : 34;
+  const [prevEnabled, setPrevEnabled] = useState(enabled);
+  if (prevEnabled !== enabled) {
+    setPrevEnabled(enabled);
+    if (!enabled) setPressed(false);
+  }
+
+  const tileLayout = {
+    width: props.width,
+    height: props.height,
+    justifyContent: "center",
+    alignItems: "center",
+  } as const;
 
   const content = (
     <View
       layout={{
-        width: visualSize,
-        height: visualSize,
+        width: props.width,
+        height: props.height,
         justifyContent: "center",
         alignItems: "center",
-        ...(props.variant === "secondary" || (props.variant === "ghost" && isVision)
-          ? { borderWidth: 1 }
-          : {}),
+        ...(props.variant === "secondary" ? { borderWidth: 1 } : {}),
       }}
       style={{
-        cornerRadius: visualSize / 2,
+        cornerRadius: props.cornerRadius,
         ...(props.variant === "primary"
           ? { background: enabled || busy ? theme.primary : theme.composerSendDisabled }
-          : props.variant === "secondary"
-            ? { background: theme.secondaryFill, borderColor: theme.secondaryFillBorder }
-            : isVision
-              ? { background: theme.subtle, borderColor: theme.borderSubtle }
-              : {}),
+          : { background: theme.secondaryFill, borderColor: theme.secondaryFillBorder }),
       }}
     >
       {busy ? (
@@ -126,43 +179,42 @@ function MorphedActionButton(props: {
               ? enabled
                 ? theme.primaryForeground
                 : theme.tertiary
-              : props.variant === "secondary"
-                ? theme.secondaryFillForeground
-                : theme.iconMuted
+              : theme.secondaryFillForeground
           }
         />
       )}
     </View>
   );
 
-  const buttonLayout = {
-    width: props.size,
-    height: props.size,
-    justifyContent: "center",
-    alignItems: "center",
-  } as const;
-
   return (
     <SpringMorphView
       animateMorph={false}
+      morphCornerRadius={props.cornerRadius}
+      pressed={pressed && enabled && !props.menu}
       hoverEnabled={enabled}
-      hoverShape="circle"
+      hoverShape="rect"
+      hoverCornerRadius={props.cornerRadius}
       hoverEffect="highlight"
-      layout={buttonLayout}
+      layout={tileLayout}
     >
       {props.menu ? (
-        <View layout={buttonLayout}>
+        <View layout={tileLayout}>
           {content}
           {props.menu}
         </View>
       ) : (
         <Pressable
+          onPressStart={() => {
+            if (enabled) setPressed(true);
+          }}
+          onPressCancel={() => setPressed(false)}
           onPress={() => {
+            setPressed(false);
             if (enabled) props.onPress();
           }}
           disabled={!enabled}
           accessibilityTitle={props.title}
-          layout={buttonLayout}
+          layout={tileLayout}
           style={enabled || busy ? undefined : { opacity: 0.4 }}
         >
           {content}
@@ -264,6 +316,7 @@ export function DictationOrbTrigger(props: {
 export function DictationMorphDock(props: {
   readonly mode: TriggerMode | MorphedMode;
   readonly metrics: MobileDictationDockMetrics;
+  readonly rowWidth: number;
   readonly getLevels: () => ReadonlyArray<number>;
   readonly subscribeLevels: (listener: (levels: ReadonlyArray<number>) => void) => () => void;
   readonly elapsedSeconds: number;
@@ -289,10 +342,10 @@ export function DictationMorphDock(props: {
   }
   const morphedMode = isMorphed ? props.mode : null;
   const triggerMode = !isMorphed ? props.mode : null;
-  const height = isMorphed ? props.metrics.morphedHeight : props.metrics.triggerHeight;
-  const radius = height / 2;
+  const morphedLayout = resolveDictationMorphedLayout(props.metrics, props.rowWidth);
+  const height = isMorphed ? morphedLayout.barHeight : props.metrics.triggerHeight;
+  const radius = isMorphed ? morphedLayout.barCornerRadius : props.metrics.triggerCornerRadius;
   const isVision = props.metrics.isSpatialVision;
-  const actionSize = props.metrics.morphedActionSize;
   const micIcon = Platform.OS === "ios" ? "mic.fill" : "mic";
 
   const triggerLabel = triggerMode
@@ -318,13 +371,18 @@ export function DictationMorphDock(props: {
         )
       : [];
 
+  const showsSendAction =
+    morphedMode !== null && (morphedMode.phase === "recording" || morphedMode.sendPending);
+  const showsStopAction = morphedMode?.canStop === true;
+
   return (
     <SpringMorphView
       animateMorph
       morphCornerRadius={radius}
       pressed={!isMorphed && pressed && triggerMode?.disabled !== true}
       hoverEnabled={!isMorphed && triggerMode?.disabled !== true}
-      hoverShape="capsule"
+      hoverShape={isMorphed ? "rect" : "capsule"}
+      hoverCornerRadius={radius}
       hoverEffect="lift"
       layout={
         isMorphed
@@ -394,86 +452,117 @@ export function DictationMorphDock(props: {
                 flex: 1,
                 flexDirection: "row",
                 alignItems: "center",
-                gap: isVision ? 10 : props.metrics.morphedHeight >= 68 ? 8 : 6,
-                paddingLeft: isVision ? 10 : 8,
-                paddingRight: isVision ? 10 : 8,
+                gap: morphedLayout.sectionGap,
+                paddingLeft: morphedLayout.barPadding,
+                paddingRight: morphedLayout.barPadding,
+                paddingTop: morphedLayout.barPadding,
+                paddingBottom: morphedLayout.barPadding,
               }}
             >
-              {morphedMode.canCancel ? (
-                <MorphedActionButton
-                  icon="xmark"
-                  title={m(msg("Cancel dictation"))}
-                  size={actionSize}
-                  iconSize={isVision ? 18 : 16}
-                  variant="ghost"
-                  onPress={props.onCancel}
-                />
-              ) : null}
-
               <View
                 layout={{
                   flex: 1,
                   minWidth: 0,
                   flexDirection: "row",
                   alignItems: "center",
-                  gap: 8,
+                  gap: morphedLayout.cancelGap,
                 }}
               >
-                {morphedMode.showsLiveBars ? (
-                  <LevelBarsView
-                    getLevels={props.getLevels}
-                    subscribeLevels={props.subscribeLevels}
-                    barWidth={2.5}
-                    barColor={theme.foreground}
-                    barAlpha={1}
-                    layout={{ flex: 1, height: props.metrics.waveformBarHeight }}
+                {morphedMode.canCancel ? (
+                  <MorphedCancelButton
+                    title={m(msg("Cancel dictation"))}
+                    size={morphedLayout.cancelSize}
+                    iconSize={morphedLayout.cancelIconSize}
+                    isSpatialVision={isVision}
+                    onPress={props.onCancel}
                   />
-                ) : morphedMode.holdsDimmedWaveform ? (
-                  <>
-                    <LevelBarsView
-                      getLevels={props.getLevels}
-                      barWidth={2.5}
-                      barColor={theme.foreground}
-                      barAlpha={0.45}
-                      layout={{ flex: 1, height: props.metrics.waveformBarHeight }}
-                    />
-                    <ActivityIndicator layout={{ width: 18, height: 18 }} />
-                  </>
-                ) : (
-                  <View
-                    layout={{
-                      flex: 1,
-                      flexDirection: "row",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: 8,
-                    }}
-                  >
-                    <ActivityIndicator layout={{ width: 18, height: 18 }} />
-                    <Text
-                      fontSize={14}
-                      color={theme.muted}
-                      numberOfLines={1}
-                      iosRenderer="core-text"
-                      layout={{ flexShrink: 1 }}
-                    >
-                      {statusText}
-                    </Text>
-                  </View>
-                )}
-              </View>
+                ) : null}
 
-              {morphedMode.phase === "recording" ? (
-                <Text
-                  fontSize={isVision ? 14 : 12}
-                  fontWeight="medium"
-                  color={theme.muted}
-                  numberOfLines={1}
-                  iosRenderer="core-text"
+                <View
+                  layout={{
+                    flex: 1,
+                    minWidth: 0,
+                    justifyContent: "center",
+                  }}
                 >
-                  {elapsedText}
-                </Text>
-              ) : null}
+                  {morphedMode.showsLiveBars ? (
+                    <View
+                      layout={{
+                        minWidth: 0,
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 4,
+                      }}
+                    >
+                      <View
+                        layout={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          alignSelf: "stretch",
+                        }}
+                      >
+                        <LevelBarsView
+                          getLevels={props.getLevels}
+                          subscribeLevels={props.subscribeLevels}
+                          barWidth={2.5}
+                          barColor={theme.foreground}
+                          barAlpha={1}
+                          layout={{ flex: 1, height: morphedLayout.waveformBarHeight }}
+                        />
+                      </View>
+                      <Text
+                        fontSize={isVision ? 14 : 12}
+                        fontWeight="medium"
+                        color={theme.muted}
+                        numberOfLines={1}
+                        iosRenderer="core-text"
+                      >
+                        {elapsedText}
+                      </Text>
+                    </View>
+                  ) : morphedMode.holdsDimmedWaveform ? (
+                    <View
+                      layout={{
+                        minWidth: 0,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <LevelBarsView
+                        getLevels={props.getLevels}
+                        barWidth={2.5}
+                        barColor={theme.foreground}
+                        barAlpha={0.45}
+                        layout={{ flex: 1, height: morphedLayout.waveformBarHeight }}
+                      />
+                      {!morphedMode.sendPending ? (
+                        <ActivityIndicator layout={{ width: 18, height: 18 }} />
+                      ) : null}
+                    </View>
+                  ) : (
+                    <View
+                      layout={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        gap: 8,
+                      }}
+                    >
+                      <ActivityIndicator layout={{ width: 18, height: 18 }} />
+                      <Text
+                        fontSize={14}
+                        color={theme.muted}
+                        numberOfLines={1}
+                        iosRenderer="core-text"
+                        layout={{ flexShrink: 1 }}
+                      >
+                        {statusText}
+                      </Text>
+                    </View>
+                  )}
+                </View>
+              </View>
 
               {morphedMode.canSkipPostProcessing && props.onSkipPostProcessing ? (
                 <SpringMorphView
@@ -481,7 +570,7 @@ export function DictationMorphDock(props: {
                   hoverEnabled
                   hoverShape="capsule"
                   hoverEffect="highlight"
-                  layout={{ height: 36, justifyContent: "center", alignItems: "center" }}
+                  layout={{ height: 44, justifyContent: "center", alignItems: "center" }}
                 >
                   <Pressable
                     onPress={props.onSkipPostProcessing}
@@ -489,64 +578,79 @@ export function DictationMorphDock(props: {
                       msg({ context: "verb, skips cleaning up the transcript" })`Skip`,
                     )}
                     layout={{
-                      height: 36,
-                      paddingLeft: 12,
-                      paddingRight: 12,
+                      height: 44,
+                      paddingLeft: 14,
+                      paddingRight: 14,
                       justifyContent: "center",
                       alignItems: "center",
                       borderWidth: 1,
                     }}
                     style={{
-                      cornerRadius: 18,
+                      cornerRadius: 22,
                       background: theme.subtle,
                       borderColor: theme.borderSubtle,
                     }}
                   >
-                    <Text fontSize={12} fontWeight="semibold" color={theme.foreground}>
+                    <Text fontSize={14} fontWeight="semibold" color={theme.foreground}>
                       {m(msg({ context: "verb, skips cleaning up the transcript" })`Skip`)}
                     </Text>
                   </Pressable>
                 </SpringMorphView>
               ) : null}
 
-              {morphedMode.phase === "recording" || morphedMode.sendPending ? (
-                <MorphedActionButton
-                  icon={props.sendPresentation.icon}
-                  title={props.sendPresentation.label}
-                  size={actionSize}
-                  iconSize={isVision ? 20 : props.metrics.morphedHeight >= 68 ? 19 : 16}
-                  variant="primary"
-                  disabled={!morphedMode.canSend}
-                  busy={morphedMode.sendPending}
-                  onPress={() => props.onSend()}
-                  menu={
-                    morphedMode.canSend && followUpActions.length > 0 ? (
-                      <MenuOverlay
-                        accessibilityTitle={m(msg("Choose how to send this message"))}
-                        items={followUpActions.map((action) => ({
-                          id: action,
-                          title: m(FOLLOW_UP_ACTION_LABEL[action]),
-                          subtitle: m(FOLLOW_UP_ACTION_SUBTITLE[action]),
-                          group: "",
-                          on: action === props.sendPresentation.action,
-                        }))}
-                        onSelect={(id) => props.onSend(id as ActiveTurnComposerAction)}
-                        onPress={() => props.onSend()}
-                      />
-                    ) : null
-                  }
-                />
-              ) : null}
+              {showsSendAction || showsStopAction ? (
+                <View
+                  layout={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: morphedLayout.actionGap,
+                    flexShrink: 0,
+                  }}
+                >
+                  {showsSendAction ? (
+                    <MorphedActionTile
+                      icon={props.sendPresentation.icon}
+                      title={props.sendPresentation.label}
+                      width={morphedLayout.actionButtonWidth}
+                      height={morphedLayout.actionButtonHeight}
+                      cornerRadius={morphedLayout.actionCornerRadius}
+                      iconSize={morphedLayout.sendIconSize}
+                      variant="primary"
+                      disabled={!morphedMode.canSend}
+                      busy={morphedMode.sendPending}
+                      onPress={() => props.onSend()}
+                      menu={
+                        morphedMode.canSend && followUpActions.length > 0 ? (
+                          <MenuOverlay
+                            accessibilityTitle={m(msg("Choose how to send this message"))}
+                            items={followUpActions.map((action) => ({
+                              id: action,
+                              title: m(FOLLOW_UP_ACTION_LABEL[action]),
+                              subtitle: m(FOLLOW_UP_ACTION_SUBTITLE[action]),
+                              group: "",
+                              on: action === props.sendPresentation.action,
+                            }))}
+                            onSelect={(id) => props.onSend(id as ActiveTurnComposerAction)}
+                            onPress={() => props.onSend()}
+                          />
+                        ) : null
+                      }
+                    />
+                  ) : null}
 
-              {morphedMode.canStop ? (
-                <MorphedActionButton
-                  icon="stop.fill"
-                  title={m(msg("Stop voice input"))}
-                  size={actionSize}
-                  iconSize={isVision ? 18 : 15}
-                  variant="secondary"
-                  onPress={props.onStop}
-                />
+                  {showsStopAction ? (
+                    <MorphedActionTile
+                      icon="stop.fill"
+                      title={m(msg("Stop voice input"))}
+                      width={morphedLayout.actionButtonWidth}
+                      height={morphedLayout.actionButtonHeight}
+                      cornerRadius={morphedLayout.actionCornerRadius}
+                      iconSize={morphedLayout.stopIconSize}
+                      variant="secondary"
+                      onPress={props.onStop}
+                    />
+                  ) : null}
+                </View>
               ) : null}
             </View>
           )}

@@ -404,4 +404,69 @@ describe("ComposerDictationMorphDock", () => {
 
     expect(animateSpy).not.toHaveBeenCalled();
   });
+
+  it("renders ~2x-tall bar with ~50% Send+Stop targets at 375/390/402px and caps width cleanly on wide desktop/iPad", async () => {
+    const callbacks = setup();
+
+    for (const rowWidth of [351, 366, 378]) {
+      await using screen = await render(
+        <div style={{ width: `${rowWidth}px` }}>
+          {renderDock({ phase: "recording", recordingStartedAt: 0 }, callbacks)}
+        </div>,
+      );
+
+      const dock = screen.container.querySelector('[data-chat-dictation-dock="morphed-waveform"]')!;
+      const cancel = screen.getByRole("button", { name: "Cancel dictation" }).element();
+      const send = screen.getByRole("button", { name: "Submit message" }).element();
+      const stop = screen.getByRole("button", { name: "Stop voice input" }).element();
+      const actions = screen.container.querySelector('[data-chat-dictation-actions="true"]')!;
+      const canvas = screen.container.querySelector("canvas")!;
+
+      const dockRect = dock.getBoundingClientRect();
+      const cancelRect = cancel.getBoundingClientRect();
+      const sendRect = send.getBoundingClientRect();
+      const stopRect = stop.getBoundingClientRect();
+      const actionsRect = actions.getBoundingClientRect();
+      const canvasRect = canvas.getBoundingClientRect();
+
+      expect(dockRect.height).toBeGreaterThanOrEqual(92);
+      expect(cancelRect.width).toBeGreaterThanOrEqual(44);
+      expect(cancelRect.height).toBeGreaterThanOrEqual(44);
+      expect(sendRect.height).toBeGreaterThanOrEqual(76);
+      expect(stopRect.height).toBeGreaterThanOrEqual(76);
+
+      // Send + Stop span ~48-51% of the bar width on phones.
+      const share = actionsRect.width / dockRect.width;
+      expect(share).toBeGreaterThanOrEqual(0.48);
+      expect(share).toBeLessThanOrEqual(0.51);
+
+      // Clean non-overlapping left-to-right layout with Stop rightmost after Send.
+      expect(cancelRect.right).toBeLessThanOrEqual(canvasRect.left + 1);
+      expect(canvasRect.width).toBeGreaterThanOrEqual(80);
+      expect(canvasRect.right).toBeLessThanOrEqual(sendRect.left + 1);
+      expect(sendRect.right).toBeLessThanOrEqual(stopRect.left + 1);
+      expect(stopRect.right).toBeLessThanOrEqual(dockRect.right + 1);
+    }
+
+    // Wide iPad / desktop container caps the Send + Stop action group cleanly.
+    await using wideScreen = await render(
+      <div style={{ width: "736px" }}>
+        {renderDock({ phase: "recording", recordingStartedAt: 0 }, callbacks)}
+      </div>,
+    );
+    const wideActionsRect = wideScreen.container
+      .querySelector('[data-chat-dictation-actions="true"]')!
+      .getBoundingClientRect();
+    const wideSendRect = wideScreen
+      .getByRole("button", { name: "Submit message" })
+      .element()
+      .getBoundingClientRect();
+    const wideStopRect = wideScreen
+      .getByRole("button", { name: "Stop voice input" })
+      .element()
+      .getBoundingClientRect();
+    expect(wideActionsRect.width).toBeLessThanOrEqual(264.5);
+    expect(wideSendRect.width).toBeGreaterThanOrEqual(120);
+    expect(wideStopRect.width).toBeGreaterThanOrEqual(120);
+  });
 });

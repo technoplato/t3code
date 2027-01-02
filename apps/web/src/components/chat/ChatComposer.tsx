@@ -5672,7 +5672,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               ? undefined
               : isDictationDockedBelowDraft
                 ? "flex flex-col gap-2"
-                : "flex items-end gap-2 sm:items-stretch sm:gap-2.5",
+                : cn(
+                    "flex items-end gap-2 sm:items-stretch sm:gap-2.5",
+                    isDictationReplacingComposer && "min-h-[92px] sm:min-h-[96px]",
+                  ),
         )}
       >
         {dictationNotice}
@@ -6288,7 +6291,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           <div
             className={cn(
               isDictationReplacingComposer
-                ? "absolute inset-0 z-20 flex items-center"
+                ? "absolute inset-0 z-20 flex items-end"
                 : isDictationDockedBelowDraft
                   ? "w-full"
                   : isFullscreen

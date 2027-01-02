@@ -2764,6 +2764,7 @@ export const Composer = memo(function Composer(props: {
           <DictationMorphDock
             mode={dictationDockMode}
             metrics={dictationMetrics}
+            rowWidth={effectiveRowWidth}
             getLevels={dictation.getLevels}
             subscribeLevels={dictation.subscribeLevels}
             elapsedSeconds={dictation.elapsedSeconds}

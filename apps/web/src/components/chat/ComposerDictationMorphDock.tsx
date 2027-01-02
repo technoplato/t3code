@@ -240,7 +240,7 @@ export function ComposerDictationMorphDock(props: {
       const bottomInset = Math.max(0, toRect.bottom - fromRect.bottom);
       const leftInset = Math.max(0, fromRect.left - toRect.left);
       const dy = (fromRect.top + fromRect.height / 2 - (toRect.top + toRect.height / 2)) * 0.25;
-      const radius = toRect.height <= 60 ? "9999px" : "1rem";
+      const radius = toRect.height <= 60 ? "9999px" : "1.5rem";
       const animation = element.animate(
         [
           {
@@ -320,8 +320,11 @@ export function ComposerDictationMorphDock(props: {
 
   const compactDraftTrigger = triggerMode?.emphasis === "compact-beside-draft";
   const fullscreenTrigger = props.isFullscreen === true;
-  const isReplacing = morphedMode?.placement === "replace-composer";
   const cancelLabel = isDownloading ? gt`Cancel download` : gt`Cancel dictation`;
+  const showsSendAction =
+    morphedMode !== null && (morphedMode.phase === "recording" || morphedMode.sendPending);
+  const showsStopAction = morphedMode?.canStop === true;
+  const showsBothPrimaryActions = showsSendAction && showsStopAction;
 
   return (
     <div
@@ -332,9 +335,8 @@ export function ComposerDictationMorphDock(props: {
       className={
         morphedMode
           ? cn(
-              "flex w-full items-center gap-2 rounded-full px-2.5 sm:gap-3 sm:rounded-2xl sm:px-3.5",
+              "flex min-h-[92px] w-full items-center gap-2 rounded-3xl p-2 sm:min-h-[96px] sm:gap-2.5",
               dockGlassSurfaceClassName,
-              isReplacing ? "min-h-14 sm:min-h-[76px]" : "min-h-14 sm:min-h-16",
             )
           : cn(
               "relative flex shrink-0",
@@ -408,73 +410,77 @@ export function ComposerDictationMorphDock(props: {
         </SharedTooltipTrigger>
       ) : morphedMode !== null ? (
         <>
-          {morphedMode.canCancel ? (
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  ref={cancelButtonRef}
-                  type="button"
-                  size="icon-sm-pill"
-                  variant="ghost"
-                  aria-label={cancelLabel}
-                  onPointerDown={keepFocus}
-                  onClick={isDownloading ? props.onCancelDownload : props.onCancel}
-                  className="shrink-0"
-                />
-              }
-              label={
-                isDownloading ? (
-                  cancelLabel
-                ) : (
-                  <>
-                    <div>{cancelLabel}</div>
-                    <div>{gt`Esc discards the recording`}</div>
-                  </>
-                )
-              }
-            >
-              <XIcon aria-hidden="true" />
-            </SharedTooltipTrigger>
-          ) : null}
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+            {morphedMode.canCancel ? (
+              <SharedTooltipTrigger
+                render={
+                  <Button
+                    ref={cancelButtonRef}
+                    type="button"
+                    size="icon-xl"
+                    variant="ghost"
+                    aria-label={cancelLabel}
+                    onPointerDown={keepFocus}
+                    onClick={isDownloading ? props.onCancelDownload : props.onCancel}
+                    className="size-11 shrink-0"
+                  />
+                }
+                label={
+                  isDownloading ? (
+                    cancelLabel
+                  ) : (
+                    <>
+                      <div>{cancelLabel}</div>
+                      <div>{gt`Esc discards the recording`}</div>
+                    </>
+                  )
+                }
+              >
+                <XIcon aria-hidden="true" />
+              </SharedTooltipTrigger>
+            ) : null}
 
-          <div className="flex min-w-0 flex-1 items-center gap-2.5">
-            {morphedMode.showsLiveBars ? (
-              <ComposerDictationLevel ownerKey={props.ownerKey} live size="dock" />
-            ) : morphedMode.holdsDimmedWaveform ? (
-              <>
-                <div className="min-w-0 flex-1">
+            <div className="flex min-w-0 flex-1 flex-col items-center justify-center gap-1">
+              {morphedMode.showsLiveBars ? (
+                <>
+                  <ComposerDictationLevel ownerKey={props.ownerKey} live size="dock" />
+                  <span
+                    aria-live="off"
+                    className="shrink-0 text-xs leading-none font-medium tabular-nums text-muted-foreground sm:text-sm"
+                  >
+                    {elapsedText}
+                  </span>
+                </>
+              ) : morphedMode.holdsDimmedWaveform ? (
+                <>
                   <ComposerDictationLevel ownerKey={props.ownerKey} live={false} size="dock" />
-                </div>
-                <div role="status" className="flex min-w-0 shrink items-center gap-2">
+                  <div role="status" className="flex min-w-0 max-w-full items-center gap-1.5">
+                    {!morphedMode.sendPending ? (
+                      <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
+                    ) : null}
+                    <span className="min-w-0 max-w-44 truncate text-xs leading-none font-medium text-muted-foreground">
+                      {statusText}
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div
+                  role="status"
+                  className="flex min-w-0 flex-1 items-center justify-center gap-2"
+                >
                   <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
-                  <span className="min-w-0 max-w-44 truncate text-xs font-medium text-muted-foreground">
+                  <span className="min-w-0 truncate text-sm font-medium text-muted-foreground">
                     {statusText}
                   </span>
                 </div>
-              </>
-            ) : (
-              <div role="status" className="flex min-w-0 flex-1 items-center justify-center gap-2">
-                <Spinner aria-hidden size="sm" tone="muted" className="shrink-0" />
-                <span className="min-w-0 truncate text-sm font-medium text-muted-foreground">
-                  {statusText}
-                </span>
-              </div>
-            )}
+              )}
+            </div>
           </div>
-
-          {morphedMode.phase === "recording" ? (
-            <span
-              aria-live="off"
-              className="shrink-0 text-xs font-medium tabular-nums text-muted-foreground sm:text-sm"
-            >
-              {elapsedText}
-            </span>
-          ) : null}
 
           {morphedMode.canSkipPostProcessing ? (
             <Button
               type="button"
-              size="sm-pill"
+              size="touch"
               variant="ghost"
               onPointerDown={keepFocus}
               onClick={props.onSkipPostProcessing}
@@ -484,58 +490,68 @@ export function ComposerDictationMorphDock(props: {
             </Button>
           ) : null}
 
-          {morphedMode.phase === "recording" || morphedMode.sendPending ? (
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-pill"
-                  variant="default"
-                  aria-label={props.sendLabel}
-                  aria-busy={morphedMode.sendPending || undefined}
-                  disabled={!morphedMode.canSend || morphedMode.sendPending}
-                  onPointerDown={keepFocus}
-                  onClick={props.onSend}
-                  className="shrink-0"
-                />
-              }
-              label={props.sendLabel}
-            >
-              {morphedMode.sendPending ? (
-                <Spinner aria-hidden size="sm" />
-              ) : props.isRunning && props.isQueuing ? (
-                <ListPlusIcon aria-hidden="true" />
-              ) : props.isRunning ? (
-                <CornerUpRightIcon aria-hidden="true" />
-              ) : (
-                <ArrowUpIcon aria-hidden="true" />
+          {showsSendAction || showsStopAction ? (
+            <div
+              data-chat-dictation-actions="true"
+              className={cn(
+                "flex shrink-0 items-stretch gap-2",
+                showsBothPrimaryActions
+                  ? "w-[52%] max-w-[264px]"
+                  : "w-[26%] min-w-[80px] max-w-[128px]",
               )}
-            </SharedTooltipTrigger>
-          ) : null}
-
-          {morphedMode.canStop ? (
-            <SharedTooltipTrigger
-              render={
-                <Button
-                  ref={stopButtonRef}
-                  type="button"
-                  size="icon-pill"
-                  variant="secondary"
-                  aria-label={gt`Stop voice input`}
-                  onPointerDown={keepFocus}
-                  onClick={props.onStop}
-                  className="shrink-0"
-                />
-              }
-              label={
-                <div>
-                  {gt`Stop voice input`}
-                  {props.shortcutLabel ? ` (${props.shortcutLabel})` : ""}
-                </div>
-              }
             >
-              <StopGlyph />
-            </SharedTooltipTrigger>
+              {showsSendAction ? (
+                <SharedTooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      data-chat-dictation-send="true"
+                      aria-label={props.sendLabel}
+                      aria-busy={morphedMode.sendPending || undefined}
+                      disabled={!morphedMode.canSend || morphedMode.sendPending}
+                      onPointerDown={keepFocus}
+                      onClick={props.onSend}
+                      className="flex h-[76px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-2xl border border-primary bg-primary text-primary-foreground shadow-xs outline-none transition-[transform,background-color,opacity] duration-150 hover:bg-primary/90 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-primary-foreground focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none sm:h-[80px]"
+                    />
+                  }
+                  label={props.sendLabel}
+                >
+                  {morphedMode.sendPending ? (
+                    <Spinner aria-hidden size="sm" />
+                  ) : props.isRunning && props.isQueuing ? (
+                    <ListPlusIcon aria-hidden="true" className="size-6" />
+                  ) : props.isRunning ? (
+                    <CornerUpRightIcon aria-hidden="true" className="size-6" />
+                  ) : (
+                    <ArrowUpIcon aria-hidden="true" className="size-6" />
+                  )}
+                </SharedTooltipTrigger>
+              ) : null}
+
+              {showsStopAction ? (
+                <SharedTooltipTrigger
+                  render={
+                    <button
+                      ref={stopButtonRef}
+                      type="button"
+                      data-chat-dictation-stop="true"
+                      aria-label={gt`Stop voice input`}
+                      onPointerDown={keepFocus}
+                      onClick={props.onStop}
+                      className="flex h-[76px] min-w-0 flex-1 cursor-pointer items-center justify-center rounded-2xl border border-border bg-secondary text-secondary-foreground shadow-xs outline-none transition-[transform,background-color,opacity] duration-150 hover:bg-secondary/80 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset disabled:pointer-events-none disabled:opacity-45 motion-reduce:transition-none sm:h-[80px]"
+                    />
+                  }
+                  label={
+                    <div>
+                      {gt`Stop voice input`}
+                      {props.shortcutLabel ? ` (${props.shortcutLabel})` : ""}
+                    </div>
+                  }
+                >
+                  <StopGlyph className="size-6" />
+                </SharedTooltipTrigger>
+              ) : null}
+            </div>
           ) : null}
         </>
       ) : null}
