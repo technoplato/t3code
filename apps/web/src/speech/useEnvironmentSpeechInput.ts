@@ -397,7 +397,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
     previousOwnerRef.current = input.ownerKey;
     startRequestRef.current += 1;
     if (previous !== input.ownerKey) session?.ownerChanged(previous);
-    else if (session?.ownerKey === input.ownerKey) session.cancel();
+    else if (session?.ownerKey === input.ownerKey) session.interrupt();
   }, [input.ownerKey, input.disabled, session]);
 
   const submitAfterDictation = useStableCallback((submit: (text: string) => void) => {
@@ -608,7 +608,7 @@ export function useEnvironmentSpeechInput(input: HookInput) {
   const start = useStableCallback(async () => {
     if (latestRef.current.input.disabled || (session && voiceInputBlocksSubmission(session.state)))
       return;
-    if (session !== destinationSession && session?.state.phase === "error") session.cancel();
+    if (session !== destinationSession && session?.state.phase === "error") session.interrupt();
     if (rawAudio) {
       if (destinationSession) await destinationSession.start(createTarget());
       return;

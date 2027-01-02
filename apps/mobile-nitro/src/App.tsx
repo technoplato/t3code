@@ -35,6 +35,7 @@ import { installAppShortcuts } from "./features/shortcuts/appShortcutsRuntime.ts
 import { installAppIntents } from "./features/intents/intentsRuntime.ts";
 import { GlobalVoiceInputControl } from "./features/voice/GlobalVoiceInputControl.tsx";
 import { installNitroReadAloudSettingsSync } from "./features/readAloud/readAloudSync.ts";
+import { installPendingDictationRecovery } from "./features/voice/pendingDictations.ts";
 import { UsageAccountScreen } from "./features/usage/UsageAccountScreen.tsx";
 import { UsageScreen } from "./features/usage/UsageScreen.tsx";
 import { WrappedScreen } from "./features/wrapped/WrappedScreen.tsx";
@@ -191,9 +192,11 @@ export function App() {
     const stopHistorySync = startNitroThreadNavigationHistorySync();
     const stopStoreUpdateChecks = installStoreUpdateChecks();
     const stopReadAloudSync = installNitroReadAloudSettingsSync();
+    const stopDictationRecovery = installPendingDictationRecovery();
     return () => {
       stopReadAloudSync();
       stopHistorySync();
+      stopDictationRecovery();
       stopMovedThreadDrafts();
       stopIdleThreadPages();
       stopStoreUpdateChecks();

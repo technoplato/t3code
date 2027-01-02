@@ -197,6 +197,13 @@ export function readStoredComposerDrafts() {
   return Object.values(readStoredComposerDraftState()?.draftsByThreadKey ?? {});
 }
 
+/** Synchronously saves pending composer draft writes. False when storage did not take them. */
+export function flushComposerDraftStore(): boolean {
+  // A refused write is not pending any more, so queue the current drafts again.
+  if (composerDraftWriteFailed) composerDraftStore.setState({});
+  return composerDebouncedStorage.flush() && !composerDraftWriteFailed;
+}
+
 /** Writes only what this tab changed since its last write over what other tabs saved since. */
 function mergeComposerDraftStates(
   stored: PersistedComposerDraftStoreState,
@@ -269,6 +276,8 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   return text;
 }
 
+let composerDraftWriteFailed = false;
+
 const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
   {
     getItem: (name) => {
@@ -288,11 +297,13 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
           for (const key of composerDraftPendingWrite.cleared) composerDraftClearedKeys.delete(key);
           confirmWrittenAttachments(composerDraftLastWrite.merged);
         }
+        composerDraftWriteFailed = false;
         if (typeof window !== "undefined") {
           void window.desktopBridge?.flushLocalStorage?.().catch(() => undefined);
         }
       } catch {
         // Leave composerDraftLastWrite unchanged so attachment verification detects failed writes.
+        composerDraftWriteFailed = true;
       }
     },
     removeItem: (name) => {

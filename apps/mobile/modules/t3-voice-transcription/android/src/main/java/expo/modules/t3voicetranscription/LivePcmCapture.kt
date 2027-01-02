@@ -120,6 +120,7 @@ internal class LivePcmCapture(
   private suspend fun captureChunks(seconds: Double, chunks: Channel<ByteArray>) {
     val buffer = ByteArray(3200)
     var drained = 0
+    var unflushedBytes = 0L
     file.outputStream().use { stream ->
       while (true) {
         currentCoroutineContext().ensureActive()
@@ -139,6 +140,11 @@ internal class LivePcmCapture(
           }
         }
         stream.write(buffer, 0, count)
+        unflushedBytes += count
+        if (unflushedBytes >= 48000L) {
+          stream.fd.sync()
+          unflushedBytes = 0L
+        }
         // Keep draining the microphone while inference starts or applies backpressure.
         if (!chunks.trySend(buffer.copyOf(count)).isSuccess) {
           throw VoiceTranscriptionException(
@@ -154,6 +160,7 @@ internal class LivePcmCapture(
         }
         metering = if (peak == 0) -160.0 else 20 * log10(peak / 32768.0)
       }
+      stream.fd.sync()
     }
   }
 

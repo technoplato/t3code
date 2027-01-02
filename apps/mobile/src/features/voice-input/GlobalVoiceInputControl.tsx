@@ -1,4 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
+import { Toast } from "../../components/ui/Toast";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { Linking, Platform, Pressable, useWindowDimensions, View } from "react-native";
@@ -12,6 +14,11 @@ import { HoverEffect } from "../../components/ui/HoverEffect";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { IS_RUNNING_ON_VISION } from "../../native/vision";
 import { CompactVoiceWaveform, ComposerDictationError } from "./ComposerDictationControl";
+import {
+  DICTATION_RECOVERED_MESSAGE,
+  dictationRecoveryToastAtom,
+  dismissDictationRecoveryToast,
+} from "./pendingDictations";
 import { useGlobalVoiceInput } from "./VoiceInputProvider";
 import { resolveVoiceComposerPresentation } from "./voiceInputPresentation";
 
@@ -22,16 +29,50 @@ const ENTERING = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 
 export function GlobalVoiceInputControl(props: { readonly children: ReactNode }) {
   const voice = useGlobalVoiceInput();
+  const recoveryToast = useAtomValue(dictationRecoveryToastAtom);
   const resolveMessage = useMessages();
   const visible =
     resolveVoiceComposerPresentation(voice.state, resolveMessage).statusLabel !== null &&
     !voice.ownerFocused;
   const pill = visible ? <EdgeDictationPill /> : null;
+  const recoveredNotice = recoveryToast ? (
+    <DictationRecoveredToast message={resolveMessage(DICTATION_RECOVERED_MESSAGE)} />
+  ) : null;
+  const overlay =
+    pill || recoveredNotice ? (
+      <>
+        {pill}
+        {recoveredNotice}
+      </>
+    ) : null;
   return (
     <>
       <View className="flex-1">{props.children}</View>
-      {pill && Platform.OS === "ios" ? <FullWindowOverlay>{pill}</FullWindowOverlay> : pill}
+      {overlay && Platform.OS === "ios" ? (
+        <FullWindowOverlay>{overlay}</FullWindowOverlay>
+      ) : (
+        overlay
+      )}
     </>
+  );
+}
+
+function DictationRecoveredToast(props: { readonly message: string }) {
+  const insets = useSafeAreaInsets();
+  const { fabClearance } = useAndroidControlSizing();
+  const bottom =
+    Platform.OS === "android"
+      ? insets.bottom + fabClearance + 16
+      : Math.max(insets.bottom, 12) + IOS_BOTTOM_CHROME_CLEARANCE;
+  return (
+    <View pointerEvents="box-none" className="absolute inset-x-4 items-center" style={{ bottom }}>
+      <Toast
+        message={props.message}
+        singleLine
+        dismissMode="swipe"
+        onDismiss={dismissDictationRecoveryToast}
+      />
+    </View>
   );
 }
 

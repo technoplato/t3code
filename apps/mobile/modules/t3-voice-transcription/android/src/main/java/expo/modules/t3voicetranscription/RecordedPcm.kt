@@ -9,6 +9,7 @@ import android.net.Uri
 import java.io.Closeable
 import java.io.File
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteOrder
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -20,10 +21,19 @@ internal suspend fun <T> withRecordedPcm(
   uri: String,
   transcribe: suspend (File) -> T
 ): T {
+  val parsed = Uri.parse(uri)
+  val rawFile = if (parsed.scheme == "file") parsed.path?.let(::File) else null
+  if (rawFile != null && rawFile.name.endsWith(".pcm", ignoreCase = true) && rawFile.isFile) {
+    val length = rawFile.length()
+    if (length >= 2L) {
+      return withRawPcmFile(context, rawFile, length, transcribe)
+    }
+  }
+
   val pcm = File.createTempFile("dictation-", ".pcm", context.cacheDir)
   try {
     try {
-      decodeRecording(context, Uri.parse(uri), pcm)
+      decodeRecording(context, parsed, pcm)
     } catch (_: TimeoutCancellationException) {
       throw VoiceTranscriptionException(
         "incomplete-audio",
@@ -37,6 +47,29 @@ internal suspend fun <T> withRecordedPcm(
   } finally {
     pcm.delete()
   }
+}
+
+private suspend fun <T> withRawPcmFile(
+  context: Context,
+  rawFile: File,
+  length: Long,
+  transcribe: suspend (File) -> T
+): T {
+  if (length % 2L == 0L) {
+    return transcribe(rawFile)
+  }
+  val aligned = File.createTempFile("dictation-aligned-", ".pcm", context.cacheDir)
+  try {
+    copyExactBytes(rawFile, aligned, length - 1L)
+    return transcribe(aligned)
+  } finally {
+    aligned.delete()
+  }
+}
+
+private fun copyExactBytes(source: File, target: File, byteCount: Long) {
+  source.copyTo(target, overwrite = true)
+  RandomAccessFile(target, "rw").use { it.setLength(byteCount) }
 }
 
 private suspend fun decodeRecording(context: Context, uri: Uri, output: File) {

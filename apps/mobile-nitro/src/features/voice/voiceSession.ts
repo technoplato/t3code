@@ -35,6 +35,7 @@ import {
   rememberMicrophones,
 } from "./microphonePriority.ts";
 import { readAloudController } from "../readAloud/playback.ts";
+import { nitroDictationTracker } from "./pendingDictations.ts";
 import { resolvePendingVoiceSend } from "./voiceInputPresentation.ts";
 
 const LEVEL_COUNT = 128;
@@ -309,7 +310,7 @@ class GlobalVoiceSession {
   private ensureController(): VoiceInputController {
     if (this.controller !== null) return this.controller;
     this.unsubscribeRoute = appAtomRegistry.subscribe(voiceRouteAtom, () => {
-      if (!this.snapshot.rawAudio) this.controller?.cancel();
+      if (!this.snapshot.rawAudio) void this.controller?.destinationChanged();
     });
     this.unsubscribeRawAudio = appAtomRegistry.subscribe(rawAudioEnabledAtom, (enabled) => {
       const { rawAudio, state } = this.snapshot;
@@ -323,7 +324,7 @@ class GlobalVoiceSession {
         !this.snapshot.rawAudio &&
         this.controller?.currentState.phase === "preparing"
       )
-        this.controller.cancel();
+        void this.controller.destinationChanged();
     });
     this.unsubscribeAppState = onAppStateChange((state) => {
       if (state === "background") {
@@ -334,6 +335,7 @@ class GlobalVoiceSession {
     });
     this.controller = new VoiceInputController({
       retryFailedRecording: true,
+      persistence: nitroDictationTracker.persistence,
       recorder: this.recorder,
       recordingDurationMillis: () => getNativeVoice().sampleRecording()?.durationMillis,
       canStart: () => canStartVoice(this.snapshot.rawAudio),

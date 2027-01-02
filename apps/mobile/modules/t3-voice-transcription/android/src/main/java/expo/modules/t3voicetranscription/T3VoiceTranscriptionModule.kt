@@ -1,12 +1,16 @@
 package expo.modules.t3voicetranscription
 
+import android.app.Activity
+import android.app.Application
 import android.content.res.Resources
 import android.os.Build
+import android.os.Bundle
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 import expo.modules.kotlin.modules.ModuleDefinitionBuilder
+import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -25,6 +29,63 @@ class T3VoiceTranscriptionModule : Module() {
   private val lock = Any()
   private var operation: Pair<Int, Job>? = null
   private val recorders = ConcurrentHashMap<String, LiveVoiceRecorder>()
+  private var lifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
+
+  @Volatile private var owner = WeakReference<Activity>(null)
+
+  private fun ensureLifecycleCallbacksRegistered() {
+    val app = appContext.reactContext?.applicationContext as? Application ?: return
+    synchronized(lock) {
+      if (lifecycleCallbacks != null) return
+      val callbacks = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityResumed(activity: Activity) {
+          // A configuration change replaced the activity that was recording.
+          if (owner.get()?.isDestroyed == true) owner = WeakReference(activity)
+        }
+
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+        override fun onActivityStopped(activity: Activity) {
+          if (activity.isFinishing) flushIfOwner(activity)
+        }
+
+        override fun onActivityDestroyed(activity: Activity) {
+          flushIfOwner(activity)
+        }
+      }
+      lifecycleCallbacks = callbacks
+      app.registerActivityLifecycleCallbacks(callbacks)
+    }
+  }
+
+  private fun cleanupOnDestroy() {
+    flushActiveRecordersForTermination()
+    val callbacks = synchronized(lock) {
+      val current = lifecycleCallbacks
+      lifecycleCallbacks = null
+      current
+    }
+    if (callbacks != null) {
+      (appContext.reactContext?.applicationContext as? Application)
+        ?.unregisterActivityLifecycleCallbacks(callbacks)
+    }
+    recorders.values.toList().forEach { it.sharedObjectDidRelease() }
+    scope.cancel()
+  }
+
+  private fun flushIfOwner(activity: Activity) {
+    if (activity === owner.get() && !activity.isChangingConfigurations) {
+      flushActiveRecordersForTermination()
+    }
+  }
+
+  private fun flushActiveRecordersForTermination() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    recorders.values.toList().forEach { it.flushForTermination() }
+  }
 
   override fun definition() = ModuleDefinition {
     Name("T3VoiceTranscription")
@@ -101,8 +162,7 @@ class T3VoiceTranscriptionModule : Module() {
     }
 
     OnDestroy {
-      recorders.values.toList().forEach { it.sharedObjectDidRelease() }
-      scope.cancel()
+      cleanupOnDestroy()
     }
   }
 
@@ -120,15 +180,22 @@ class T3VoiceTranscriptionModule : Module() {
     Class(LiveVoiceRecorder::class) {
       Constructor {
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
+        ensureLifecycleCallbacksRegistered()
         LiveVoiceRecorder(requireNotNull(appContext.reactContext), appContext, scope) {
           recorders.remove(it)
         }.also { recorders[it.id] = it }
       }
       Property("uri") { recorder -> recorder.uri }
+      Function("setUseLivePipe") { recorder: LiveVoiceRecorder, enabled: Boolean ->
+        recorder.setUseLivePipe(enabled)
+      }
       AsyncFunction("prepareToRecordAsync") Coroutine { recorder: LiveVoiceRecorder ->
         withContext(Dispatchers.IO) { recorder.prepare() }
       }
-      Function("record") { recorder: LiveVoiceRecorder -> recorder.record() }
+      Function("record") { recorder: LiveVoiceRecorder ->
+        owner = WeakReference(appContext.currentActivity)
+        recorder.record()
+      }
       AsyncFunction("stop") Coroutine { recorder: LiveVoiceRecorder -> recorder.stop() }
       Function("getStatus") { recorder: LiveVoiceRecorder -> recorder.status() }
       Function("getAvailableInputs") { recorder: LiveVoiceRecorder -> recorder.inputs() }

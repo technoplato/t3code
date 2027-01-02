@@ -168,6 +168,9 @@ export const CANCEL_PROVIDER_AUTH_CALLBACK_CHANNEL = "desktop:cancel-provider-au
 export const TAKE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:take-legacy-local-storage";
 export const COMPLETE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:complete-legacy-local-storage";
 export const FLUSH_LOCAL_STORAGE_CHANNEL = "desktop:flush-local-storage";
+export const FLUSH_ACTIVE_DICTATION_CHANNEL = "desktop:flush-active-dictation";
+export const FLUSH_ACTIVE_DICTATION_READY_CHANNEL = "desktop:flush-active-dictation-ready";
+export const FLUSH_ACTIVE_DICTATION_COMPLETE_CHANNEL = "desktop:flush-active-dictation-complete";
 
 export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 

@@ -1394,6 +1394,12 @@ export interface DesktopBridge {
     prepare: (locale: string) => Promise<DesktopAppleSpeechResult>;
     transcribe: (input: { locale: string; pcm: Uint8Array }) => Promise<DesktopAppleSpeechResult>;
   };
+  /** Main asks the renderer to stop, flush, and auto-transcribe active dictation before quitting. */
+  dictationFlush?: {
+    setReady: (ready: boolean) => Promise<void>;
+    complete: (requestId: string) => Promise<void>;
+    onRequest: (listener: (requestId: string) => void) => () => void;
+  };
 }
 
 /** Renderer callback invoked by Electron with a fresh user gesture before display-media capture. */

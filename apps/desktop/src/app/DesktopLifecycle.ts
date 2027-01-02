@@ -12,6 +12,7 @@ import type * as Electron from "electron";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
+import * as DesktopDictationFlush from "./DesktopDictationFlush.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import { stopChildProcessesBeforeExit, stopZygotesBeforeExit } from "./DesktopExitChildren.ts";
 import { makeComponentLogger } from "./DesktopObservability.ts";
@@ -109,7 +110,8 @@ const requestDesktopShutdownAndWait = Effect.fn("desktop.lifecycle.requestShutdo
 
 interface QuitState {
   phase: "running" | "waiting" | "allowed";
-  waitingSinceNanos: bigint;
+  /** Null while the dictation flush, which has its own limit, still runs. */
+  waitingSinceNanos: bigint | null;
 }
 
 // Longer than a backend's stop budget (SIGTERM, 5s grace, SIGKILL, 1s wait),
@@ -117,11 +119,26 @@ interface QuitState {
 // short and orphan it.
 const SHUTDOWN_STALL_THRESHOLD = Duration.seconds(10);
 
-const startWaitingForShutdown = Effect.fn("desktop.lifecycle.startWaitingForShutdown")(function* (
+const startWaitingForShutdown = (quit: QuitState) =>
+  Effect.sync(() => {
+    quit.phase = "waiting";
+    quit.waitingSinceNanos = null;
+  });
+
+// The stall limit covers the backend's stop, so it starts once the flush before it has ended.
+const flushDictationThenStartStallClock = Effect.fn(
+  "desktop.lifecycle.flushDictationThenStartStallClock",
+)(function* (
   quit: QuitState,
+  dictationFlush: DesktopDictationFlush.DesktopDictationFlush["Service"],
+  reason: string,
 ) {
-  quit.phase = "waiting";
-  quit.waitingSinceNanos = yield* Clock.monotonicTimeNanos;
+  yield* dictationFlush.flushActiveDictation.pipe(
+    Effect.catchCause((cause) =>
+      logLifecycleError("failed to flush active dictation before shutdown", { reason, cause }),
+    ),
+  );
+  quit.waitingSinceNanos ??= yield* Clock.monotonicTimeNanos;
 });
 
 // While a quit waits on shutdown, `quitting` makes activation open nothing. If
@@ -131,6 +148,10 @@ const exitIfShutdownStalled = Effect.fn("desktop.lifecycle.exitIfShutdownStalled
   quit: QuitState,
   source: string,
 ) {
+  if (quit.waitingSinceNanos === null) {
+    yield* logLifecycleInfo("quit already in progress", { source });
+    return;
+  }
   const pendingMs = Number(
     ((yield* Clock.monotonicTimeNanos) - quit.waitingSinceNanos) / 1_000_000n,
   );
@@ -150,6 +171,7 @@ function handleBeforeQuit(
   ) => Promise<A>,
   quit: QuitState,
   isInstallActive: () => boolean,
+  dictationFlush: DesktopDictationFlush.DesktopDictationFlush["Service"],
 ): void {
   if (quit.phase === "allowed") {
     void runEffect(
@@ -183,6 +205,7 @@ function handleBeforeQuit(
       const wasQuitting = yield* Ref.getAndSet(state.quitting, true);
       if (!wasQuitting) yield* Ref.set(state.quitClosedWindows, true);
       yield* logLifecycleInfo("before-quit received");
+      yield* flushDictationThenStartStallClock(quit, dictationFlush, "before-quit");
       yield* requestDesktopShutdownAndWait(
         electronWindow.destroyAll.pipe(
           Effect.catchCause((cause) =>
@@ -208,6 +231,7 @@ function quitFromSignal(
     effect: Effect.Effect<A, E, DesktopLifecycleRegistrationServices>,
   ) => Promise<A>,
   quit: QuitState,
+  dictationFlush: DesktopDictationFlush.DesktopDictationFlush["Service"],
 ): void {
   if (quit.phase === "waiting") {
     void runEffect(exitIfShutdownStalled(quit, signal));
@@ -222,6 +246,7 @@ function quitFromSignal(
       if (wasQuitting) return;
       yield* startWaitingForShutdown(quit);
       yield* logLifecycleInfo("process signal received", { signal });
+      yield* flushDictationThenStartStallClock(quit, dictationFlush, signal);
       yield* requestDesktopShutdownAndWait();
       quit.phase = "allowed";
       yield* electronApp.quit;
@@ -229,7 +254,10 @@ function quitFromSignal(
   );
 }
 
-const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
+const make = (
+  quit: QuitState,
+  dictationFlush: DesktopDictationFlush.DesktopDictationFlush["Service"],
+): DesktopLifecycle["Service"] => ({
   relaunch: Effect.fn("desktop.lifecycle.relaunch")(function* (reason, channelSwitch) {
     const electronApp = yield* ElectronApp.ElectronApp;
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -239,6 +267,7 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
       yield* Effect.yieldNow;
       if (!channelSwitch && quit.phase === "running") yield* startWaitingForShutdown(quit);
       yield* Ref.set(state.quitting, true);
+      yield* flushDictationThenStartStallClock(quit, dictationFlush, reason);
       const shutdown = requestDesktopShutdownAndWait();
       yield* channelSwitch ? shutdown.pipe(Effect.timeout(SHUTDOWN_STALL_THRESHOLD)) : shutdown;
       if (environment.isDevelopment && !channelSwitch) {
@@ -291,7 +320,11 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
       // The updater's quit closes the windows too and waits for them. destroyAll
       // ends that wait when a page does not answer.
       void runEffect(
-        electronWindow.destroyAll.pipe(
+        dictationFlush.flushActiveDictation.pipe(
+          Effect.catchCause((cause) =>
+            logLifecycleError("failed to flush active dictation before updater quit", { cause }),
+          ),
+          Effect.andThen(electronWindow.destroyAll),
           Effect.andThen(logLifecycleInfo("allowing updater-controlled quit")),
           Effect.catchCause((cause) =>
             logLifecycleError("failed to destroy windows before updater quit", { cause }),
@@ -307,6 +340,7 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
         runEffect,
         quit,
         () => environment.platform === "linux" && Effect.runSyncWith(context)(isInstallActive),
+        dictationFlush,
       );
     });
     yield* electronApp.on("activate", () => {
@@ -360,10 +394,10 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
 
     if (environment.platform !== "win32") {
       yield* addScopedListener(process, "SIGINT", () => {
-        quitFromSignal("SIGINT", runEffect, quit);
+        quitFromSignal("SIGINT", runEffect, quit, dictationFlush);
       });
       yield* addScopedListener(process, "SIGTERM", () => {
-        quitFromSignal("SIGTERM", runEffect, quit);
+        quitFromSignal("SIGTERM", runEffect, quit, dictationFlush);
       });
     }
 
@@ -376,6 +410,10 @@ const make = (quit: QuitState): DesktopLifecycle["Service"] => ({
   }),
 });
 
-export const layer = Layer.sync(DesktopLifecycle, () =>
-  make({ phase: "running", waitingSinceNanos: 0n }),
+export const layer = Layer.effect(
+  DesktopLifecycle,
+  Effect.gen(function* () {
+    const dictationFlush = yield* DesktopDictationFlush.DesktopDictationFlush;
+    return make({ phase: "running", waitingSinceNanos: null }, dictationFlush);
+  }),
 );

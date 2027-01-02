@@ -127,6 +127,7 @@ const unsentMessages = new Set<{
 let unreadableDrafts: ReadonlyArray<UnreadableSavedDraft> = [];
 let loading: Promise<void> | undefined;
 let writes: Promise<void> = Promise.resolve();
+let writeFailure: { readonly cause: unknown } | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
 function mergeNewChatPicks(
@@ -231,8 +232,15 @@ function save() {
         }),
       );
     })
-    // A failed write leaves the draft in memory; the next edit writes again.
-    .catch(() => undefined);
+    .then(
+      () => {
+        writeFailure = null;
+      },
+      // A failed write leaves the draft in memory; the next edit or flush writes again.
+      (cause: unknown) => {
+        writeFailure = { cause };
+      },
+    );
 }
 
 function scheduleSave() {
@@ -241,6 +249,15 @@ function scheduleSave() {
     timer = undefined;
     save();
   }, SAVE_DELAY_MS);
+}
+
+/** For callers that delete their own copy once the draft is on disk: rejects when it is not. */
+export async function saveComposerDraftsNow(): Promise<void> {
+  clearTimeout(timer);
+  timer = undefined;
+  save();
+  await writes;
+  if (writeFailure) throw new Error("Drafts could not be saved", { cause: writeFailure.cause });
 }
 
 /** Writes a pending save now, before the OS can suspend the app ahead of its timer. */

@@ -44,6 +44,12 @@ export declare class T3Voice extends HybridObject {
   sampleRecording(): VoiceRecordingSample | undefined;
   /** Deactivates the record session so other audio resumes. */
   releaseRecording(): Promise<void>;
+  /** Names of the saved recordings that hold audio. */
+  listRecordings(): Promise<string[]>;
+  /**
+   * Here and below, `path` may be a bare file name. A saved recording is always looked up in the
+   * app's current folder, because iOS moves that folder on every reinstall.
+   */
   deleteRecording(path: string): void;
   /** Original recording bytes for hosts accepting the native format. */
   readRecording(path: string): Promise<ArrayBuffer>;

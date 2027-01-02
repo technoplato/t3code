@@ -10,6 +10,7 @@ internal import CallKit
 final class HybridT3Voice: HybridT3VoiceSpec {
   private let stateLock = NSLock()
   private let sessionQueue = DispatchQueue(label: "t3code.mobile.nitro.voice.session", qos: .userInitiated)
+  private let recorderDelegate = VoiceRecorderDelegate()
   private var recorder: AVAudioRecorder?
   private var sessionConfigured = false
   private var sessionOptions: AVAudioSession.CategoryOptions = [.defaultToSpeaker, .mixWithOthers, .allowBluetoothHFP, .allowBluetoothA2DP, .allowAirPlay]
@@ -25,6 +26,10 @@ final class HybridT3Voice: HybridT3VoiceSpec {
 
   init() {
     setupAudioObservers()
+    recorderDelegate.onEnded = { [weak self] ended in
+      guard let self, self.withStateLock({ self.recorder === ended }) else { return }
+      self.finalizeRecording(transcribe: false)
+    }
   }
 
   deinit {
@@ -60,6 +65,16 @@ final class HybridT3Voice: HybridT3VoiceSpec {
     observerTokens.append(
       center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { [weak self] _ in
         self?.scheduleResume(reason: "didBecomeActive")
+      }
+    )
+    observerTokens.append(
+      center.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { [weak self] _ in
+        self?.finalizeRecording(transcribe: true)
+      }
+    )
+    observerTokens.append(
+      center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: session, queue: nil) { [weak self] _ in
+        self?.finalizeRecording(transcribe: false)
       }
     )
     #if compiler(>=6.4)
@@ -223,6 +238,234 @@ final class HybridT3Voice: HybridT3VoiceSpec {
     }
   }
 
+  private static func pendingDictationsDirectory() throws -> URL {
+    let documents = try FileManager.default.url(
+      for: .documentDirectory,
+      in: .userDomainMask,
+      appropriateFor: nil,
+      create: true
+    )
+    var directory = documents.appendingPathComponent("pending-dictations", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    var resourceValues = URLResourceValues()
+    resourceValues.isExcludedFromBackup = true
+    try? directory.setResourceValues(resourceValues)
+    return directory
+  }
+
+  /// iOS moves the app's container on every reinstall, so a saved recording is found by its name in
+  /// the current one, whatever folder it was saved under.
+  private static func recordingURL(for path: String) throws -> URL {
+    guard !path.contains("/") || path.contains("/pending-dictations/") else {
+      return URL(fileURLWithPath: path)
+    }
+    return try pendingDictationsDirectory()
+      .appendingPathComponent((path as NSString).lastPathComponent)
+  }
+
+  private static func pendingDictationsJournalURL() throws -> URL {
+    try FileManager.default.url(
+      for: .documentDirectory,
+      in: .userDomainMask,
+      appropriateFor: nil,
+      create: true
+    ).appendingPathComponent("pending-dictations.json")
+  }
+
+  /// Atomically marks matching journal records `pending_transcribe` and optionally saves a transcript.
+  private static func updatePendingDictationJournal(
+    audioPath: String,
+    state: String,
+    partialText: String? = nil
+  ) -> String? {
+    guard let journalURL = try? pendingDictationsJournalURL(),
+          let raw = try? Data(contentsOf: journalURL),
+          var root = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any],
+          var records = root["records"] as? [[String: Any]]
+    else {
+      return nil
+    }
+    let nowMs = Int64(Date().timeIntervalSince1970 * 1_000)
+    let trimmedPartial = partialText?.trimmingCharacters(in: .whitespacesAndNewlines)
+    var matchedLocale: String?
+    var mutated = false
+    let fileName = (audioPath as NSString).lastPathComponent
+    for index in records.indices {
+      guard let audioRef = records[index]["audioRef"] as? String,
+            (audioRef as NSString).lastPathComponent == fileName,
+            records[index]["state"] as? String != "committed"
+      else { continue }
+      records[index]["state"] = state
+      records[index]["updatedAtMs"] = nowMs
+      if let trimmedPartial, !trimmedPartial.isEmpty {
+        records[index]["partialText"] = trimmedPartial
+      }
+      if matchedLocale == nil {
+        matchedLocale = records[index]["locale"] as? String
+      }
+      mutated = true
+    }
+    if mutated {
+      root["records"] = records
+      if let encoded = try? JSONSerialization.data(withJSONObject: root) {
+        try? encoded.write(to: journalURL, options: .atomic)
+      }
+    }
+    return matchedLocale
+  }
+
+  private static func cafChunkSize(_ header: Data) -> Int64 {
+    Int64(bitPattern: header.dropFirst(4).prefix(8).reduce(UInt64(0)) { $0 << 8 | UInt64($1) })
+  }
+
+  /// A killed recorder can leave a size that covers only part of the audio, so a closed chunk must
+  /// end at the end of the file or at another chunk.
+  private static func isCafDataChunkClosed(
+    _ chunk: (offset: UInt64, size: Int64),
+    in handle: FileHandle,
+    fileSize: UInt64
+  ) -> Bool {
+    guard chunk.size > 0 else { return false }
+    let end = chunk.offset + 12 + UInt64(chunk.size)
+    if end >= fileSize { return end == fileSize }
+    guard (try? handle.seek(toOffset: end)) != nil,
+          let header = try? handle.read(upToCount: 12),
+          header.count == 12,
+          header.prefix(4).allSatisfy({ (0x20...0x7E).contains($0) })
+    else { return false }
+    let nextSize = cafChunkSize(header)
+    return nextSize >= 0 && UInt64(nextSize) <= fileSize - end - 12
+  }
+
+  private static func readCafDataChunk(
+    in handle: FileHandle,
+    fileSize: UInt64
+  ) -> (offset: UInt64, size: Int64)? {
+    var offset: UInt64 = 8
+    for _ in 0..<32 {
+      guard offset + 12 <= fileSize,
+            (try? handle.seek(toOffset: offset)) != nil,
+            let header = try? handle.read(upToCount: 12),
+            header.count == 12
+      else { return nil }
+
+      let chunkSize = cafChunkSize(header)
+      if header.prefix(4).elementsEqual("data".utf8) {
+        return (offset, chunkSize)
+      }
+      guard chunkSize >= 0 else { return nil }
+      let nextOffset = offset + 12 + UInt64(chunkSize)
+      guard nextOffset > offset, nextOffset <= fileSize else { return nil }
+      offset = nextOffset
+    }
+    return nil
+  }
+
+  /// Repairs an unfinalized CAF Linear PCM `data` chunk after SIGKILL or unexpected termination.
+  private static func repairCafHeaderIfNeeded(at url: URL) {
+    guard url.pathExtension.lowercased() == "caf",
+          let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+          let fileSizeNumber = attributes[.size] as? NSNumber
+    else { return }
+    let fileSize = fileSizeNumber.uint64Value
+    guard fileSize >= 24, let handle = try? FileHandle(forUpdating: url) else { return }
+    defer { try? handle.close() }
+    guard let fileHeader = try? handle.read(upToCount: 8),
+          fileHeader.count == 8,
+          fileHeader.prefix(4).elementsEqual("caff".utf8),
+          let dataChunk = readCafDataChunk(in: handle, fileSize: fileSize)
+    else { return }
+
+    let pcmStart = dataChunk.offset + 16 // 12-byte chunk header + 4-byte mEditCount
+    guard fileSize > pcmStart else { return }
+    guard !isCafDataChunkClosed(dataChunk, in: handle, fileSize: fileSize) else { return }
+
+    let pcmBytes = fileSize - pcmStart
+    if !pcmBytes.isMultiple(of: 2) {
+      try? handle.truncate(atOffset: fileSize - 1)
+    }
+    if dataChunk.size != -1 {
+      var sentinel = Int64(-1).bigEndian
+      let sentinelData = withUnsafeBytes(of: &sentinel) { Data($0) }
+      try? handle.seek(toOffset: dataChunk.offset + 4)
+      try? handle.write(contentsOf: sentinelData)
+    }
+  }
+
+  private static func resolvedTerminationLocale(from matchedLocale: String?) -> String {
+    if let matchedLocale, !matchedLocale.isEmpty, matchedLocale != "auto" {
+      return matchedLocale
+    }
+    return Locale.preferredLanguages.first ?? "en-US"
+  }
+
+  @available(iOS 26, *)
+  private static func scheduleTerminationTranscription(audioUrl: URL, preferredLocale: String) {
+    let audioPath = audioUrl.path
+    let startBackgroundTranscription: @MainActor () -> Void = {
+      let taskHolder = NitroBackgroundTaskHolder()
+      let id = UIApplication.shared.beginBackgroundTask(
+        withName: "t3code.voice.terminationTranscribe"
+      ) {
+        taskHolder.end()
+      }
+      guard id != .invalid else { return }
+      taskHolder.set(id)
+      Task.detached(priority: .userInitiated) {
+        defer { taskHolder.end() }
+        guard let resolvedLocale = try? await AppleSpeechEngine.prepare(preferredLocale),
+              let transcript = try? await AppleSpeechEngine.transcribe(resolvedLocale, file: audioUrl)
+        else { return }
+        let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        _ = Self.updatePendingDictationJournal(
+          audioPath: audioPath,
+          state: "pending_transcribe",
+          partialText: trimmed
+        )
+      }
+    }
+
+    if Thread.isMainThread {
+      MainActor.assumeIsolated(startBackgroundTranscription)
+    } else {
+      Task { @MainActor in
+        startBackgroundTranscription()
+      }
+    }
+  }
+
+  /// Closes the file of a recording that cannot go on. Only an app that is terminating transcribes
+  /// here; otherwise JavaScript sees the recording end and transcribes the file itself.
+  private func finalizeRecording(transcribe: Bool) {
+    cancelScheduledResume()
+    let active: (recorder: AVAudioRecorder, url: URL)? = withStateLock {
+      guard let current = self.recorder, self.isLogicallyRecording || current.isRecording else {
+        return nil
+      }
+      self.recorder = nil
+      self.isLogicallyRecording = false
+      self.isPausedBySystem = false
+      self.lastKnownDurationMillis = 0
+      return (current, current.url)
+    }
+    guard let active else { return }
+
+    active.recorder.stop()
+    Self.repairCafHeaderIfNeeded(at: active.url)
+    let matchedLocale = Self.updatePendingDictationJournal(
+      audioPath: active.url.path,
+      state: "pending_transcribe"
+    )
+
+    if transcribe, #available(iOS 26, *), AppleSpeechEngine.isAvailable {
+      Self.scheduleTerminationTranscription(
+        audioUrl: active.url,
+        preferredLocale: Self.resolvedTerminationLocale(from: matchedLocale)
+      )
+    }
+  }
+
   func microphonePermission() throws -> String {
     switch AVAudioApplication.shared.recordPermission {
     case .granted: return "granted"
@@ -305,16 +548,21 @@ final class HybridT3Voice: HybridT3VoiceSpec {
           self.sessionConfigured = true
         }
       }
-      let url = FileManager.default.temporaryDirectory
-        .appendingPathComponent("dictation-\(UUID().uuidString).m4a")
-      // The format apps/mobile records, which Apple's transcriber reads directly.
+      let directory = try Self.pendingDictationsDirectory()
+      let url = directory.appendingPathComponent("dictation-\(UUID().uuidString).caf")
+      // Crash-decodable 16 kHz mono Int16 Linear PCM CAF survives SIGKILL/reinstall without a moov atom
+      // and is read natively by both AVAudioFile (AppleSpeechEngine) and ExtAudioFile (decodeRecording).
       let recorder = try AVAudioRecorder(url: url, settings: [
-        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVFormatIDKey: kAudioFormatLinearPCM,
         AVSampleRateKey: 16_000,
         AVNumberOfChannelsKey: 1,
-        AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+        AVLinearPCMBitDepthKey: 16,
+        AVLinearPCMIsBigEndianKey: false,
+        AVLinearPCMIsFloatKey: false,
+        AVLinearPCMIsNonInterleaved: false,
       ])
       recorder.isMeteringEnabled = true
+      recorder.delegate = self.recorderDelegate
       guard recorder.prepareToRecord() else { throw RuntimeError("Could not prepare the microphone") }
       self.withStateLock {
         self.recorder = recorder
@@ -386,19 +634,32 @@ final class HybridT3Voice: HybridT3VoiceSpec {
   }
 
   func deleteRecording(path: String) throws {
-    try? FileManager.default.removeItem(atPath: path)
+    let url = try Self.recordingURL(for: path)
+    guard FileManager.default.fileExists(atPath: url.path) else { return }
+    try FileManager.default.removeItem(at: url)
+  }
+
+  func listRecordings() throws -> any Promise<[String]> {
+    return .async {
+      try FileManager.default.contentsOfDirectory(
+        at: Self.pendingDictationsDirectory(),
+        includingPropertiesForKeys: [.fileSizeKey]
+      ).filter { try ($0.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) > 0 }
+        .map(\.lastPathComponent)
+    }
   }
 
   func readRecording(path: String) throws -> any Promise<ArrayBuffer> {
     return .async {
-      let data = try Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+      let data = try Data(contentsOf: Self.recordingURL(for: path), options: .mappedIfSafe)
       return try ArrayBuffer.copy(data: data)
     }
   }
 
   func decodeRecording(path: String) throws -> any Promise<ArrayBuffer> {
     return .async {
-      let url = URL(fileURLWithPath: path)
+      let url = try Self.recordingURL(for: path)
+      Self.repairCafHeaderIfNeeded(at: url)
       var opened: ExtAudioFileRef?
       try checkOSStatus(ExtAudioFileOpenURL(url as CFURL, &opened))
       guard let file = opened else { throw RuntimeError("Could not open recording file") }
@@ -459,7 +720,9 @@ final class HybridT3Voice: HybridT3VoiceSpec {
   func transcribeWithAppleSpeech(path: String, locale: String) throws -> any Promise<String> {
     return .async {
       guard #available(iOS 26, *) else { throw RuntimeError("On-device transcription needs iOS 26") }
-      return try await AppleSpeechEngine.transcribe(locale, file: URL(fileURLWithPath: path))
+      let url = try Self.recordingURL(for: path)
+      Self.repairCafHeaderIfNeeded(at: url)
+      return try await AppleSpeechEngine.transcribe(locale, file: url)
     }
   }
 }
@@ -467,6 +730,47 @@ final class HybridT3Voice: HybridT3VoiceSpec {
 private func checkOSStatus(_ status: OSStatus) throws {
   guard status == noErr else {
     throw RuntimeError("Audio decode failed with OSStatus \(status)")
+  }
+}
+
+/// Reports a recording that ended without `stop()`, for example on an encoder error or a full disk.
+private final class VoiceRecorderDelegate: NSObject, AVAudioRecorderDelegate {
+  var onEnded: ((AVAudioRecorder) -> Void)?
+
+  func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully _: Bool) {
+    onEnded?(recorder)
+  }
+
+  func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error _: Error?) {
+    onEnded?(recorder)
+  }
+}
+
+private final class NitroBackgroundTaskHolder: @unchecked Sendable {
+  private let lock = NSLock()
+  private var taskId: UIBackgroundTaskIdentifier = .invalid
+
+  func set(_ id: UIBackgroundTaskIdentifier) {
+    lock.lock()
+    taskId = id
+    lock.unlock()
+  }
+
+  func end() {
+    lock.lock()
+    let id = taskId
+    taskId = .invalid
+    lock.unlock()
+    guard id != .invalid else { return }
+    if Thread.isMainThread {
+      MainActor.assumeIsolated {
+        UIApplication.shared.endBackgroundTask(id)
+      }
+    } else {
+      Task { @MainActor in
+        UIApplication.shared.endBackgroundTask(id)
+      }
+    }
   }
 }
 

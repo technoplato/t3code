@@ -63,4 +63,29 @@ describe("createLazyVoiceRecorder", () => {
     expect(encoded.release).toHaveBeenCalledOnce();
     recorder.release();
   });
+
+  // Both are "not local", but only one of them survives a crash.
+  it.each([["raw", "environment"] as const, ["environment", "raw"] as const])(
+    "never reuses the %s recorder for a %s recording",
+    async (first, second) => {
+      let destination: "raw" | "environment" = first;
+      const recorders = {
+        raw: createNativeRecorder("file:///attachment.m4a"),
+        environment: createNativeRecorder("file:///pending-dictations/take.pcm"),
+      };
+      const recorder = createLazyVoiceRecorder({
+        getDestination: () => destination,
+        create: (mode) => recorders[mode === "raw" ? "raw" : "environment"],
+        onStatus: () => {},
+      });
+      await recorder.prepareToRecordAsync();
+      expect(recorder.uri).toBe(recorders[first].prepared);
+      await recorder.stop();
+      destination = second;
+      await recorder.prepareToRecordAsync();
+      expect(recorder.uri).toBe(recorders[second].prepared);
+      expect(recorders[first].release).toHaveBeenCalledOnce();
+      recorder.release();
+    },
+  );
 });
