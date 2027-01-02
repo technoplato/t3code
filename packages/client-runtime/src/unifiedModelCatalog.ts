@@ -235,7 +235,7 @@ export function buildUnifiedModelCatalog(input: {
   /** When searching, include non-curated models as well so users can still reach any model by query. */
   readonly includeAllModels?: boolean;
   readonly lockedProvider?: ProviderDriverKind | null;
-  /** Keep an existing thread sticky on its current pooled account when selecting within the same pool. */
+  /** The thread's own pooled login, kept unless another one's quota should be drained first. */
   readonly preferStickyInstanceId?: ProviderInstanceId | null | undefined;
 }): UnifiedModelCatalog {
   const routing: ModelRoutingSettings =

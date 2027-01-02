@@ -855,6 +855,80 @@ describe("modelRouting", () => {
     expect(besideCredits([fuller])?.instanceId).toBe("antigravity_z");
   });
 
+  it("drains the login whose week resets soonest, also for a thread on another login (#5241)", () => {
+    const nowMs = Date.parse("2027-01-02T07:05:00.000Z");
+    type Reading = readonly [leftPercent: number, resetsAt?: string];
+    const login = (id: string, session: Reading, weekly?: Reading, checkedAtMs = nowMs) => {
+      const window = (kind: "session" | "weekly", [left, resetsAt]: Reading) => ({
+        id: kind === "session" ? "gemini-5h" : "gemini-weekly",
+        kind,
+        familyId: "gemini",
+        label: kind,
+        usedPercent: 100 - left,
+        ...(resetsAt ? { resetsAt } : {}),
+      });
+      return makeProvider({
+        id,
+        driver: ANTIGRAVITY,
+        models: [{ slug: "gemini-4-neon", name: "Gemini Neon" }],
+        usageLimits: {
+          checkedAt: DateTime.formatIso(DateTime.makeUnsafe(checkedAtMs)),
+          windows: [window("session", session), ...(weekly ? [window("weekly", weekly)] : [])],
+        },
+      });
+    };
+    const soonWeek: Reading = [61, "2027-01-02T21:52:00.000Z"];
+    const soonSessionReset = "2027-01-02T08:41:00.000Z";
+    const soon = login("soon", [11, soonSessionReset], soonWeek);
+    const soonSpent = login("soon", [0, soonSessionReset], soonWeek);
+    const middle = login(
+      "middle",
+      [64, "2027-01-02T08:41:30.000Z"],
+      [73, "2027-01-06T12:54:00.000Z"],
+    );
+    const late = login("late", [96, "2027-01-02T11:20:00.000Z"], [60, "2027-01-07T17:38:00.000Z"]);
+    const route = (
+      current: string | null,
+      providers: ReadonlyArray<ServerProvider>,
+      atMs = nowMs,
+      strategy = DEFAULT_MODEL_ROUTING_SETTINGS.strategy,
+    ) =>
+      selectRoutedInstance({
+        model: "gemini-4-neon",
+        providers,
+        providerInstances: {},
+        routingSettings: { ...DEFAULT_MODEL_ROUTING_SETTINGS, strategy },
+        nowMs: atMs,
+        preferStickyInstanceId: current === null ? null : ProviderInstanceId.make(current),
+      })?.instanceId;
+
+    for (const current of [null, "soon", "middle", "late"]) {
+      expect(route(current, [late, middle, soon])).toBe("soon");
+      // Its session is spent: the next soonest week, until the session resets by the clock alone.
+      expect(route(current, [late, middle, soonSpent])).toBe("middle");
+      expect(route(current, [late, middle, soonSpent], Date.parse(soonSessionReset))).toBe("soon");
+    }
+
+    // A chosen "most remaining" order and a login without a reading still keep their threads.
+    expect(route("middle", [late, middle, soon], nowMs, "most_remaining")).toBe("middle");
+    const unread = makeProvider({
+      id: "unread",
+      driver: ANTIGRAVITY,
+      models: [{ slug: "gemini-4-neon", name: "Gemini Neon" }],
+    });
+    expect(route("unread", [unread, soon])).toBe("unread");
+
+    // Readings of one reset that differ by seconds move no thread back and forth.
+    const twin = login("twin", [50, soonSessionReset], [50, "2027-01-02T21:51:30.000Z"]);
+    expect(route("soon", [soon, twin])).toBe("soon");
+    expect(route("twin", [soon, twin])).toBe("twin");
+
+    // A week that has not started loses nothing yet, however soon its session resets.
+    const unstarted = login("unstarted", [50, "2027-01-02T07:30:00.000Z"], [100]);
+    expect(route(null, [unstarted, soon])).toBe("soon");
+    expect(route("unstarted", [unstarted, soon])).toBe("soon");
+  });
+
   it("holds a login that refused until something really changes", () => {
     const refusedAtMs = Date.parse("2026-12-30T22:00:00.000Z");
     const minutes = (count: number) => refusedAtMs + count * 60_000;
