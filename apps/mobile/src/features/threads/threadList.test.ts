@@ -42,6 +42,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { makeRawThreadShell, makeThreadShellFixture } from "../../test-fixtures";
 import { threadJumpTarget } from "../keyboard/threadKeyboardShortcuts";
+import { threadListItemType } from "./threadListItemType";
 import {
   buildThreadListItems,
   buildThreadListRowItems,
@@ -750,6 +751,40 @@ describe("buildThreadListRowItems", () => {
     environmentId: null,
     searchQuery: "",
     now: NOW,
+  });
+
+  it("never recycles a captain's card into another thread's row", () => {
+    const captain = { promotedAt: NOW };
+    const { items } = buildThreadListItems({
+      threads: [
+        makeThread({ id: ThreadId.make("captain"), title: "captain", captain }),
+        makeThread({ id: ThreadId.make("thread"), title: "thread" }),
+        makeThread({
+          id: ThreadId.make("settled-captain"),
+          title: "settled captain",
+          captain,
+          settledOverride: "settled",
+          settledAt: NOW,
+        }),
+      ],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+    });
+    const types = Object.fromEntries(
+      buildThreadListRowItems<PendingNewTask>({
+        items,
+        pendingTasks: [],
+        snoozeLabelNow: NOW,
+      }).flatMap((row) =>
+        row.type === "list-thread" ? [[row.item.thread.id, threadListItemType(row)]] : [],
+      ),
+    );
+    expect(types).toMatchObject({
+      captain: "list-thread:captain",
+      thread: "list-thread:card",
+    });
+    expect(types["settled-captain"]).not.toBe("list-thread:captain");
   });
 
   it("leads the list with unsent drafts and queued tasks, preserving section dividers", () => {
