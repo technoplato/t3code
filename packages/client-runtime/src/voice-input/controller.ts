@@ -113,6 +113,34 @@ export type VoiceRecordingHandler = (
   options: { readonly signal: AbortSignal; readonly durationMillis?: number },
 ) => Promise<void | "cancelled">;
 
+export type VoiceInputPersistenceHooks = {
+  readonly onRecordingStarted?: (event: {
+    readonly uri: string | null;
+    readonly draft: VoiceDraftSnapshot;
+    readonly locale: string;
+  }) => void;
+  readonly onPartialTranscript?: (event: {
+    readonly uri: string | null;
+    readonly draft: VoiceDraftSnapshot;
+    readonly partialText: string;
+  }) => void;
+  readonly onRecordingFinalized?: (event: {
+    readonly uri: string | null;
+    readonly draft: VoiceDraftSnapshot;
+    readonly locale: string;
+    readonly partialText?: string;
+  }) => void;
+  readonly onCommitComplete?: (event: {
+    readonly uri: string | null;
+    readonly draft: VoiceDraftSnapshot;
+  }) => void;
+  readonly onDiscard?: (event: {
+    readonly uri: string | null;
+    readonly draft: VoiceDraftSnapshot | null;
+    readonly keepForRecovery: boolean;
+  }) => void;
+};
+
 export type VoiceInputControllerDependencies = {
   readonly recorder: VoiceRecorder;
   readonly recordingDurationMillis?: () => number | undefined;
@@ -129,6 +157,8 @@ export type VoiceInputControllerDependencies = {
   readonly deleteRecording: (uri: string) => void;
   /** Keep a recording whose transcription failed so the next start retries it without recording again. */
   readonly retryFailedRecording?: boolean;
+  /** Optional durability hooks so active dictations survive crashes, closes, and reinstalls. */
+  readonly persistence?: VoiceInputPersistenceHooks | undefined;
   /**
    * Optional cleanup of the transcript before insertion. Returning null skips it for this
    * recording; a failure falls back to the raw transcript.
@@ -153,7 +183,7 @@ export type VoiceInputControllerDependencies = {
   readonly onStateChange: (state: VoiceInputState) => void;
 };
 
-type TranscriptCommitResult =
+export type TranscriptCommitResult =
   | {
       readonly kind: "commit";
       readonly text: string;
@@ -407,6 +437,9 @@ export class VoiceInputController {
   private readonly ownedRecordingUris = new Set<string>();
   private recordingConfigured = false;
   private finishing = false;
+  private finishPromise: Promise<void> | null = null;
+  private latestPartialText: string | null = null;
+  private preservedRecoveryUri: string | null = null;
   private retryRecording: {
     uri: string;
     ownerKey: string;
@@ -530,6 +563,15 @@ export class VoiceInputController {
         );
       }
       this.dependencies.recorder.record();
+      this.latestPartialText = null;
+      this.preservedRecoveryUri = null;
+      if (!this.recordingHandler) {
+        this.dependencies.persistence?.onRecordingStarted?.({
+          uri: this.recordingUri,
+          draft: capturedDraft,
+          locale: this.transcription?.locale ?? "auto",
+        });
+      }
       this.setState({ phase: "recording", error: null, errorAction: null });
     } catch (error) {
       if (!this.isCurrent(operationToken)) return;
@@ -554,19 +596,53 @@ export class VoiceInputController {
   }
 
   stop(): Promise<void> {
-    if (this.state.phase !== "recording") return Promise.resolve();
-    return this.finishRecording(false, null);
+    if (this.state.phase !== "recording") return this.finishPromise ?? Promise.resolve();
+    const promise = this.finishRecording(false, null);
+    this.finishPromise = promise.finally(() => {
+      if (this.finishPromise === promise) this.finishPromise = null;
+    });
+    return this.finishPromise;
+  }
+
+  /** Resolves once any in-flight recording stop/transcription finishes. */
+  waitForFinish(): Promise<void> {
+    return this.finishPromise ?? Promise.resolve();
+  }
+
+  /** Reports streaming partial text so durability journals can checkpoint it mid-recording. */
+  reportPartialTranscript(partialText: string): void {
+    if (this.recordingHandler || !this.capturedDraft) return;
+    if (this.state.phase !== "recording" && this.state.phase !== "transcribing") return;
+    const trimmed = partialText.trim();
+    if (!trimmed || trimmed === this.latestPartialText) return;
+    this.latestPartialText = trimmed;
+    this.dependencies.persistence?.onPartialTranscript?.({
+      uri: this.recordingUri,
+      draft: this.capturedDraft,
+      partialText: trimmed,
+    });
   }
 
   cancel(): void {
     switch (this.state.phase) {
       case "idle":
         return;
-      case "error":
+      case "error": {
+        const uri = this.retryRecording?.uri ?? this.recordingUri;
+        const draft = this.capturedDraft;
+        this.preservedRecoveryUri = null;
+        if (!this.recordingHandler) {
+          this.dependencies.persistence?.onDiscard?.({
+            uri,
+            draft,
+            keepForRecovery: false,
+          });
+        }
         this.retryRecording = null;
         this.deleteOwnedRecordings();
         this.setState(IDLE_STATE);
         return;
+      }
       case "preparing":
         this.invalidateOperation();
         this.setState(IDLE_STATE);
@@ -576,6 +652,14 @@ export class VoiceInputController {
         return;
       case "transcribing":
       case "post-processing":
+        this.preservedRecoveryUri = null;
+        if (!this.recordingHandler) {
+          this.dependencies.persistence?.onDiscard?.({
+            uri: this.recordingUri,
+            draft: this.capturedDraft,
+            keepForRecovery: false,
+          });
+        }
         this.invalidateOperation();
         this.setState(IDLE_STATE);
         return;
@@ -703,6 +787,13 @@ export class VoiceInputController {
         return;
       }
 
+      this.dependencies.persistence?.onRecordingFinalized?.({
+        uri: recordingUri,
+        draft: this.capturedDraft,
+        locale: transcription.locale,
+        ...(this.latestPartialText ? { partialText: this.latestPartialText } : {}),
+      });
+
       const signal = this.transcriptionAbortController.signal;
       const capturedDraft = this.capturedDraft;
       let transcript: string;
@@ -793,6 +884,11 @@ export class VoiceInputController {
         return;
       }
       if (result.kind === "empty") {
+        this.dependencies.persistence?.onDiscard?.({
+          uri: recordingUri,
+          draft: capturedDraft,
+          keepForRecovery: false,
+        });
         this.setError(msg("No speech was detected."), "retry", "no-speech");
         return;
       }
@@ -801,6 +897,10 @@ export class VoiceInputController {
       this.dependencies.commitDraft(result.text, result.selection, (draft, edit) =>
         resolveTranscriptCommit(capturedDraft, draft, transcript, locale, edit),
       );
+      this.dependencies.persistence?.onCommitComplete?.({
+        uri: recordingUri,
+        draft: capturedDraft,
+      });
       this.dependencies.onDraftCommitted?.();
       this.setState(IDLE_STATE);
     } catch (error) {
@@ -818,6 +918,22 @@ export class VoiceInputController {
   }
 
   private async discardRecording(failure: VoiceInputFailure | null): Promise<void> {
+    const keepForRecovery =
+      failure !== null && !this.recordingHandler && this.dependencies.persistence !== undefined;
+    const uri = this.recordingUri;
+    const draft = this.capturedDraft;
+    if (keepForRecovery && uri) {
+      this.preservedRecoveryUri = uri;
+    } else {
+      this.preservedRecoveryUri = null;
+    }
+    if (!this.recordingHandler) {
+      this.dependencies.persistence?.onDiscard?.({
+        uri,
+        draft,
+        keepForRecovery,
+      });
+    }
     this.invalidateOperation();
     if (failure?.message) this.setFailure(failure, "retry");
     else this.setState(IDLE_STATE);
@@ -851,11 +967,13 @@ export class VoiceInputController {
     this.transcriptionAbortController = null;
     this.postProcessingAbortController = null;
     this.skipPostProcessingRequested = false;
+    this.latestPartialText = null;
+    this.preservedRecoveryUri = null;
   }
 
   private deleteOwnedRecordings(): void {
     for (const uri of this.ownedRecordingUris) {
-      if (uri === this.retryRecording?.uri) continue;
+      if (uri === this.retryRecording?.uri || uri === this.preservedRecoveryUri) continue;
       try {
         this.dependencies.deleteRecording(uri);
       } catch {}

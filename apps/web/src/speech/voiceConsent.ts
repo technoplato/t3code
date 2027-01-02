@@ -57,6 +57,12 @@ export function useAudioChoice() {
   return activeChoice(choice, marker);
 }
 
+/** Imperatively reads the active audio consent choice outside React (e.g. cold-start recovery). */
+export function readActiveAudioChoice() {
+  const choice = readChoice();
+  return activeChoice(choice, readSaveMarker(pendingGrant(choice)?.id));
+}
+
 function replaceChoice(choice: AudioChoice, previous = readChoice()) {
   const old = pendingGrant(previous);
   writeLocalStorageValue(AUDIO_KEY, choice, null, AudioChoice);

@@ -19,6 +19,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
+import org.json.JSONObject
+
+private object NoOpPcmOutput : PcmOutput {
+  override suspend fun write(buffer: ByteArray, count: Int) = Unit
+  override fun finish() = Unit
+  override fun verifyConsumed() = Unit
+  override fun close() = Unit
+}
 
 @RequiresApi(31)
 internal class LiveVoiceRecorder(
@@ -36,7 +44,12 @@ internal class LiveVoiceRecorder(
   private var inputSelection: Job? = null
   private var inputCanceled = false
   private var inferenceStarted = false
+  @Volatile private var useLivePipe = true
   val uri: String? get() = capture?.file?.let { Uri.fromFile(it).toString() }
+
+  fun setUseLivePipe(enabled: Boolean) {
+    useLivePipe = enabled
+  }
 
   @Suppress("TooGenericExceptionCaught") // Release native handles for every setup failure.
   fun prepare() {
@@ -64,9 +77,11 @@ internal class LiveVoiceRecorder(
       .build()
     try {
       check(recorder.state == AudioRecord.STATE_INITIALIZED) { "The microphone could not prepare." }
-      val output = PcmPipe.open()
+      val livePipe = if (useLivePipe) PcmPipe.open() else null
+      val output: PcmOutput = livePipe ?: NoOpPcmOutput
       try {
-        val file = File.createTempFile("dictation-live-", ".pcm", context.cacheDir)
+        val pendingDir = File(context.filesDir, "pending-dictations").apply { mkdirs() }
+        val file = File(pendingDir, "dictation-live-${UUID.randomUUID()}.pcm")
         capture = LivePcmCapture(
           object : PcmCaptureSource {
             override val capacityBytes = capacity
@@ -101,9 +116,9 @@ internal class LiveVoiceRecorder(
           output
         )
         audio = recorder
-        pipe = output
+        pipe = livePipe
       } catch (error: Throwable) {
-        output.close()
+        livePipe?.close()
         throw error
       }
     } catch (error: Throwable) {
@@ -190,6 +205,63 @@ internal class LiveVoiceRecorder(
     check(this.uri == uri && !inferenceStarted) { "The voice recording is no longer available." }
     inferenceStarted = true
     return client.transcribeLive(requireNotNull(capture), requireNotNull(pipe))
+  }
+
+  fun flushForTermination() {
+    val active = capture ?: return
+    if (!active.isRecording && !active.hasStarted) return
+    val activeUri = Uri.fromFile(active.file).toString()
+    active.abort()
+    pipe?.close()
+    markPendingManifestsForTermination(activeUri, active.file)
+  }
+
+  private fun markPendingManifestsForTermination(audioUri: String, audioFile: File) {
+    runCatching {
+      val dir = File(context.filesDir, "pending-dictations")
+      val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") } ?: return
+      val targetCanonical = runCatching { audioFile.canonicalPath }
+        .getOrDefault(audioFile.absolutePath)
+      val nowMs = System.currentTimeMillis()
+      files.forEach { manifest ->
+        markManifestForTermination(dir, manifest, audioUri, targetCanonical, nowMs)
+      }
+    }
+  }
+
+  private fun markManifestForTermination(
+    dir: File,
+    manifest: File,
+    audioUri: String,
+    targetCanonical: String,
+    nowMs: Long
+  ) {
+    val json = runCatching { JSONObject(manifest.readText(Charsets.UTF_8)) }.getOrNull() ?: return
+    val ref = json.optString("audioRef", "")
+    val refPath = resolveManifestAudioPath(ref)
+    if (ref.isEmpty() || (ref != audioUri && refPath != targetCanonical)) return
+    json.put("state", "pending_transcribe")
+    json.put("updatedAtMs", nowMs)
+    writeManifestAtomically(dir, manifest, json.toString())
+  }
+
+  private fun resolveManifestAudioPath(ref: String): String = runCatching {
+    val parsed = Uri.parse(ref)
+    val raw = if (parsed.scheme == "file") parsed.path ?: ref else ref
+    File(raw).canonicalPath
+  }.getOrDefault(ref)
+
+  private fun writeManifestAtomically(dir: File, manifest: File, content: String) {
+    val temp = File(dir, "${manifest.name}.tmp.${System.nanoTime()}")
+    runCatching {
+      temp.writeText(content, Charsets.UTF_8)
+      if (!temp.renameTo(manifest)) {
+        temp.copyTo(manifest, overwrite = true)
+        temp.delete()
+      }
+    }.onFailure {
+      temp.delete()
+    }.getOrThrow()
   }
 
   override fun sharedObjectDidRelease() {

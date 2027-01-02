@@ -124,6 +124,8 @@ import { ConnectDeviceApprovalCoordinator } from "./features/connection/ConnectD
 import { RemoteOpenCoordinator } from "./features/connection/RemoteOpenCoordinator";
 import { installSubscriptionUsageRefresh } from "./widgets/useSubscriptionUsage";
 import { GlobalVoiceInputControl } from "./features/voice-input/GlobalVoiceInputControl";
+import { installPendingDictationRecovery } from "./features/voice-input/pendingDictations";
+import { localVoiceTranscriberAtom } from "./features/voice-input/VoiceInputProvider";
 import {
   launchSplashHomeRowsPending,
   settleLaunchSplashHomeRows,
@@ -414,6 +416,7 @@ const appServiceDisposers = [
   installStoreUpdateChecks(),
   installShowcaseCapture(rootPathnameFromState),
   installBootstrapPairing(),
+  installPendingDictationRecovery(localVoiceTranscriberAtom),
 ];
 disposeOnFoundationReplace(typeof module === "undefined" ? undefined : module.hot, () => {
   for (const dispose of appServiceDisposers) dispose();

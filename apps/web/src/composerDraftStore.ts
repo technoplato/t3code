@@ -197,6 +197,11 @@ export function readStoredComposerDrafts() {
   return Object.values(readStoredComposerDraftState()?.draftsByThreadKey ?? {});
 }
 
+/** Synchronously flushes any debounced composer draft writes to storage. */
+export function flushComposerDraftStore(): void {
+  composerDebouncedStorage.flush();
+}
+
 /** Writes only what this tab changed since its last write over what other tabs saved since. */
 function mergeComposerDraftStates(
   stored: PersistedComposerDraftStoreState,

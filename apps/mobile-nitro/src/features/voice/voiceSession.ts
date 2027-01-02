@@ -32,6 +32,7 @@ import {
   preferredMicrophoneInput,
   rememberMicrophones,
 } from "./microphonePriority.ts";
+import { createMobileNitroDictationTracker } from "./pendingDictations.ts";
 import { resolvePendingVoiceSend } from "./voiceInputPresentation.ts";
 
 const LEVEL_COUNT = 128;
@@ -307,6 +308,7 @@ class GlobalVoiceSession {
     });
     this.controller = new VoiceInputController({
       retryFailedRecording: true,
+      persistence: createMobileNitroDictationTracker(),
       recorder: this.recorder,
       recordingDurationMillis: () => getNativeVoice().sampleRecording()?.durationMillis,
       canStart: () => canStartVoice(this.snapshot.rawAudio),

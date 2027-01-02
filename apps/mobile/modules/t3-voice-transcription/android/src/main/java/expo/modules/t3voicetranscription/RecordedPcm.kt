@@ -20,10 +20,19 @@ internal suspend fun <T> withRecordedPcm(
   uri: String,
   transcribe: suspend (File) -> T
 ): T {
+  val parsed = Uri.parse(uri)
+  val rawFile = if (parsed.scheme == "file") parsed.path?.let(::File) else null
+  if (rawFile != null && rawFile.name.endsWith(".pcm", ignoreCase = true) && rawFile.isFile) {
+    val length = rawFile.length()
+    if (length >= 2L) {
+      return withRawPcmFile(context, rawFile, length, transcribe)
+    }
+  }
+
   val pcm = File.createTempFile("dictation-", ".pcm", context.cacheDir)
   try {
     try {
-      decodeRecording(context, Uri.parse(uri), pcm)
+      decodeRecording(context, parsed, pcm)
     } catch (_: TimeoutCancellationException) {
       throw VoiceTranscriptionException(
         "incomplete-audio",
@@ -36,6 +45,39 @@ internal suspend fun <T> withRecordedPcm(
     return transcribe(pcm)
   } finally {
     pcm.delete()
+  }
+}
+
+private suspend fun <T> withRawPcmFile(
+  context: Context,
+  rawFile: File,
+  length: Long,
+  transcribe: suspend (File) -> T
+): T {
+  if (length % 2L == 0L) {
+    return transcribe(rawFile)
+  }
+  val aligned = File.createTempFile("dictation-aligned-", ".pcm", context.cacheDir)
+  try {
+    copyExactBytes(rawFile, aligned, length - 1L)
+    return transcribe(aligned)
+  } finally {
+    aligned.delete()
+  }
+}
+
+private fun copyExactBytes(source: File, target: File, byteCount: Long) {
+  source.inputStream().use { input ->
+    target.outputStream().use { output ->
+      val buffer = ByteArray(8192)
+      var remaining = byteCount
+      while (remaining > 0L) {
+        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+        if (read <= 0) break
+        output.write(buffer, 0, read)
+        remaining -= read.toLong()
+      }
+    }
   }
 }
 

@@ -308,6 +308,22 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     transcribe: (input: { locale: string; pcm: Uint8Array }) =>
       ipcRenderer.invoke(IpcChannels.APPLE_SPEECH_TRANSCRIBE_CHANNEL, input),
   },
+  dictationFlush: {
+    setReady: (ready: boolean) =>
+      ipcRenderer.invoke(IpcChannels.FLUSH_ACTIVE_DICTATION_READY_CHANNEL, ready),
+    complete: (requestId: string) =>
+      ipcRenderer.invoke(IpcChannels.FLUSH_ACTIVE_DICTATION_COMPLETE_CHANNEL, requestId),
+    onRequest: (listener: (requestId: string) => void) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, requestId: unknown) => {
+        if (typeof requestId !== "string") return;
+        listener(requestId);
+      };
+      ipcRenderer.on(IpcChannels.FLUSH_ACTIVE_DICTATION_CHANNEL, wrappedListener);
+      return () => {
+        ipcRenderer.removeListener(IpcChannels.FLUSH_ACTIVE_DICTATION_CHANNEL, wrappedListener);
+      };
+    },
+  },
   openSystemSettings: (pane: string) =>
     ipcRenderer.invoke(IpcChannels.OPEN_SYSTEM_SETTINGS_CHANNEL, pane),
   probeRemoteEditors: () => ipcRenderer.invoke(IpcChannels.PROBE_REMOTE_EDITORS_CHANNEL, undefined),

@@ -29,6 +29,7 @@ export function createBrowserPcmCapture(
   input: {
     readonly getMicrophoneId: () => string | Promise<string>;
     readonly onLevel: (level: number) => void;
+    readonly onAudioChunk?: ((chunk: Float32Array<ArrayBuffer>) => void) | undefined;
     readonly onError: (failure: VoiceInputFailure) => void;
   },
   prepare: (
@@ -174,6 +175,8 @@ export function createBrowserPcmCapture(
             input.onLevel(data);
             return;
           }
+          // Always forward PCM chunks to durable storage even while live streaming is active.
+          input.onAudioChunk?.(data);
           if (feed) feed(data);
           else chunks.push(data);
         };

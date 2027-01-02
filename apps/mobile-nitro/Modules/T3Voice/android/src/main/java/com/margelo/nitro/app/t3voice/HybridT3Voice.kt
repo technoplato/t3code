@@ -2,6 +2,8 @@ package com.margelo.nitro.app.t3voice
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -46,6 +48,7 @@ import kotlin.math.log10
 import kotlin.math.sqrt
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 
 class HybridT3Voice : HybridT3VoiceSpec() {
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -61,6 +64,92 @@ class HybridT3Voice : HybridT3VoiceSpec() {
   @Volatile private var audioRecord: AudioRecord? = null
   @Volatile private var captureThread: Thread? = null
   @Volatile private var askedPermission = false
+
+  private val lifecycleCallbacks = object : Application.ActivityLifecycleCallbacks {
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+    override fun onActivityStarted(activity: Activity) = Unit
+    override fun onActivityResumed(activity: Activity) = Unit
+    override fun onActivityPaused(activity: Activity) = Unit
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+
+    override fun onActivityStopped(activity: Activity) {
+      if (activity.isTaskRoot && activity.isFinishing && !activity.isChangingConfigurations) {
+        flushForTermination()
+      }
+    }
+
+    override fun onActivityDestroyed(activity: Activity) {
+      if (activity.isTaskRoot && !activity.isChangingConfigurations) {
+        flushForTermination()
+      }
+    }
+  }
+
+  init {
+    runCatching {
+      (AndroidHost.context.applicationContext as? Application)
+        ?.registerActivityLifecycleCallbacks(lifecycleCallbacks)
+    }
+  }
+
+  private fun pendingDictationsDir(): File =
+    File(AndroidHost.context.filesDir, "pending-dictations").apply { mkdirs() }
+
+  private fun flushForTermination() {
+    val activeFile = preparedFile ?: return
+    if (!recording.getAndSet(false)) return
+    runCatching { audioRecord?.stop() }
+    val thread = captureThread
+    captureThread = null
+    if (thread != null && thread !== Thread.currentThread()) {
+      runCatching { thread.join(500L) }
+    }
+    markJournalRecordPendingTranscribe(activeFile.absolutePath)
+  }
+
+  private fun markJournalRecordPendingTranscribe(audioPath: String) {
+    runCatching {
+      val journalFile = File(AndroidHost.context.filesDir, "pending-dictations.json")
+      if (!journalFile.isFile) return
+      val root = JSONObject(journalFile.readText(Charsets.UTF_8))
+      val records = root.optJSONArray("records") ?: return
+      val nowMs = System.currentTimeMillis()
+      val normalizedTarget = File(audioPath).canonicalPath
+      var mutated = false
+      for (index in 0 until records.length()) {
+        val record = records.optJSONObject(index) ?: continue
+        if (matchesJournalAudioRef(record.optString("audioRef", ""), normalizedTarget)) {
+          record.put("state", "pending_transcribe")
+          record.put("updatedAtMs", nowMs)
+          mutated = true
+        }
+      }
+      if (!mutated) return
+      writeJournalAtomically(journalFile, root.toString())
+    }
+  }
+
+  private fun matchesJournalAudioRef(audioRef: String, normalizedTarget: String): Boolean {
+    if (audioRef.isEmpty()) return false
+    val normalizedRef = runCatching {
+      val raw = if (audioRef.startsWith("file://")) audioRef.removePrefix("file://") else audioRef
+      File(raw).canonicalPath
+    }.getOrDefault(audioRef)
+    return normalizedRef == normalizedTarget
+  }
+
+  private fun writeJournalAtomically(journalFile: File, content: String) {
+    val temp = File(journalFile.parentFile, "${journalFile.name}.tmp.${System.nanoTime()}")
+    runCatching {
+      temp.writeText(content, Charsets.UTF_8)
+      if (!temp.renameTo(journalFile)) {
+        temp.copyTo(journalFile, overwrite = true)
+        temp.delete()
+      }
+    }.onFailure {
+      temp.delete()
+    }.getOrThrow()
+  }
 
   private fun currentActivity() = runCatching { AndroidHost.activity }.getOrNull()
 
@@ -157,8 +246,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
   }
 
   override fun prepareRecording(): Promise<String> = Promise.async {
-    val activity = currentActivity() ?: throw IllegalStateException("No active Android activity")
-    val file = File(activity.cacheDir, "dictation-${UUID.randomUUID()}.pcm")
+    val file = File(pendingDictationsDir(), "dictation-${UUID.randomUUID()}.pcm")
     preparedFile = file
     bytesWritten.set(0L)
     latestMeteringDb = -160.0
@@ -203,6 +291,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
 
     val thread = Thread({
       val buffer = ByteArray(bufferSize)
+      var unflushedBytes = 0L
       try {
         FileOutputStream(file).use { output ->
           while (recording.get()) {
@@ -213,8 +302,14 @@ class HybridT3Voice : HybridT3VoiceSpec() {
             }
             output.write(buffer, 0, read)
             bytesWritten.addAndGet(read.toLong())
+            unflushedBytes += read.toLong()
+            if (unflushedBytes >= FLUSH_INTERVAL_BYTES) {
+              output.flush()
+              unflushedBytes = 0L
+            }
             latestMeteringDb = computeDecibels(buffer, read)
           }
+          output.flush()
         }
       } catch (_: Throwable) {
         recording.set(false)
@@ -262,7 +357,9 @@ class HybridT3Voice : HybridT3VoiceSpec() {
   override fun readRecording(path: String): Promise<ArrayBuffer> = Promise.async {
     val file = File(path)
     if (!file.exists()) throw IllegalArgumentException("Recording file does not exist")
-    val bytes = file.readBytes()
+    val rawBytes = file.readBytes()
+    // Trim a trailing odd byte if the process was killed mid-16-bit PCM sample.
+    val bytes = if (rawBytes.size % 2 == 1) rawBytes.copyOf(rawBytes.size - 1) else rawBytes
     if (bytes.isEmpty()) throw IllegalStateException("Recording is empty")
     ArrayBuffer.copy(ByteBuffer.wrap(bytes))
   }
@@ -602,6 +699,7 @@ class HybridT3Voice : HybridT3VoiceSpec() {
     private const val SAMPLE_RATE = 16_000
     private const val HAS_SPEECH_TIMEOUT_MS = 3_000L
     private const val BYTES_PER_SECOND = SAMPLE_RATE * 2
+    private const val FLUSH_INTERVAL_BYTES = BYTES_PER_SECOND * 3L / 2L
     private val permissionSeq = AtomicInteger(0)
 
     override fun constructor() = HybridT3Voice()

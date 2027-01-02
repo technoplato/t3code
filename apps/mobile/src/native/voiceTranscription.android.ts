@@ -18,7 +18,9 @@ type GoogleTranscriptionModule = {
   prepare(id: number): Promise<PreparedGoogleTranscription>;
   transcribe(id: number, uri: string, locale: string, mode: number): Promise<string>;
   cancel(id: number): Promise<void>;
-  readonly LiveVoiceRecorder?: new () => NativeVoiceRecorder<RecordingStatus, RecorderState>;
+  readonly LiveVoiceRecorder?: new () => NativeVoiceRecorder<RecordingStatus, RecorderState> & {
+    setUseLivePipe?: (enabled: boolean) => void;
+  };
   startLive?(id: number, uri: string, locale: string, mode: number): Promise<string>;
 };
 
@@ -42,10 +44,11 @@ const nativeErrorMessages: Readonly<Record<string, string | Msg>> = {
 
 let nextOperationId = 0;
 
-export function createLiveVoiceRecorder() {
-  return Number(Platform.Version) >= 31 && native?.LiveVoiceRecorder
-    ? new native.LiveVoiceRecorder()
-    : null;
+export function createLiveVoiceRecorder(useLivePipe = true) {
+  if (Number(Platform.Version) < 31 || !native?.LiveVoiceRecorder) return null;
+  const recorder = new native.LiveVoiceRecorder();
+  recorder.setUseLivePipe?.(useLivePipe);
+  return recorder;
 }
 
 export async function getLocalVoiceTranscriber(): Promise<VoiceTranscriber | null> {
