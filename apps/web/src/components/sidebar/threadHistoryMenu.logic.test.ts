@@ -374,6 +374,26 @@ describe("resolveThreadHistoryItemPresentation", () => {
       expect(presentation.status?.kind).toBe(runtime === "idle" ? "waiting" : "done");
     },
   );
+
+  it("keeps a quiet run whose tool calls were blocked on Needs you until it is opened", () => {
+    const kind = (lastVisitedAt: string) =>
+      resolveThreadHistoryItemPresentation({
+        shell: makeShell({
+          lastVisitedAt,
+          source: {
+            ...makeShell().source,
+            latestRunQuiet: true,
+            latestRunPermissionDenied: true,
+          },
+        }),
+        preview: undefined,
+        visitedAt: Date.parse(lastVisitedAt),
+        localLastVisitedAt: undefined,
+        nowIso: "2026-12-02T14:00:00.000Z",
+      }).status?.kind;
+    expect(kind("2026-12-02T13:56:00.000Z")).toBe("action");
+    expect(kind("2026-12-02T13:59:00.000Z")).toBe("done");
+  });
 });
 
 describe("matchesThreadHistorySearch", () => {

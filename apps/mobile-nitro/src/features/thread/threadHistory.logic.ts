@@ -35,6 +35,7 @@ export type NitroThreadHistoryStatusKind =
   | "waiting"
   | "approval"
   | "input"
+  | "action"
   | "request"
   | "limited"
   | "failed"
@@ -319,6 +320,16 @@ export function buildNitroThreadHistoryRows(
         status = {
           kind: "input",
           label: resolve(msg({ context: "thread status: needs user input" })`Input`),
+        };
+      } else if (rowStatus === "action") {
+        status = {
+          kind: "action",
+          label: resolve(
+            msg({
+              context:
+                "thread status, the agent waits until the user does something outside the thread",
+            })`Needs you`,
+          ),
         };
       } else if (rowStatus === "request") {
         status = {

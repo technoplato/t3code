@@ -42,9 +42,10 @@ export type ThreadListRowStatusInput = ThreadListStatusInput &
   Parameters<typeof hasUnseenPermissionDenial>[0];
 
 export function hasUnseenCompletion(thread: ThreadUnseenCompletionInput): boolean {
-  // A scheduled check that said nothing has no result to mark Done, but the one before it may.
+  // A scheduled check or a captain's run that showed the user nothing has no result of its own to
+  // mark Done, but the one before it may.
   const completedAtMs =
-    thread.source?.latestRunQuiet === true
+    thread.source.latestRunQuiet === true
       ? (thread.source.lastResultAt?.epochMilliseconds ?? NaN)
       : Date.parse(thread.latestRun?.completedAt ?? "");
   if (Number.isNaN(completedAtMs)) return false;

@@ -35,6 +35,7 @@ export type MobileThreadHistoryStatusKind =
   | "waiting"
   | "approval"
   | "input"
+  | "action"
   | "request"
   | "limited"
   | "failed"
@@ -257,6 +258,16 @@ function resolveMobileHistoryItemDetails(
       icon = "questionmark.circle";
       const label = resolve(msg({ context: "thread status: needs user input" })`Input`);
       status = { kind: "input", label };
+      statusParts.push(label);
+    } else if (rowStatus === "action") {
+      icon = "person.crop.circle.badge.exclamationmark.fill";
+      const label = resolve(
+        msg({
+          context:
+            "thread status, the agent waits until the user does something outside the thread",
+        })`Needs you`,
+      );
+      status = { kind: "action", label };
       statusParts.push(label);
     } else if (rowStatus === "request") {
       icon = "person.crop.circle.badge.questionmark";

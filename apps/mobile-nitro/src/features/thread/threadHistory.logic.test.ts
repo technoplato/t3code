@@ -305,4 +305,52 @@ describe("buildNitroThreadHistoryRows", () => {
       expect(row?.status?.kind).toBe(runtime === "idle" ? "waiting" : "done");
     },
   );
+
+  it("keeps a quiet run whose tool calls were blocked on Needs you until it is opened", () => {
+    const status = (lastVisitedAt: string) =>
+      buildNitroThreadHistoryRows({
+        history: [
+          {
+            environmentId: envA,
+            threadId: thread1,
+            projectId: projA,
+            title: "Captain",
+            visitedAt: Date.parse(lastVisitedAt),
+          },
+        ],
+        shells: [
+          {
+            environmentId: envA,
+            id: thread1,
+            projectId: projA,
+            title: "Captain",
+            archivedAt: null,
+            deletedAt: null,
+            runtime: null,
+            latestRun: {
+              runId: RunId.make("run-1"),
+              status: "completed",
+              requestedAt: "2026-12-02T13:54:30.000Z",
+              startedAt: "2026-12-02T13:54:30.000Z",
+              completedAt: "2026-12-02T13:55:00.000Z",
+              assistantMessageId: null,
+            },
+            lastVisitedAt,
+            source: {
+              pendingRuntimeRequest: null,
+              latestRunQuiet: true,
+              latestRunPermissionDenied: true,
+            },
+          },
+        ],
+        hiddenThreadKeys: new Set(),
+        hidingAnywhere: false,
+        currentThread: null,
+        projects: [],
+        environmentLabelsById: new Map([[envA, "Mac Mini"]]),
+        nowMs: Date.parse("2026-12-02T14:00:00.000Z"),
+      })[0]?.status;
+    expect(status("2026-12-02T13:52:00.000Z")).toEqual({ kind: "action", label: "Needs you" });
+    expect(status("2026-12-02T13:56:00.000Z")?.kind).toBe("done");
+  });
 });

@@ -1,5 +1,9 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { effectiveSnoozed, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  effectiveSnoozed,
+  hasUnseenPermissionDenial,
+  threadWokeAt,
+} from "@t3tools/client-runtime/state/thread-settled";
 import {
   isThreadUnread,
   resolveThreadListStatus,
@@ -17,6 +21,7 @@ export type ThreadHistoryStatusKind =
   | "waiting"
   | "approval"
   | "input"
+  | "action"
   | "request"
   | "limited"
   | "failed"
@@ -165,6 +170,20 @@ export function resolveThreadHistoryItemPresentation(
       status = {
         kind: "input",
         label: resolve(msg({ context: "thread status: needs user input" })`Input`),
+        startedAt: null,
+      };
+    } else if (
+      rowStatus === "action" ||
+      (rowStatus === "ready" && hasUnseenPermissionDenial(threadWithVisit))
+    ) {
+      status = {
+        kind: "action",
+        label: resolve(
+          msg({
+            context:
+              "thread status: the agent waits until the user does something outside the thread",
+          })`Needs you`,
+        ),
         startedAt: null,
       };
     } else if (rowStatus === "request") {

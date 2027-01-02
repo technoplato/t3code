@@ -77,6 +77,27 @@ function makeShell(
 }
 
 describe("deriveUnreadNotificationFromShell", () => {
+  it("keeps a captain's unseen message listed after a quiet wake, and drops it once read", () => {
+    const derive = (overrides: Partial<OrchestrationV2ThreadShell>) =>
+      deriveUnreadNotificationFromShell({
+        environmentId: ENV_1,
+        shell: makeShell({
+          captain: { promotedAt: "2026-12-05T11:00:00.000Z" },
+          latestRunQuiet: true,
+          latestRunBackgroundWake: true,
+          latestRunCompletedAt: T3,
+          lastResultAt: T2,
+          ...overrides,
+        }),
+      });
+    expect(derive({ lastVisitedAt: T1 })).toMatchObject({
+      kind: "completion",
+      timestampMs: DateTime.toEpochMillis(T2),
+    });
+    expect(derive({ lastVisitedAt: T2 })).toBeNull();
+    expect(derive({ lastVisitedAt: T1, lastResultAt: null })).toBeNull();
+  });
+
   it("returns unread completions with normalized preview and deep link, and omits read/archived/settled/unlisted threads", () => {
     const unread = deriveUnreadNotificationFromShell({
       environmentId: ENV_1,

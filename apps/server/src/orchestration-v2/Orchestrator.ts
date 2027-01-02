@@ -286,6 +286,7 @@ import {
   type OlderSettledThreadsQuery,
   type ShellSnapshotOptions,
   isQuietRunForShell,
+  lastCaptainReplyAt,
   isSilentRunForShell,
 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
@@ -3331,8 +3332,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const rewindStarts = new Map<ThreadId, { runId: RunId; selected: boolean }>();
 
   /**
-   * Only the newest completed run is checked, so every run that can end with nothing to show (a
-   * scheduled run, an idle compaction, or any run of a captain) notes the last result as it starts.
+   * Only the newest run is checked, so every run that can end with nothing to show (a scheduled
+   * run, an idle compaction, or any run of a captain) notes the last result as it starts.
    * Behind an active run the queued start notes it instead, once that run has ended.
    */
   const threadWithLastResult = Effect.fn("Orchestrator.threadWithLastResult")(function* (
@@ -3343,52 +3344,73 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }: Pick<OrchestrationV2ThreadProjection, "thread" | "runs" | "messages">,
     message: Pick<OrchestrationV2ConversationMessage, "scheduledTaskId" | "idleCompaction">,
   ) {
-    const previous = runs.findLast((run) => run.status === "completed");
     const captain = thread.captain ?? null;
     if (
       (captain === null &&
         message.scheduledTaskId === undefined &&
         message.idleCompaction === undefined) ||
-      previous === undefined ||
-      previous.completedAt === null ||
       runs.some(isActiveRun)
     ) {
       return thread;
     }
     // Settling put earlier results away, and the first message after it reopens the thread. One
     // reopened by hand ("active") shows its latest result as Done again, so a check keeps that one.
-    const putAway =
+    const isPutAway = (at: DateTime.Utc) =>
       thread.settledOverride === "settled" ||
       (thread.settledOverride === null &&
         thread.unsettledAt != null &&
-        DateTime.isLessThanOrEqualTo(previous.completedAt, thread.unsettledAt));
-    if (putAway) return thread;
-    // Runs from before the promotion showed their text, so they count as the ordinary runs they were.
-    const ranAsCaptain =
+        DateTime.isLessThanOrEqualTo(at, thread.unsettledAt));
+    const loadRecords = (run: OrchestrationV2Run) =>
+      projectionStore
+        .getThreadRecords(thread.id, ["messages", "turnItems"], {
+          messageRunIds: [run.id],
+          turnItemRunIds: [run.id],
+          turnItemTypes: ["dynamic_tool", "compaction"],
+          turnItemStatuses: ["completed", "failed"],
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: thread.id, cause }),
+          ),
+        );
+
+    const latest = latestExecutedRun(runs.filter((run) => run.status !== "rolled_back"));
+    if (
       captain !== null &&
-      DateTime.isGreaterThan(previous.completedAt, DateTime.makeUnsafe(captain.promotedAt));
-    // Outside a captain, only a check or an idle compaction can end quiet, so others need no read.
+      latest !== null &&
+      latest.completedAt !== null &&
+      DateTime.isGreaterThan(latest.completedAt, DateTime.makeUnsafe(captain.promotedAt))
+    ) {
+      if (isPutAway(latest.completedAt)) return thread;
+      // A captain often works on after its message, and may be stopped after it, so the message
+      // dates the result. A failure is news of its own.
+      const resultAt =
+        latest.status === "failed"
+          ? latest.completedAt
+          : lastCaptainReplyAt(latest, (yield* loadRecords(latest)).turnItems);
+      return resultAt === null ? thread : { ...thread, lastResultAt: resultAt };
+    }
+
+    // Runs from before a promotion showed their text, so they count as the ordinary runs they were.
+    const previous = runs.findLast((run) => run.status === "completed");
+    if (
+      previous === undefined ||
+      previous.completedAt === null ||
+      isPutAway(previous.completedAt)
+    ) {
+      return thread;
+    }
+    // Only a check or an idle compaction can end quiet, so any other run needs no read.
     const prompt = messages.find((candidate) => candidate.id === previous.userMessageId);
     if (
-      !ranAsCaptain &&
       prompt !== undefined &&
       prompt.scheduledTaskId === undefined &&
       idleCompactionOf(prompt) === undefined
     ) {
       return { ...thread, lastResultAt: previous.completedAt };
     }
-    const records = yield* projectionStore
-      .getThreadRecords(thread.id, ["messages", "turnItems"], {
-        messageRunIds: [previous.id],
-        turnItemRunIds: [previous.id],
-        turnItemTypes: ["dynamic_tool", "compaction"],
-        turnItemStatuses: ["completed", "failed"],
-      })
-      .pipe(
-        Effect.mapError((cause) => new OrchestratorProjectionError({ threadId: thread.id, cause })),
-      );
-    const shown = ranAsCaptain ? records : { ...records, thread: { ...thread, captain: null } };
-    return isSilentRunForShell(previous, shown) || isQuietRunForShell(previous, shown)
+    const records = { ...(yield* loadRecords(previous)), thread: { ...thread, captain: null } };
+    return isSilentRunForShell(previous, records) || isQuietRunForShell(previous, records)
       ? thread
       : { ...thread, lastResultAt: previous.completedAt };
   });

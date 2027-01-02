@@ -505,7 +505,7 @@ function HistoryStatusBadge({
       ? "bg-info-foreground/12 text-info-foreground dark:bg-info-foreground/18"
       : status.kind === "approval" || status.kind === "limited" || status.kind === "woke"
         ? "bg-warning-foreground/12 text-warning-foreground dark:bg-warning-foreground/18"
-        : status.kind === "input"
+        : status.kind === "input" || status.kind === "action"
           ? "bg-primary/14 text-primary dark:bg-primary/22"
           : status.kind === "request"
             ? "bg-guest/15 text-guest-foreground"
@@ -526,7 +526,7 @@ function HistoryStatusBadge({
       <ShieldQuestionIcon aria-hidden="true" className="size-3 shrink-0" />
     ) : status.kind === "input" ? (
       <MessageCircleQuestionIcon aria-hidden="true" className="size-3 shrink-0" />
-    ) : status.kind === "request" ? (
+    ) : status.kind === "request" || status.kind === "action" ? (
       <UserRoundIcon aria-hidden="true" className="size-3 shrink-0" />
     ) : status.kind === "limited" || status.kind === "failed" ? (
       <CircleAlertIcon aria-hidden="true" className="size-3 shrink-0" />

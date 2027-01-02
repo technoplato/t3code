@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { ScheduledTaskId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 import { threadShellFromProjection } from "../src/orchestration-v2/ProjectionStore.ts";
@@ -102,11 +103,22 @@ describe("Spec: Captains", () => {
       Story.advance("1 minute"),
       Story.emit(Provider.turnCompleted(captain)),
     ];
-    const lastResultIs = (runIndex: number) =>
+    const lastResultIs = (resultAt: (projection: OrchestrationV2ThreadProjection) => unknown) =>
       Story.projection(captain, (projection) => {
         const shell = threadShellFromProjection(projection);
         assert.isTrue(shell.latestRunQuiet);
-        assert.deepEqual(shell.lastResultAt, projection.runs[runIndex]?.completedAt);
+        assert.isNotNull(shell.lastResultAt ?? null);
+        assert.deepEqual(shell.lastResultAt, resultAt(projection));
+      });
+    const runEnded = (runIndex: number) => (projection: OrchestrationV2ThreadProjection) =>
+      projection.runs[runIndex]?.completedAt;
+    const messageSent = (id: string) => (projection: OrchestrationV2ThreadProjection) =>
+      projection.turnItems.find((item) => item.id === id)?.completedAt;
+    const unread = (expected: boolean) =>
+      Story.shell(captain, (shell) => {
+        assert.isTrue(shell?.latestRunQuiet);
+        const resultAt = shell!.lastResultAt!.epochMilliseconds;
+        assert.strictEqual(resultAt > shell!.lastVisitedAt!.epochMilliseconds, expected);
       });
     const check = { scheduledTaskId: ScheduledTaskId.make("schedule:captain-quiet") };
     return story(
@@ -121,26 +133,64 @@ describe("Spec: Captains", () => {
       // What it said before the promotion was visible.
       Story.when(Thread.send(captain, "worker one is done", { createdBy: "agent" })),
       ...quietRun(/worker one is done/),
-      lastResultIs(0),
+      lastResultIs(runEnded(0)),
 
       Story.when(Thread.send(captain, "how is it going?")),
       Story.turnStarts(captain, /how is it going/),
       Story.emit(sent("told", "Half done.")),
+      // The user reads it while the captain works on, and the run ends with nothing more shown.
       Story.advance("1 minute"),
+      Story.when(Thread.visit(captain)),
+      Story.advance("4 minutes"),
       Story.emit(Provider.turnCompleted(captain)),
 
       Story.when(Thread.send(captain, "worker two is done", { createdBy: "agent" })),
       ...quietRun(/worker two is done/),
-      lastResultIs(2),
-      Story.when(Thread.visit(captain)),
+      lastResultIs(messageSent("told")),
+      unread(false),
 
       // The check must not mistake the quiet wake before it for something the user was shown.
       Story.when(Thread.send(captain, "check the build", check)),
       ...quietRun(/check the build/),
-      lastResultIs(2),
+      lastResultIs(messageSent("told")),
       Story.when(Thread.send(captain, "worker three is done", { createdBy: "agent" })),
       ...quietRun(/worker three is done/),
-      lastResultIs(2),
+      lastResultIs(messageSent("told")),
+      unread(false),
+
+      // A message outlives the stop of its run.
+      Story.advance("1 minute"),
+      Story.when(Thread.send(captain, "start the upload")),
+      Story.turnStarts(captain, /start the upload/),
+      Story.emit(sent("uploading", "Uploading now.")),
+      Story.advance("1 minute"),
+      Story.when(Thread.stop(captain)),
+      Story.call(Provider.interruptTurn, { threadId: captain }),
+      Story.succeed(Provider.interruptTurn),
+      Story.emit(Provider.turnInterrupted(captain)),
+      Story.when(Thread.send(captain, "worker four is done", { createdBy: "agent" })),
+      ...quietRun(/worker four is done/),
+      lastResultIs(messageSent("uploading")),
+      unread(true),
+      Story.when(Thread.visit(captain)),
+      unread(false),
+
+      // A failure nobody saw outlives the quiet wake after it.
+      Story.advance("1 minute"),
+      Story.when(Thread.send(captain, "worker five is done", { createdBy: "agent" })),
+      Story.turnStarts(captain, /worker five is done/),
+      Story.advance("1 minute"),
+      Story.emit(
+        Provider.turnFailed(captain, {
+          message: "Provider failed",
+          class: "provider_error",
+          code: "provider_failed",
+        }),
+      ),
+      Story.when(Thread.send(captain, "check again", check)),
+      ...quietRun(/check again/),
+      lastResultIs((projection) => projection.runs.at(-2)?.completedAt),
+      unread(true),
     );
   });
 

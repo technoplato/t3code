@@ -6,6 +6,7 @@ import {
 } from "@react-navigation/native";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { canMarkThreadUnread } from "@t3tools/client-runtime/state/thread-selection";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import {
   countThreadHistoryFilterMatches,
@@ -41,7 +42,6 @@ import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { useBarOverlap } from "../../components/ui/useBarInset";
 import { cn } from "../../lib/cn";
-import { threadCanArchive } from "../home/threadArchive";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { workspaceRoutesOf } from "../layout/workspace-overlay-routes";
 import { ListFilterMenu } from "../layout/workspace/ListFilterMenu";
@@ -151,6 +151,13 @@ function statusBadgeStyle(
     case "working":
       return {
         icon: "clock",
+        pillClassName: "bg-update",
+        textClassName: "text-update-foreground",
+        tintColorClassName: "accent-info",
+      };
+    case "action":
+      return {
+        icon: "person.crop.circle.badge.exclamationmark.fill",
         pillClassName: "bg-update",
         textClassName: "text-update-foreground",
         tintColorClassName: "accent-info",
@@ -270,13 +277,7 @@ function ThreadHistoryCard(props: {
   const hasRunningWork =
     row.activeSubtaskCount > 0 || row.status?.kind === "working" || row.status?.kind === "waiting";
   const canEditProject = row.project !== null && row.project.isScratch !== true;
-  const canMarkUnread =
-    shell !== null &&
-    !isUnread &&
-    shell.latestRun?.completedAt != null &&
-    shell.latestRun.status !== "interrupted" &&
-    shell.latestRun.status !== "cancelled" &&
-    threadCanArchive(shell.runtime);
+  const canMarkUnread = shell !== null && !isUnread && canMarkThreadUnread(shell);
   const promptText = row.latestUserText;
   const assistantText = row.latestAssistantText;
   const hasDistinctPromptAndReply =
