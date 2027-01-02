@@ -1130,11 +1130,11 @@ export class VoiceInputController {
         await this.dependencies.recorder.stop();
       } catch {}
     }
+    await this.releaseAudioSession();
     await this.liveTranscription;
     this.liveTranscription = null;
     this.recordingUri = null;
     this.deleteOwnedRecordings();
-    await this.releaseAudioSession();
     releaseSession(this.sessionToken);
     this.sessionToken = null;
     this.capturedDraft = null;
